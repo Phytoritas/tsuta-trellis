@@ -394,8 +394,8 @@ h1 { font-size: clamp(2.5rem, 4.9cqw, 6rem); letter-spacing: -.02em; line-height
 .speed h2 { font-size: clamp(2.1rem, 1.2rem + 2.6vw, 3.9rem); max-width: 14em; }
 .speed header { grid-column: 1 / -1; padding-right: 24vw; }
 .speed .lead { max-width: 36em; margin-top: 1em; }
-/* The truss is the part of the plants layer from 1690, 1440 to 2480, 2200. */
-.truss { position: absolute; right: 0; top: 0; width: clamp(240px, 27vw, 480px); aspect-ratio: 790 / 760; background: var(--plants) calc(1690 / (2560 - 790) * 100%) calc(1440 / (2300 - 760) * 100%) / calc(2560 / 790 * 100%) auto no-repeat; }
+/* The truss is the part of the plants layer from 1805, 1429 to 2443, 2152. */
+.truss { position: absolute; right: 0; top: 0; width: clamp(210px, 24vw, 430px); aspect-ratio: 638 / 723; background: var(--plants) calc(1805 / (2560 - 638) * 100%) calc(1429 / (2300 - 723) * 100%) / calc(2560 / 638 * 100%) auto no-repeat; }
 .chart { grid-column: 1; display: grid; grid-template-columns: minmax(0, 1fr); gap: 30px; margin-top: clamp(36px, 4vw, 60px); }
 .folder h3 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 16px; margin-bottom: 8px; font: inherit; }
 .folder h3 code { font-size: 1.05em; overflow-wrap: anywhere; min-width: 0; }
@@ -427,7 +427,7 @@ h1 { font-size: clamp(2.5rem, 4.9cqw, 6rem); letter-spacing: -.02em; line-height
 @media (max-width: 767px) {
   .speed { padding-top: 250px; }
   .speed header { padding-right: 0; }
-  .truss { width: 240px; }
+  .truss { width: 214px; }
   .run { grid-template-columns: minmax(0, 1fr); margin-top: 6px; }
   .who { font-size: .86em; margin-bottom: 3px; }
   .track { padding-right: 4.4em; }
