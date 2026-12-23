@@ -1,0 +1,48 @@
+[package]
+name = "trellis-documents"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+trellis-words = { path = "../words" }
+base64 = "0.22"
+calamine = { version = "0.40", features = ["dates"] }
+cfb = "0.17"
+csv = "1"
+encoding_rs = "0.8"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+resvg = "0.51"
+rhwp = { version = "0.9.3", default-features = false }
+roxmltree = "0.21"
+scraper = { version = "0.25", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_bytes = "0.11"
+serde_json = "1"
+ssfmt = "0.1.2"
+windows-numerics = "0.101.0"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+windows = { workspace = true, features = [
+    "Data_Pdf",
+    "Foundation",
+    "Graphics_Imaging",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_GdiPlus",
+    "Win32_Graphics_Imaging",
+    "Win32_Storage_FileSystem",
+    "Win32_Storage_IndexServer",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_Variant",
+    "Win32_System_WinRT",
+    "Win32_UI_Shell_PropertiesSystem",
+] }
