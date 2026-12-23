@@ -19,6 +19,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 const DRAG_DISTANCE: f32 = 5.0;
 /// How far pages can shrink and grow, in notches of the wheel.
 const ZOOM: (f64, f64) = (-6.0, 10.0);
+/// A wheel that stands still this long begins anew. Files do not follow each other faster either.
+const REST: Duration = Duration::from_millis(120);
+/// Among the files the wheel stands still this long before it reads the one in sight.
+const LOOK: Duration = Duration::from_millis(350);
+/// The wheel stays this long at the end of a text before it goes on to the next file.
+const STAY: Duration = Duration::from_millis(700);
 
 /// Mouse.
 impl App {
@@ -609,7 +615,8 @@ impl App {
         self.carried = near.then_some((from, gap));
     }
 
-    /// Scrolls what lies under the mouse. Whole notches glide, a touchpad moves directly.
+    /// Scrolls what lies under the mouse. Whole notches glide, a touchpad moves directly. The preview goes on to the
+    /// next file where there is nothing left to scroll.
     pub fn wheel(&mut self, point: Point, across: f32, down: f32, mods: Mods) {
         let row_height = self.row_height();
         let (across, down) = if mods.shift { (across - down, 0.0) } else { (across, down) };
@@ -641,12 +648,31 @@ impl App {
             self.zoom(f64::from(down), Point { x: point.x - area.x, y: point.y - area.y });
             return;
         }
-        if self.large.is_some() || matches!(target, Some(Target::PreviewSheet | Target::PreviewThumb)) {
+        let preview = self.large.is_some() || self.settings_open.is_none() && self.preview_area.contains(point);
+        // Over the name of the file the wheel leaves the content alone.
+        let reads = match self.large {
+            Some(_) => target != Some(Target::Blank),
+            None => matches!(target, Some(Target::PreviewSheet | Target::PreviewThumb)),
+        };
+        if preview && down != 0.0 && !mods.ctrl && self.go_on(down, reads) {
+            return;
+        }
+        self.spin = Some(Spin { last: self.now, next: None, part: 0.0 });
+        if preview {
+            if !reads {
+                return;
+            }
+            let subject = &mut self.subject;
             subject.aside.to = (subject.aside.to + f64::from(across * 90.0)).clamp(0.0, subject.limits.0);
             if down != 0.0 {
                 subject.read = None;
             }
+            let before = subject.scroll.to;
             shift(&mut subject.scroll, subject.limits.1);
+            if subject.scroll.to != before {
+                let ended = subject.scroll.to <= 0.0 || subject.scroll.to >= subject.limits.1;
+                subject.ended = ended.then_some(self.now);
+            }
             return;
         }
         if self.sidebar_area.contains(point) {
@@ -674,6 +700,40 @@ impl App {
                 column.sought = None;
             }
         }
+    }
+
+    /// Takes the wheel to the next files where nothing is left to read in its direction. Returns false while it reads.
+    /// What a turn began with it goes on with. So a quick one stops at the end of a text, and one through the files is
+    /// not held up by a text among them.
+    fn go_on(&mut self, down: f32, reads: bool) -> bool {
+        let (now, spin, subject) = (self.now, self.spin, &self.subject);
+        let rested = |least| spin.is_none_or(|spin| now.duration_since(spin.last) >= least);
+        let ended = match &subject.paper {
+            _ if down > 0.0 => subject.scroll.to <= 0.0,
+            // More pages are on their way.
+            Some(paper) if !paper.is_complete() => false,
+            _ => subject.scroll.to >= subject.limits.1,
+        };
+        let stayed = subject.ended.is_none_or(|since| now.duration_since(since) >= STAY);
+        let done = !reads || ended && stayed;
+        let busy = self.press.is_some() || self.editing.is_some() || self.settings_open.is_some();
+        if busy || subject.entry.is_none() {
+            return false;
+        }
+        let going = spin.filter(|_| !rested(LOOK)).and_then(|spin| Some((spin.next?, spin.part)));
+        let begins = done && rested(REST);
+        let Some((mut next, part)) = going.or(begins.then_some((now, 0.0))) else {
+            return false;
+        };
+        let mut part = (part + down).clamp(-1.0, 1.0);
+        // Fine wheels do not always count a whole notch.
+        if part.abs() >= 0.75 && now >= next {
+            self.move_lead(if part < 0.0 { 1 } else { -1 }, false, false);
+            part -= part.signum();
+            next = now + REST;
+        }
+        self.spin = Some(Spin { last: now, next: Some(next), part });
+        true
     }
 }
 

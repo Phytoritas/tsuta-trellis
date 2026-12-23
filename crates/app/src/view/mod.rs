@@ -69,6 +69,7 @@ impl App {
         }
         self.paint_sidebar(canvas, frame.sidebar);
         self.paint_panes(canvas, &frame);
+        self.preview_area = frame.preview.unwrap_or_default();
         if let Some(area) = frame.preview {
             self.paint_preview(canvas, area);
         }

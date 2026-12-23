@@ -166,7 +166,7 @@ Windows 11 64비트(x64)에서 돌아갑니다. Windows 10과 ARM에서는 시�
 | <kbd>Ctrl</kbd>+<kbd>,</kbd> | 설정 |
 | <kbd>Ctrl</kbd>+<kbd>Q</kbd> | 트레이 아이콘까지 완전히 끝내기 |
 
-크게 보기에서는 <kbd>Page Up</kbd>과 <kbd>Page Down</kbd>으로 읽어 내려가고, <kbd>←</kbd>와 <kbd>→</kbd>로 쪽이나 시트를 넘기고, <kbd>↑</kbd>와 <kbd>↓</kbd>로 다음 파일로 갑니다. <kbd>Ctrl</kbd>과 마우스 휠로 확대하고 <kbd>Ctrl</kbd>+<kbd>0</kbd>으로 되돌립니다.
+크게 보기에서는 <kbd>Page Up</kbd>과 <kbd>Page Down</kbd>으로 읽어 내려가고, <kbd>←</kbd>와 <kbd>→</kbd>로 쪽이나 시트를 넘기고, <kbd>↑</kbd>와 <kbd>↓</kbd>로 다음 파일로 갑니다. 마우스 휠은 사진을 한 장씩 넘기고, 문서는 끝까지 읽은 뒤에 다음 파일로 갑니다. 파일 이름 위에서 굴리면 바로 다음 파일로 갑니다. <kbd>Ctrl</kbd>과 마우스 휠로 확대하고 <kbd>Ctrl</kbd>+<kbd>0</kbd>으로 되돌립니다.
 
 </details>
 

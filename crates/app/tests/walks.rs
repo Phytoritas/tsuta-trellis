@@ -1162,6 +1162,63 @@ fn a_document_is_read_in_the_panel_and_in_the_large_view() {
 }
 
 #[test]
+fn the_wheel_goes_through_the_files_and_reads_texts() {
+    let mut walk = Walk::new("wheel", &["1.bin", "2.bin", "3.txt", "4.bin"]);
+    let lines: String = (1..=300).map(|number| format!("{number}번째 줄\n")).collect();
+    std::fs::write(walk.path("3.txt"), lines).unwrap();
+    walk.click(0, "1.bin", NONE);
+    walk.letters(" ");
+    walk.settle();
+    walk.moment = Some(Instant::now());
+    let middle = Point { x: 620.0, y: 390.0 };
+    // Turns after so many milliseconds and tells which file is chosen then.
+    let turn = |walk: &mut Walk, at: Point, after: u64, down: f32| {
+        walk.moment = Some(walk.now() + Duration::from_millis(after));
+        walk.app.now = walk.now();
+        walk.app.wheel(at, 0.0, down, NONE);
+        walk.frame();
+        walk.chosen()[0].file_name().unwrap().to_str().unwrap().to_owned()
+    };
+    let is_there = |app: &App| app.subject.is_read() && app.subject.limits.1 > 0.0;
+
+    // One notch is one file, also in the small parts of a fine wheel. A text on the way does not hold it up.
+    assert_eq!(turn(&mut walk, middle, 0, -1.0), "2.bin");
+    let parts: Vec<String> = (0..8).map(|_| turn(&mut walk, middle, 20, -0.125)).collect();
+    assert_eq!((parts[2].as_str(), parts[7].as_str()), ("2.bin", "3.txt"));
+    walk.until("the text", is_there);
+    assert_eq!(turn(&mut walk, middle, 200, -1.0), "4.bin");
+    assert_eq!(turn(&mut walk, middle, 200, -1.0), "4.bin");
+    assert_eq!(turn(&mut walk, middle, 200, 1.0), "3.txt");
+
+    // After a pause the text is read. A quick turn stays at its end, a later one goes on.
+    walk.until("the text again", is_there);
+    assert_eq!(turn(&mut walk, middle, 500, -1.0), "3.txt");
+    assert!(walk.app.subject.scroll.to > 0.0 && walk.app.subject.scroll.to < walk.app.subject.limits.1);
+    assert_eq!(turn(&mut walk, middle, 20, -500.0), "3.txt");
+    assert_eq!(walk.app.subject.scroll.to, walk.app.subject.limits.1);
+    assert_eq!(turn(&mut walk, middle, 20, -1.0), "3.txt");
+    assert_eq!(turn(&mut walk, middle, 300, -1.0), "3.txt");
+    assert_eq!(turn(&mut walk, middle, 500, -1.0), "4.bin");
+
+    // The panel does the same, the list only scrolls.
+    walk.key(VK_ESCAPE, NONE);
+    walk.app.settings.preview = true;
+    walk.frame();
+    let (panel, list) = (walk.app.preview_area.center(), walk.place(0, "1.bin"));
+    assert_eq!(turn(&mut walk, list, 1_000, 1.0), "4.bin");
+    // A wheel that was turned over the list runs out before the panel uses it.
+    assert_eq!(turn(&mut walk, panel, 20, 1.0), "4.bin");
+    assert_eq!(turn(&mut walk, panel, 500, 1.0), "3.txt");
+    assert_eq!(turn(&mut walk, panel, 200, 1.0), "2.bin");
+
+    // Below the content, where the name and the facts are, it goes on at once.
+    let facts = Point { y: walk.app.preview_area.bottom() - 40.0, ..panel };
+    assert_eq!(turn(&mut walk, facts, 1_000, -1.0), "3.txt");
+    walk.until("the text in the panel", is_there);
+    assert_eq!(turn(&mut walk, facts, 1_000, -1.0), "4.bin");
+}
+
+#[test]
 fn a_file_opens_at_a_line_and_stays_there_when_it_is_saved_again() {
     let mut walk = Walk::new("line", &["다음.txt"]);
     let text = |last: &str| (1..=400).map(|number| format!("{number}번째 줄\n")).collect::<String>() + last;

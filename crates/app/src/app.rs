@@ -466,6 +466,16 @@ pub struct Asked {
     pub unwanted: bool,
 }
 
+/// How the wheel turned last.
+#[derive(Clone, Copy)]
+pub struct Spin {
+    pub last: Instant,
+    /// The earliest time for the next file, while the wheel goes through the files of the preview.
+    pub next: Option<Instant>,
+    /// The part of a notch since the last file. Fine wheels and touchpads send many small ones.
+    pub part: f32,
+}
+
 /// What the preview shows.
 #[derive(Default)]
 pub struct Subject {
@@ -494,6 +504,8 @@ pub struct Subject {
     pub hold: Option<Point>,
     pub due: Option<Instant>,
     pub scroll: Glide,
+    /// When the wheel came to the beginning or the end of the content.
+    pub ended: Option<Instant>,
     /// How far wide tables are moved to the left.
     pub aside: Glide,
     /// How far both can go, to the side and down.
@@ -662,6 +674,8 @@ pub struct App {
     pub sidebar_scroll: Glide,
     pub sidebar_area: Rect,
     pub sidebar_most: f64,
+    /// The panel with the preview, while it is in sight.
+    pub preview_area: Rect,
     /// The rows of the favourites as they were drawn last.
     pub favorites_area: Rect,
     /// A favourite on its way, and the gap between the others it would go to.
@@ -714,6 +728,7 @@ pub struct App {
     pub mouse_moved: Instant,
     pub hover: Option<Target>,
     pub press: Option<Press>,
+    pub spin: Option<Spin>,
     pub first_click: Option<FirstClick>,
     pub band: Option<Band>,
     pub drop: Option<DropPlace>,
@@ -781,6 +796,7 @@ impl App {
             sidebar_scroll: Glide::default(),
             sidebar_area: Rect::default(),
             sidebar_most: 0.0,
+            preview_area: Rect::default(),
             favorites_area: Rect::default(),
             carried: None,
             thumbnails: HashMap::new(),
@@ -818,6 +834,7 @@ impl App {
             mouse_moved: now,
             hover: None,
             press: None,
+            spin: None,
             first_click: None,
             band: None,
             drop: None,

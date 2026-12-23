@@ -166,7 +166,7 @@ To update, run the installer of a newer version. It ends the running Trellis, re
 | <kbd>Ctrl</kbd>+<kbd>,</kbd> | Settings |
 | <kbd>Ctrl</kbd>+<kbd>Q</kbd> | Quit, together with the tray icon |
 
-In the large preview, <kbd>Page Up</kbd> and <kbd>Page Down</kbd> scroll, <kbd>←</kbd> and <kbd>→</kbd> turn pages or sheets, and <kbd>↑</kbd> and <kbd>↓</kbd> go to the next file. <kbd>Ctrl</kbd> with the mouse wheel zooms, and <kbd>Ctrl</kbd>+<kbd>0</kbd> returns to the usual size.
+In the large preview, <kbd>Page Up</kbd> and <kbd>Page Down</kbd> scroll, <kbd>←</kbd> and <kbd>→</kbd> turn pages or sheets, and <kbd>↑</kbd> and <kbd>↓</kbd> go to the next file. The mouse wheel goes through pictures one by one and reads a document to its end before the next file. Over the name of the file it goes to the next one at once. <kbd>Ctrl</kbd> with the mouse wheel zooms, and <kbd>Ctrl</kbd>+<kbd>0</kbd> returns to the usual size.
 
 </details>
 
