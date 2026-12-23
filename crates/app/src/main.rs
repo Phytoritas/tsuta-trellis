@@ -1,0 +1,87 @@
+#![windows_subsystem = "windows"]
+
+use std::ffi::OsStr;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use tsuta_trellis::choosing::Question;
+use tsuta_trellis::window::{self, Wish};
+
+/// What a start is for.
+enum Asked {
+    Window(Wish),
+    /// Another program needs a folder.
+    Folder(Question),
+    /// The Trellis that runs should end.
+    End,
+}
+
+fn main() -> ExitCode {
+    // Foreign documents are read in a process of their own.
+    if trellis_files::serve_pages() {
+        return ExitCode::SUCCESS;
+    }
+    window::report_crashes();
+    match asked() {
+        Asked::Window(wish) => match window::run(wish) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => panic!("{error}"),
+        },
+        Asked::Folder(question) => answer(window::choose(question)),
+        Asked::End => match window::end_the_other() {
+            Ok(true) => ExitCode::SUCCESS,
+            _ => ExitCode::from(1),
+        },
+    }
+}
+
+/// Writes the path to the pipe of the program that asked, and nothing when the user called it off. With any other
+/// code than these two it helps itself.
+fn answer(chosen: windows::core::Result<Option<PathBuf>>) -> ExitCode {
+    let write = |folder: &Path| {
+        let mut pipe = std::io::stdout();
+        folder.to_str().is_some_and(|text| pipe.write_all(text.as_bytes()).and_then(|()| pipe.flush()).is_ok())
+    };
+    match chosen {
+        Ok(Some(folder)) if write(&folder) => ExitCode::SUCCESS,
+        Ok(None) => ExitCode::from(1),
+        _ => ExitCode::from(2),
+    }
+}
+
+/// tsuta-trellis.exe [--tray] [--line N] [folder or file]
+/// tsuta-trellis.exe --choose-folder [--owner window] [--start folder] [--recent folder]...
+/// tsuta-trellis.exe --quit
+fn asked() -> Asked {
+    let mut wish = Wish::default();
+    let mut question = Question::default();
+    let mut chooses = false;
+    let mut given = std::env::args_os().skip(1);
+    while let Some(part) = given.next() {
+        let mut folder = || given.next().and_then(|folder| place(&folder)).map(PathBuf::from);
+        match part.to_str() {
+            Some("--tray") => wish.hidden = true,
+            Some("--quit") => return Asked::End,
+            Some("--choose-folder") => chooses = true,
+            Some("--start") => question.start = folder(),
+            Some("--recent") => question.recent.extend(folder()),
+            Some("--owner") => question.owner = given.next().and_then(|window| window.to_str()?.parse().ok()),
+            Some("--line") => wish.line = given.next().and_then(|line| line.to_str()?.parse().ok()),
+            _ if wish.place.is_none() => wish.place = place(&part),
+            _ => {}
+        }
+    }
+    if chooses { Asked::Folder(question) } else { Asked::Window(wish) }
+}
+
+/// As a whole path, because an open window works somewhere else.
+fn place(given: &OsStr) -> Option<String> {
+    let text = given.to_string_lossy();
+    // Windows turns "D:\" into D:" here.
+    let text = text.trim_matches('"');
+    if text.is_empty() || text.starts_with("shell:") || text.starts_with('%') {
+        return Some(text.to_owned());
+    }
+    let whole = std::path::absolute(text).ok()?;
+    Some(whole.to_string_lossy().into_owned())
+}
