@@ -21,7 +21,7 @@ jobs:
     timeout-minutes: 10
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.again.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -41,4 +41,11 @@ jobs:
         with:
           path: site/dist
       - id: deployment
+        uses: actions/deploy-pages@v5
+        continue-on-error: true
+      # GitHub does not always find the files at once that the step before has uploaded.
+      - if: steps.deployment.outcome == 'failure'
+        run: sleep 30
+      - id: again
+        if: steps.deployment.outcome == 'failure'
         uses: actions/deploy-pages@v5
