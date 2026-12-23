@@ -3,6 +3,7 @@ use std::{
     fs,
     path::PathBuf,
     sync::atomic::{AtomicUsize, Ordering},
+    time::Instant,
 };
 pub(crate) struct Temp(pub PathBuf);
 impl Temp {
@@ -37,7 +38,12 @@ impl Drop for Temp {
                 .to_string_lossy()
                 .starts_with("trellis-actions-test-")
         );
-        fs::remove_dir_all(root).unwrap();
+        let start = Instant::now();
+        while let Err(error) = fs::remove_dir_all(&root) {
+            // A thread that ends or a virus scanner can still hold a file.
+            assert!(start.elapsed() < Duration::from_secs(5), "{error}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 

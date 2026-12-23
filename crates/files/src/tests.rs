@@ -5,7 +5,7 @@ use std::{
     os::windows::{ffi::OsStringExt, fs::symlink_dir},
     path::PathBuf,
     sync::mpsc::{self, Receiver},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use windows::{Win32::Storage::FileSystem::*, core::PCWSTR};
 
@@ -33,7 +33,12 @@ impl Drop for Temp {
                 && canonical.parent() == Some(&parent)
                 && canonical.file_name() == self.0.file_name()
         );
-        fs::remove_dir_all(&canonical).unwrap();
+        let start = Instant::now();
+        while let Err(error) = fs::remove_dir_all(&canonical) {
+            // A thread that ends or a virus scanner can still hold a file.
+            assert!(start.elapsed() < Duration::from_secs(5), "{error}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 
