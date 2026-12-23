@@ -2451,7 +2451,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "trellis-actions"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "trellis-words",
  "windows",
@@ -2459,7 +2459,7 @@ dependencies = [
 
 [[package]]
 name = "trellis-documents"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "calamine",
@@ -2483,7 +2483,7 @@ dependencies = [
 
 [[package]]
 name = "trellis-files"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bincode",
  "encoding_rs",
@@ -2496,14 +2496,14 @@ dependencies = [
 
 [[package]]
 name = "trellis-words"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "tsuta-trellis"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
