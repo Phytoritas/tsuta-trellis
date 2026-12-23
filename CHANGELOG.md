@@ -3,6 +3,7 @@
 ## 0.1.1
 
 - An update opens your tabs again and leaves a maximized window maximized.
+- The mouse wheel goes through the files of the preview, and reads a long document to its end before the next one.
 - While you drag files, a label beside the mouse names the folder and says whether they are moved or copied.
 - The window stays bright on PCs without a graphics card, such as virtual machines.
 
