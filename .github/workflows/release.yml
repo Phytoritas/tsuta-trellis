@@ -1,0 +1,62 @@
+name: Release
+
+# A tag such as v0.1.0 builds the program, the installer and the portable archive and publishes them.
+# Started by hand, it does the same without publishing, and the run keeps the files for a look.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+  id-token: write
+  attestations: write
+
+jobs:
+  publish:
+    name: Build and publish
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.98 --profile minimal --no-self-update
+          rustup default 1.98
+      - name: Compare the tag with the version
+        if: github.ref_type == 'tag'
+        run: |
+          $packages = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages
+          $version = ($packages | Where-Object name -eq 'tsuta-trellis').version
+          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "The tag $env:GITHUB_REF_NAME does not belong to version $version." }
+      - name: Build the program
+        run: cargo build --release --locked --package tsuta-trellis
+      - name: Pack the installer and the portable archive
+        run: ./installer/pack.ps1
+      - name: Try the installer
+        run: ./installer/try.ps1
+      - name: Keep the files of a trial
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v7
+        with:
+          name: trial
+          path: dist/*
+          retention-days: 3
+      - name: Sign the origin of the files
+        if: github.ref_type == 'tag'
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/*
+      - name: Publish
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ./installer/notes.ps1 | Set-Content -Encoding utf8NoBOM notes.md
+          gh release create $env:GITHUB_REF_NAME (Get-ChildItem dist).FullName --title "Tsuta Trellis $($env:GITHUB_REF_NAME.TrimStart('v'))" --notes-file notes.md
+      - name: Bring the project page up to date
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --ref main

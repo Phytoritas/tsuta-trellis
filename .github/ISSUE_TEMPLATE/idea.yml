@@ -1,0 +1,11 @@
+name: An idea
+description: Something that would make Tsuta Trellis better.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like to do?
+      description: Tell us about the situation as well, so that we can find the best way there.
+    validations:
+      required: true
