@@ -1427,6 +1427,10 @@ impl DropHandler for Drops {
         effect.unwrap_or(DropEffect::None)
     }
 
+    fn words(&self) -> Option<(&'static str, String)> {
+        self.with(|_, state| state.app.drop_words()).flatten()
+    }
+
     fn leave(&self) {
         self.with(|_, state| state.app.drag_leave());
     }

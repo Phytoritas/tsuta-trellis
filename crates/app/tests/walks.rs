@@ -632,6 +632,7 @@ fn files_go_where_the_frame_was_shown() {
     let at = walk.place(0, "나");
     let drag = walk.drag("파일.txt");
     assert_eq!(walk.app.drag_over(at, &drag), actions::DropEffect::Move);
+    assert_eq!(walk.app.drop_words(), Some(("%1 폴더로 옮기기", "나".to_owned())));
     std::fs::create_dir(walk.path("가")).unwrap();
     walk.until("the new folder", |app| app.pane().columns[0].row_named(OsStr::new("가")).is_some());
     walk.app.dropped(at, drag.paths.clone(), actions::DropEffect::Move);

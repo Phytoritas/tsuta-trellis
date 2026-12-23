@@ -80,6 +80,32 @@ pub(crate) fn set_block(object: &IDataObject, id: u16, bytes: &[u8]) -> Result<(
     Ok(())
 }
 
+/// The label beside the mouse that carries this object. Without words it says what the source of the files wants.
+pub(crate) fn set_label(
+    object: &IDataObject,
+    image: DROPIMAGETYPE,
+    words: &str,
+    name: &str,
+) -> Result<()> {
+    let id = unsafe { RegisterClipboardFormatW(CFSTR_DROPDESCRIPTION) };
+    let units = |text: &str| {
+        // The last unit ends the text.
+        let mut units = [0; 260];
+        for (unit, letter) in units[..259].iter_mut().zip(text.encode_utf16()) {
+            *unit = letter;
+        }
+        units
+    };
+    let label = DROPDESCRIPTION {
+        r#type: image,
+        szMessage: units(words),
+        szInsert: units(name),
+    };
+    let bytes =
+        unsafe { std::slice::from_raw_parts((&raw const label).cast(), size_of_val(&label)) };
+    set_block(object, id as u16, bytes)
+}
+
 pub(crate) struct ClipboardBlock(u16, Medium);
 impl ClipboardBlock {
     pub fn copy(data: &IDataObject, id: u16) -> Option<Self> {
@@ -209,4 +235,20 @@ pub(crate) fn check_hdrop(data: &IDataObject, paths: &[PathBuf]) {
     let medium = get(data, format(CF_HDROP.0)).unwrap();
     let list = HDROP(unsafe { medium.0.u.hGlobal.0 });
     assert_eq!(ansi_paths(list).unwrap(), paths);
+}
+
+/// The image, the words and the name of the label.
+#[cfg(test)]
+pub(crate) fn label(data: &IDataObject) -> (DROPIMAGETYPE, String, String) {
+    let id = unsafe { RegisterClipboardFormatW(CFSTR_DROPDESCRIPTION) };
+    let medium = get(data, format(id as u16)).unwrap();
+    let label = read_memory(unsafe { medium.0.u.hGlobal }, |bytes| {
+        assert!(bytes.len() >= size_of::<DROPDESCRIPTION>());
+        Ok(unsafe { bytes.as_ptr().cast::<DROPDESCRIPTION>().read_unaligned() })
+    })
+    .unwrap();
+    let text = |units: [u16; 260]| {
+        String::from_utf16_lossy(units.split(|unit| *unit == 0).next().unwrap())
+    };
+    (label.r#type, text(label.szMessage), text(label.szInsert))
 }

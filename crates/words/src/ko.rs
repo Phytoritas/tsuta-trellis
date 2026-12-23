@@ -78,6 +78,8 @@ pub static WORDS: Words = Words {
     cut: "잘라내기",
     copy: "복사",
     recycle: "휴지통으로 보내기",
+    move_to: "%1 폴더로 옮기기",
+    copy_to: "%1 폴더로 복사",
     tags: "태그",
     properties: "속성",
     windows_menu: "Windows 메뉴 더 보기",

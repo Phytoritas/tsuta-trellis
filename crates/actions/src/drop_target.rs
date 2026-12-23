@@ -58,8 +58,36 @@ struct State {
     hwnd: HWND,
     helper: Option<IDropTargetHelper>,
     handler: Rc<dyn DropHandler>,
-    active: Cell<Option<Drag>>,
+    active: Cell<Option<Held>>,
     busy: Cell<bool>,
+}
+
+/// Files over the window, and what the label beside the mouse says about them.
+struct Held {
+    drag: Drag,
+    object: IDataObject,
+    label: Option<(DropEffect, &'static str, String)>,
+}
+
+impl Held {
+    /// Some programs show no label for their files, so a failure means nothing.
+    fn tell(&mut self, effect: DropEffect, words: Option<(&'static str, String)>) {
+        let image = match effect {
+            DropEffect::Copy => DROPIMAGE_COPY,
+            DropEffect::Move => DROPIMAGE_MOVE,
+            DropEffect::None => DROPIMAGE_INVALID,
+        };
+        let label = words
+            .filter(|_| effect != DropEffect::None)
+            .map(|(words, name)| (effect, words, name));
+        if label != self.label {
+            let _ = match &label {
+                Some((_, words, name)) => data::set_label(&self.object, image, words, name),
+                None => data::set_label(&self.object, DROPIMAGE_INVALID, "", ""),
+            };
+            self.label = label;
+        }
+    }
 }
 
 impl State {
@@ -91,9 +119,10 @@ impl State {
         allowed: DROPEFFECT,
         dropping: bool,
     ) -> DROPEFFECT {
-        let Some(mut drag) = self.active.take() else {
+        let Some(mut held) = self.active.take() else {
             return DROPEFFECT_NONE;
         };
+        let drag = &mut held.drag;
         drag.x = pt.x;
         drag.y = pt.y;
         drag.control = keys.contains(MK_CONTROL);
@@ -101,11 +130,13 @@ impl State {
         drag.can_copy = allowed.contains(DROPEFFECT_COPY);
         drag.can_move = allowed.contains(DROPEFFECT_MOVE);
         let point = POINT { x: pt.x, y: pt.y };
-        let (choice, effect) = match self.handler.over(&drag) {
+        let (choice, effect) = match self.handler.over(drag) {
             DropEffect::Copy if drag.can_copy => (DropEffect::Copy, DROPEFFECT_COPY),
             DropEffect::Move if drag.can_move => (DropEffect::Move, DROPEFFECT_MOVE),
             _ => (DropEffect::None, DROPEFFECT_NONE),
         };
+        let words = if dropping { None } else { self.handler.words() };
+        held.tell(choice, words);
         if let Some(helper) = &self.helper {
             let _ = unsafe {
                 match data {
@@ -117,16 +148,16 @@ impl State {
         }
         if dropping {
             if choice != DropEffect::None {
-                self.handler.dropped(&drag, choice)
+                self.handler.dropped(&held.drag, choice)
             }
             self.handler.leave();
             // The engine owns source deletion after verified copies. A MOVE
             // result to another application could make it delete immediately.
-            if choice == DropEffect::Move && !drag.own {
+            if choice == DropEffect::Move && !held.drag.own {
                 return DROPEFFECT_NONE;
             }
         } else {
-            self.active.set(Some(drag))
+            self.active.set(Some(held))
         }
         effect
     }
@@ -156,15 +187,19 @@ impl IDropTarget_Impl for Target_Impl {
             let Some(files) = data::files(obj) else {
                 return DROPEFFECT_NONE;
             };
-            state.active.set(Some(Drag {
-                paths: files.paths,
-                x: 0,
-                y: 0,
-                control: false,
-                shift: false,
-                can_copy: false,
-                can_move: false,
-                own: DRAGGING.get(),
+            state.active.set(Some(Held {
+                drag: Drag {
+                    paths: files.paths,
+                    x: 0,
+                    y: 0,
+                    control: false,
+                    shift: false,
+                    can_copy: false,
+                    can_move: false,
+                    own: DRAGGING.get(),
+                },
+                object: obj.clone(),
+                label: None,
             }));
             state.update(Some(obj), keys, pt, allowed, false)
         })
@@ -176,7 +211,9 @@ impl IDropTarget_Impl for Target_Impl {
     fn DragLeave(&self) -> Result<()> {
         let state = self.state()?;
         state.visit(&mut DROPEFFECT::default(), |_| {
-            state.active.set(None);
+            if let Some(mut held) = state.active.take() {
+                held.tell(DropEffect::None, None);
+            }
             if let Some(helper) = &state.helper {
                 let _ = unsafe { helper.DragLeave() };
             }
@@ -257,5 +294,70 @@ fn nested_drag_does_not_consume_the_outer_drop() {
             .unwrap();
     }
     assert_eq!(handler.count.get(), 1);
+    release(id);
+}
+
+#[test]
+fn the_label_beside_the_mouse_follows_the_answers() {
+    use crate::{shell, tests::Temp};
+    let _apt = shell::Apartment::enter().unwrap();
+    let root = Temp::new();
+    let file = root.0.join("item");
+    std::fs::write(&file, b"contents").unwrap();
+    let object = crate::selection::object(&[Item {
+        path: file,
+        folder: false,
+    }])
+    .unwrap();
+    struct Handler;
+    impl DropHandler for Handler {
+        fn over(&self, drag: &Drag) -> DropEffect {
+            match (drag.x, drag.control) {
+                (0, _) => DropEffect::None,
+                (_, true) => DropEffect::Copy,
+                _ => DropEffect::Move,
+            }
+        }
+        fn words(&self) -> Option<(&'static str, String)> {
+            Some(("to %1", "folder".repeat(60)))
+        }
+        fn dropped(&self, _: &Drag, _: DropEffect) {}
+        fn leave(&self) {}
+    }
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let target: IDropTarget = Target { id }.into();
+    let state = Rc::new(State {
+        hwnd: HWND::default(),
+        handler: Rc::new(Handler),
+        helper: None,
+        active: Cell::new(None),
+        busy: Cell::new(false),
+    });
+    TARGETS.with_borrow_mut(|map| map.insert(id, state));
+    let (here, both) = (POINTL { x: 1, y: 0 }, DROPEFFECT_COPY | DROPEFFECT_MOVE);
+    let mut name = "folder".repeat(60);
+    name.truncate(259);
+    unsafe {
+        let none = MODIFIERKEYS_FLAGS::default();
+        target
+            .DragEnter(&object, none, here, &mut both.clone())
+            .unwrap();
+        let moves = (DROPIMAGE_MOVE, "to %1".to_owned(), name.clone());
+        assert_eq!(data::label(&object), moves);
+        target
+            .DragOver(MK_CONTROL, here, &mut both.clone())
+            .unwrap();
+        let copies = (DROPIMAGE_COPY, "to %1".to_owned(), name);
+        assert_eq!(data::label(&object), copies);
+        let nothing = (DROPIMAGE_INVALID, String::new(), String::new());
+        target
+            .DragOver(none, POINTL::default(), &mut both.clone())
+            .unwrap();
+        assert_eq!(data::label(&object), nothing);
+        target.DragOver(none, here, &mut both.clone()).unwrap();
+        assert_eq!(data::label(&object), moves);
+        target.DragLeave().unwrap();
+        assert_eq!(data::label(&object), nothing);
+    }
     release(id);
 }

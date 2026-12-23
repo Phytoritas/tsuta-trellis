@@ -1231,6 +1231,16 @@ impl App {
         self.drop.as_ref().map_or(actions::DropEffect::None, |drop| drop.effect)
     }
 
+    /// What would become of the files, for the label beside the mouse. The name takes the place of %1.
+    pub fn drop_words(&self) -> Option<(&'static str, String)> {
+        let drop = self.drop.as_ref()?;
+        let Some(into) = &drop.into else {
+            return Some((words().recycle, String::new()));
+        };
+        let words = if drop.effect == actions::DropEffect::Copy { words().copy_to } else { words().move_to };
+        Some((words, self.label(into, false)))
+    }
+
     pub fn drag_leave(&mut self) {
         self.dirty |= self.files_above || self.drop.is_some();
         self.files_above = false;

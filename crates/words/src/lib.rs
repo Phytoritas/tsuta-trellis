@@ -148,6 +148,9 @@ pub struct Words {
     pub cut: &'static str,
     pub copy: &'static str,
     pub recycle: &'static str,
+    /// Beside the mouse while it carries files. The name of the folder takes the place of %1.
+    pub move_to: &'static str,
+    pub copy_to: &'static str,
     pub tags: &'static str,
     pub properties: &'static str,
     pub windows_menu: &'static str,

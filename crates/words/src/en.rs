@@ -114,6 +114,8 @@ pub static WORDS: Words = Words {
     cut: "Cut",
     copy: "Copy",
     recycle: "Move to Recycle Bin",
+    move_to: "Move to %1",
+    copy_to: "Copy to %1",
     tags: "Tags",
     properties: "Properties",
     windows_menu: "Show more options",

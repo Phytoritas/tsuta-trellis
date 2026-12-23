@@ -222,6 +222,10 @@ pub struct Drag {
 pub trait DropHandler {
     /// Files entered or moved. Returns what a drop here would do.
     fn over(&self, drag: &Drag) -> DropEffect;
+    /// The last answer of `over` in words, for the label beside the mouse. The name takes the place of %1.
+    fn words(&self) -> Option<(&'static str, String)> {
+        None
+    }
     fn leave(&self);
     /// The effect is the last answer of `over`. The handler starts the action itself.
     fn dropped(&self, drag: &Drag, effect: DropEffect);
