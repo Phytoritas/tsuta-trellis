@@ -58,6 +58,15 @@ impl Device {
     pub fn is_lost(&self) -> bool {
         unsafe { self.d3d.GetDeviceRemovedReason().is_err() }
     }
+
+    /// Whether this PC has a graphics card. Without one, as in many virtual machines, Windows shows black in place
+    /// of what lies behind a window.
+    pub fn has_card(&self) -> bool {
+        let factory = || unsafe { self.d3d.cast::<IDXGIDevice>()?.GetAdapter()?.GetParent::<IDXGIFactory1>() };
+        let Ok(factory) = factory() else { return true };
+        let mut adapters = (0..).map_while(|index| unsafe { factory.EnumAdapters1(index).ok()?.GetDesc1().ok() });
+        adapters.any(|about| about.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0)
+    }
 }
 
 /// Takes a while, because the driver of the graphics card has to be loaded.

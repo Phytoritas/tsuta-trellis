@@ -211,10 +211,10 @@ fn live(mut app: App, opening: Opening, only: Option<Only>) -> Result<Option<Pat
         set_look(handle, DWMWA_BORDER_COLOR, &none);
 
         app.scale = GetDpiForWindow(handle) as f32 / 96.0;
-        (app.system_dark, app.see_through) = system_look();
+        let canvas = Canvas::new(Device::quick()?)?;
+        (app.system_dark, app.see_through) = system_look(&canvas.device);
         app.apply_look();
         app.requests.push(Request::LookChanged);
-        let canvas = Canvas::new(Device::quick()?)?;
         let window = Rc::new(Window {
             handle,
             owner,
@@ -456,7 +456,7 @@ fn set_look<T>(handle: HWND, attribute: DWMWINDOWATTRIBUTE, value: &T) {
 }
 
 /// Whether Windows is dark, and whether it shows transparency effects.
-fn system_look() -> (bool, bool) {
+fn system_look(device: &Device) -> (bool, bool) {
     let read = |name: PCWSTR, usual: u32| unsafe {
         let mut value = usual;
         let mut size = 4;
@@ -465,7 +465,7 @@ fn system_look() -> (bool, bool) {
         let result = RegGetValueW(HKEY_CURRENT_USER, key, name, RRF_RT_REG_DWORD, None, Some(place.cast()), Some(&mut size));
         if result.is_ok() { value } else { usual }
     };
-    (read(w!("AppsUseLightTheme"), 1) == 0, read(w!("EnableTransparency"), 1) != 0)
+    (read(w!("AppsUseLightTheme"), 1) == 0, read(w!("EnableTransparency"), 1) != 0 && device.has_card())
 }
 
 fn window_of(handle: HWND) -> Option<&'static Window> {
@@ -659,7 +659,7 @@ impl Window {
                     let _ = std::thread::Builder::new().spawn(system::renew_environment);
                 }
                 self.with(|state| {
-                    (state.app.system_dark, state.app.see_through) = system_look();
+                    (state.app.system_dark, state.app.see_through) = system_look(&state.canvas.device);
                     state.app.apply_look();
                     state.app.requests.push(Request::LookChanged);
                     state.app.dirty = true;
