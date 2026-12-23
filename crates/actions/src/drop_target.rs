@@ -10,23 +10,88 @@ use windows::{
     Win32::{
         Foundation::*,
         System::{Com::*, Ole::*, SystemServices::*},
-        UI::Shell::*,
+        UI::{
+            Shell::*,
+            WindowsAndMessaging::{IDC_ARROW, LoadCursorW, PostMessageW, SetCursor, WM_USER},
+        },
     },
     core::*,
 };
 
-thread_local! {static DRAGGING:Cell<bool>=const {Cell::new(false)};}
+thread_local! {
+    /// What a window of this thread carries at the moment.
+    static CARRIED: RefCell<Option<IDataObject>> = const { RefCell::new(None) };
+}
 
+/// Returns when the files were let go. SHDoDragDrop would do all of this, but after its first use in a process
+/// Windows hides the label of files that come from other programs.
 pub(crate) fn start(hwnd: HWND, object: &IDataObject) -> Result<DropEffect> {
-    let previous = DRAGGING.replace(true);
-    let outcome =
-        unsafe { SHDoDragDrop(Some(hwnd), object, None, DROPEFFECT_COPY | DROPEFFECT_MOVE) };
-    DRAGGING.set(previous);
-    Ok(match outcome? {
+    // Files can be carried without an image too.
+    let _ = attach_image(hwnd, object);
+    let previous = CARRIED.replace(Some(object.clone()));
+    let allowed = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+    let mut effect = DROPEFFECT_NONE;
+    let outcome = unsafe { DoDragDrop(object, &IDropSource::from(Source), allowed, &mut effect) };
+    CARRIED.replace(previous);
+    outcome.ok()?;
+    Ok(match effect {
         DROPEFFECT_MOVE => DropEffect::Move,
         DROPEFFECT_COPY => DropEffect::Copy,
         _ => DropEffect::None,
     })
+}
+
+/// The image beside the mouse, as Windows draws it for these files, with room for a label.
+fn attach_image(hwnd: HWND, object: &IDataObject) -> Result<()> {
+    unsafe {
+        let helper: IDragSourceHelper2 =
+            CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER)?;
+        helper.SetFlags(DSH_ALLOWDROPDESCRIPTIONTEXT.0 as u32)?;
+        helper.InitializeFromWindow(Some(hwnd), None, object)
+    }
+}
+
+#[implement(IDropSource)]
+struct Source;
+
+impl IDropSource_Impl for Source_Impl {
+    fn QueryContinueDrag(&self, escape: BOOL, keys: MODIFIERKEYS_FLAGS) -> HRESULT {
+        if escape.as_bool() || keys.contains(MK_RBUTTON) {
+            DRAGDROP_S_CANCEL
+        } else if keys.contains(MK_LBUTTON) {
+            S_OK
+        } else {
+            DRAGDROP_S_DROP
+        }
+    }
+
+    /// The window with the image also draws the label, so it is told about every change.
+    fn GiveFeedback(&self, effect: DROPEFFECT) -> HRESULT {
+        const SHOW_SIGN: u32 = WM_USER + 2;
+        const DRAW_AGAIN: u32 = WM_USER + 3;
+        let object = CARRIED.with_borrow(Clone::clone);
+        let number = |name| data::number(object.as_ref()?, name);
+        let shown = number(w!("IsShowingLayered")).is_some_and(|shown| shown != 0);
+        let Some(window) = number(w!("DragWindow")).filter(|_| shown) else {
+            return DRAGDROP_S_USEDEFAULTCURSORS;
+        };
+        let described =
+            number(CFSTR_DROPDESCRIPTION).is_some_and(|image| image != DROPIMAGE_INVALID.0 as u32);
+        let sign = match effect {
+            _ if described => 0,
+            _ if effect.contains(DROPEFFECT_COPY) => 3,
+            _ if effect.contains(DROPEFFECT_MOVE) => 2,
+            _ if effect.contains(DROPEFFECT_LINK) => 4,
+            _ => 1,
+        };
+        let window = Some(HWND(window as i32 as isize as _));
+        unsafe {
+            SetCursor(LoadCursorW(None, IDC_ARROW).ok());
+            let _ = PostMessageW(window, SHOW_SIGN, WPARAM(sign), LPARAM(0));
+            let _ = PostMessageW(window, DRAW_AGAIN, WPARAM(0), LPARAM(0));
+        }
+        S_OK
+    }
 }
 
 thread_local! {static TARGETS:RefCell<HashMap<u64,Rc<State>>>=RefCell::default();}
@@ -196,7 +261,7 @@ impl IDropTarget_Impl for Target_Impl {
                     shift: false,
                     can_copy: false,
                     can_move: false,
-                    own: DRAGGING.get(),
+                    own: CARRIED.with_borrow(Option::is_some),
                 },
                 object: obj.clone(),
                 label: None,
@@ -344,6 +409,8 @@ fn the_label_beside_the_mouse_follows_the_answers() {
             .unwrap();
         let moves = (DROPIMAGE_MOVE, "to %1".to_owned(), name.clone());
         assert_eq!(data::label(&object), moves);
+        let image = data::number(&object, CFSTR_DROPDESCRIPTION);
+        assert_eq!(image, Some(DROPIMAGE_MOVE.0 as u32));
         target
             .DragOver(MK_CONTROL, here, &mut both.clone())
             .unwrap();

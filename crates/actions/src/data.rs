@@ -106,6 +106,18 @@ pub(crate) fn set_label(
     set_block(object, id as u16, bytes)
 }
 
+/// A number that Windows or a target of the files noted on this object.
+pub(crate) fn number(object: &IDataObject, name: PCWSTR) -> Option<u32> {
+    let id = unsafe { RegisterClipboardFormatW(name) };
+    let medium = get(object, format(id as u16))?;
+    read_memory(unsafe { medium.0.u.hGlobal }, |bytes| {
+        Ok(u32::from_ne_bytes(
+            *bytes.first_chunk().ok_or(E_INVALIDARG)?,
+        ))
+    })
+    .ok()
+}
+
 pub(crate) struct ClipboardBlock(u16, Medium);
 impl ClipboardBlock {
     pub fn copy(data: &IDataObject, id: u16) -> Option<Self> {
