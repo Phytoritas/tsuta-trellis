@@ -65,7 +65,9 @@ impl Device {
         let factory = || unsafe { self.d3d.cast::<IDXGIDevice>()?.GetAdapter()?.GetParent::<IDXGIFactory1>() };
         let Ok(factory) = factory() else { return true };
         let mut adapters = (0..).map_while(|index| unsafe { factory.EnumAdapters1(index).ok()?.GetDesc1().ok() });
-        adapters.any(|about| about.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0)
+        // The Microsoft Basic Render Driver draws when there is no card. It lacks the software flag while it also
+        // serves a screen, so its number decides.
+        adapters.any(|about| (about.VendorId, about.DeviceId) != (0x1414, 0x8C))
     }
 }
 
