@@ -1,0 +1,21 @@
+{
+  "note": "Positions are fractions of plate-*.webp, x from the left, y from the top. Leaders run from the label to the target. The badge is the place of the number on narrow screens.",
+  "margins": { "left": 0.165, "right": 0.165, "top": 0.155, "bottom": 0.145 },
+  "marks": [
+    { "name": "favorites", "side": "left", "label": [-0.044, 0.149], "leader": [[-0.036, 0.149], [-0.016, 0.149]],
+      "bracket": [[-0.006, 0.066], [-0.016, 0.066], [-0.016, 0.232], [-0.006, 0.232]], "badge": [0.0, 0.149] },
+    { "name": "branch", "side": "bottom", "label": [0.2865, 1.055], "leader": { "en": [[0.2865, 1.04], [0.2865, 0.262]], "ko": [[0.2865, 1.04], [0.2865, 0.145]] },
+      "badge": { "en": [0.2865, 0.37], "ko": [0.2865, 0.3] } },
+    { "name": "columns", "side": "bottom", "label": [0.5415, 1.055], "leader": [[0.5415, 1.04], [0.5415, 0.345]],
+      "bracket": [[0.463, 0.327], [0.463, 0.345], [0.62, 0.345], [0.62, 0.327]], "badge": [0.5415, 0.4] },
+    { "name": "preview", "side": "right", "label": [1.044, 0.166], "leader": [[1.036, 0.166], [1.016, 0.166]],
+      "bracket": [[1.006, 0.067], [1.016, 0.067], [1.016, 0.266], [1.006, 0.266]], "badge": [0.9, 0.166] },
+    { "name": "details", "side": "right", "label": [1.044, 0.38], "leader": [[1.036, 0.38], [1.016, 0.38]],
+      "bracket": [[1.006, 0.288], [1.016, 0.288], [1.016, 0.472], [1.006, 0.472]], "badge": [1.0, 0.38] },
+    { "name": "groups", "side": "top-left", "label": [0.721, -0.034], "leader": [[0.713, -0.026], [0.713, 0.014]], "badge": [0.688, -0.03] },
+    { "name": "panes", "side": "top", "label": [0.755, -0.09], "leader": [[0.755, -0.08], [0.755, 0.014]], "badge": [0.762, -0.03] },
+    { "name": "search", "side": "top-right", "label": [0.778, -0.034], "leader": [[0.845, -0.026], [0.845, 0.014]], "badge": [0.85, -0.03] },
+    { "name": "free", "side": "bottom", "label": [0.7605, 1.055], "leader": [[0.7605, 1.04], [0.7605, 1.016]],
+      "bracket": [[0.718, 1.003], [0.718, 1.016], [0.803, 1.016], [0.803, 1.003]], "badge": [0.76, 1.0] }
+  ]
+}

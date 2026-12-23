@@ -1,0 +1,158 @@
+{
+  "lang": "en",
+  "locale": "en_US",
+  "title": "Tsuta Trellis, a glass file manager for Windows",
+  "description": "A fast column file manager for Windows 11. Folders open side by side, documents open next to the list, and everything stays on your PC.",
+  "menu": {
+    "features": "Features",
+    "speed": "Speed",
+    "download": "Download",
+    "github": "GitHub"
+  },
+  "other": {
+    "lang": "ko",
+    "locale": "ko_KR",
+    "name": "한국어"
+  },
+  "ui": {
+    "skip": "Skip to the content",
+    "look": "Dark look",
+    "play": "Play",
+    "pause": "Pause",
+    "copy": "Copy",
+    "copied": "Copied",
+    "items": "{n} items",
+    "tools": "Measuring tools"
+  },
+  "hero": {
+    "title": "Your folders, on a trellis",
+    "lead": "Tsuta Trellis is a glass file manager for Windows 11. Each folder opens in the next column, a green branch marks the way you came, and documents unfold right beside the list.",
+    "share": "The Tsuta Trellis window in a tomato garden",
+    "main": "Download for Windows",
+    "second": "View on GitHub",
+    "below": "Version {version} · Windows 11, 64-bit · Free and open source",
+    "alt": "The Tsuta Trellis window behind a tomato truss. Four columns lead from Projects to a photo of a ripening truss, and the preview on the right shows the photo with its size, dates and tags."
+  },
+  "plate": {
+    "title": "Plate I. Anatomy of a window",
+    "alt": "The Tsuta Trellis window with favorites on the left, four columns in the middle and the preview of a photo on the right.",
+    "labels": {
+      "favorites": "Favorites in your order",
+      "branch": "The branch you followed",
+      "columns": "One column per folder",
+      "preview": "Pages before you open",
+      "details": "Details and tags",
+      "groups": "Group by type",
+      "panes": "One pane or two",
+      "search": "Search names and contents",
+      "free": "Space left on the drive"
+    }
+  },
+  "features": [
+    {
+      "clip": "columns",
+      "title": "The way stays in sight",
+      "text": "Click a folder and it opens in the next column. The folders you chose are joined by a branch, so any step of the way is one click back. Select a photo and it appears on the right with its size, date and tags.",
+      "alt": "Folders open one after another in columns, joined by a green branch, until a photo appears in the preview."
+    },
+    {
+      "clip": "read",
+      "title": "Read before you open",
+      "text": "PDF, Word, PowerPoint, Excel, HWP and HWPX files show their pages beside the list. Press [[Space]] to read them large and turn pages with the arrow keys. Office and Hancom Office don't need to be installed.",
+      "formats": "PDF, DOCX, PPTX, XLSX, HWP, HWPX, ODT, RTF, EPUB, Markdown, CSV, SVG, ZIP, 7z, fonts, code",
+      "alt": "A PDF opens large over the window and its pages turn."
+    },
+    {
+      "clip": "room",
+      "title": "See what fills the drive",
+      "text": "Press [[Space]] on a folder and its contents turn into a map. The larger an area, the more space it takes. Click an area to go inside.",
+      "alt": "A folder shown as a map of green areas. Each area carries a name, a size and a share."
+    },
+    {
+      "clip": "groups",
+      "title": "Downloads, sorted in one keystroke",
+      "text": "[[Ctrl+G]] gathers files by type, with the number and the size of every group. Grouping by date works the same way. The files stay where they are.",
+      "alt": "The files of the Downloads folder gather under headings such as DOCX, PDF and PNG."
+    },
+    {
+      "clip": "search",
+      "title": "Find the sentence, then the file",
+      "text": "[[Ctrl+Shift+F]] looks inside documents, spreadsheets and text, and names the page, slide or row. Choose a result and the preview opens at that place.",
+      "alt": "A search for the word truss lists documents with the matching sentence and its page, slide or row."
+    }
+  ],
+  "small": {
+    "title": "Small things for every day",
+    "list": [
+      {
+        "name": "Undo",
+        "text": "[[Ctrl+Z]] takes back a copy, a move, a new name or a trip to the Recycle Bin."
+      },
+      {
+        "name": "Favorites in your order",
+        "text": "The top one is the folder that opens first."
+      },
+      {
+        "name": "One shortcut away",
+        "text": "A closed window waits in the tray, and [[Win+Alt+E]] brings it back from any program."
+      },
+      {
+        "name": "Tabs and two panes",
+        "text": "Open folders in tabs, or split the window and copy from one half to the other."
+      },
+      {
+        "name": "Tags that come along",
+        "text": "Move or rename a file in Trellis and its tags follow. Nothing is written into the file."
+      },
+      {
+        "name": "As clear as you like",
+        "text": "Slide the glass from clear to opaque, in light and dark."
+      },
+      {
+        "name": "Calm with broken files",
+        "text": "Documents are read in a separate process, so the window keeps running when one of them fails."
+      },
+      {
+        "name": "Opens for other programs",
+        "text": "They can show a file at a certain line, or ask you to choose a folder.",
+        "command": "tsuta-trellis --line 120 notes.md"
+      }
+    ]
+  },
+  "speed": {
+    "title": "Side by side with Windows Explorer",
+    "text": "The time from opening a folder until its names are on the screen. Shorter is better.",
+    "trellis": "Tsuta Trellis",
+    "explorer": "Windows Explorer"
+  },
+  "download": {
+    "title": "Download Tsuta Trellis",
+    "version": "Version {version}",
+    "installer": {
+      "name": "Installer",
+      "text": "Installs for your account, with a Start menu entry and an uninstaller. No administrator rights needed."
+    },
+    "portable": {
+      "name": "Portable",
+      "text": "Unpack it anywhere and run it. Its settings live in your user folder."
+    },
+    "requirements": "Windows 11, 64-bit (x64). Windows 10 and ARM are untested.",
+    "warning": "The program isn't code signed yet, so Windows may show a warning at the first start. Choose More info, then Run anyway. The checksums let you verify the file first."
+  },
+  "privacy": {
+    "title": "Everything stays on your PC",
+    "text": "Tsuta Trellis has no network code, no account and no tracking. Settings and tags are small JSON files in your user folder."
+  },
+  "footer": {
+    "name": "Tsuta is the Japanese word for ivy. The columns are its trellis.",
+    "source": "Source code",
+    "problem": "Report a problem",
+    "licence": "MIT License",
+    "others": "Third-party licenses",
+    "pictures": "The photos are generated and the files in the pictures are invented."
+  },
+  "missing": {
+    "title": "Nothing grows at this address",
+    "link": "Go to the start page"
+  }
+}

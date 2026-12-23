@@ -1,0 +1,77 @@
+{
+  "version": "0.1.0",
+  "date": "2026-12-23",
+  "folders": [
+    {
+      "path": "C:\\Windows\\WinSxS",
+      "entries": 25942,
+      "explorer": 162,
+      "trellis": 68
+    },
+    {
+      "path": "C:\\Windows\\System32",
+      "entries": 4927,
+      "explorer": 135,
+      "trellis": 15
+    },
+    {
+      "path": "C:\\Windows\\INF",
+      "entries": 1311,
+      "explorer": 25,
+      "trellis": 12
+    },
+    {
+      "path": "C:\\Windows\\System32\\drivers",
+      "entries": 482,
+      "explorer": 29,
+      "trellis": 16
+    },
+    {
+      "path": "C:\\Windows\\Cursors",
+      "entries": 206,
+      "explorer": 33,
+      "trellis": 10
+    }
+  ],
+  "figures": [
+    {
+      "value": {
+        "en": "0.1 s",
+        "ko": "0.1초"
+      },
+      "label": {
+        "en": "from start to a visible window",
+        "ko": "실행부터 창이 보일 때까지"
+      }
+    },
+    {
+      "value": {
+        "en": "60 MB",
+        "ko": "60 MB"
+      },
+      "label": {
+        "en": "of memory while waiting in the tray",
+        "ko": "트레이에서 기다릴 때 쓰는 메모리"
+      }
+    },
+    {
+      "value": {
+        "en": "0 %",
+        "ko": "0%"
+      },
+      "label": {
+        "en": "processor time while nothing happens",
+        "ko": "가만히 있을 때 쓰는 프로세서"
+      }
+    }
+  ],
+  "machine": {
+    "en": "AMD Ryzen 9 7950X3D, 64 GB of DDR5 memory, NVMe SSD, Windows 11 26H2",
+    "ko": "AMD Ryzen 9 7950X3D, DDR5 메모리 64 GB, NVMe SSD, Windows 11 26H2"
+  },
+  "method": {
+    "en": "Median of fifteen alternating runs, with folders that had been read before and a few other programs in the background. For Explorer the time covers its file list only, for Trellis it runs from the click to the drawn names. Your numbers will differ with the drive and the folder.",
+    "ko": "한 번 읽은 적이 있는 폴더를 번갈아 열다섯 번씩 재서 가운데 값을 골랐습니다. 다른 프로그램 몇 개가 함께 돌고 있었습니다. 탐색기는 파일 목록만, Trellis는 클릭부터 이름을 그릴 때까지의 시간입니다. 드라이브와 폴더에 따라 달라집니다."
+  },
+  "tools": "https://github.com/Phytoritas/tsuta-trellis/tree/main/crates/app/examples"
+}

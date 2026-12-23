@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tsuta Trellis</title>
+<meta name="robots" content="noindex">
+<meta name="color-scheme" content="light dark">
+<base href="/tsuta-trellis/">
+<script>
+// The page answers for every wrong address, so its own files need a fixed folder.
+if (!location.pathname.startsWith("/tsuta-trellis/")) document.querySelector("base").href = "/";
+{{{first}}}
+</script>
+<link rel="icon" href="media/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css?{{stamp}}">
+</head>
+<body class="missing">
+<main>
+  <div class="branch" aria-hidden="true"><span class="fruit" style="--n:0"></span></div>
+  <div>
+    <h1>{{english.missing.title}}</h1>
+    <p><a class="button main" href="./">{{english.missing.link}}</a></p>
+  </div>
+  <div lang="ko">
+    <h2>{{korean.missing.title}}</h2>
+    <p><a class="button second" href="ko/">{{korean.missing.link}}</a></p>
+  </div>
+</main>
+</body>
+</html>

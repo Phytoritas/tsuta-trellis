@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="{{lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}}</title>
+<meta name="description" content="{{description}}">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#F7F3E9" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0B1713" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="{{address}}">
+<link rel="alternate" hreflang="en" href="{{english}}">
+<link rel="alternate" hreflang="ko" href="{{korean}}">
+<link rel="alternate" hreflang="x-default" href="{{english}}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Tsuta Trellis">
+<meta property="og:title" content="{{title}}">
+<meta property="og:description" content="{{description}}">
+<meta property="og:url" content="{{address}}">
+<meta property="og:image" content="{{share}}">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="{{hero.share}}">
+<meta property="og:locale" content="{{locale}}">
+<meta property="og:locale:alternate" content="{{other.locale}}">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="{{root}}media/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="{{root}}pictures/icon-180.png">
+<script>{{{first}}}</script>
+<link rel="preload" href="{{root}}fonts/young-serif.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="{{root}}style.css?{{stamp}}">
+<script src="{{root}}page.js?{{stamp}}" defer onerror="document.documentElement.classList.remove('js')"></script>
+</head>
+<body>
+<a class="skip" href="#content">{{ui.skip}}</a>
+
+<header class="bar">
+  <div class="bar-in">
+    <a class="brand" href="#top" aria-label="Tsuta Trellis">
+      <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path class="lattice" d="M9.24 2.68c1.16-1.16 3.04-1.16 4.2 0l7.89 7.89c1.16 1.16 1.16 3.04 0 4.2l-7.89 7.89c-1.16 1.16-3.04 1.16-4.2 0l-7.89-7.89c-1.16-1.16-1.16-3.04 0-4.2ZM11.93 5.2c-.33-.33-.85-.33-1.18 0L8.28 7.67l3.06 3.06 3.06-3.06ZM3.87 12.08c-.33.33-.33.85 0 1.18l2.47 2.47 3.06-3.06-3.06-3.06ZM10.75 20.14c.33.33.85.33 1.18 0l2.47-2.47-3.06-3.06-3.06 3.06ZM18.81 13.26c.33-.33.33-.85 0-1.18l-2.47-2.47-3.06 3.06 3.06 3.06Z"/><path class="shoot" d="M5.37 16.7 15.13 6.94C16.63 5.44 15.79 4.31 14.87 3.02 14.62 2.67 14.75 2.3 15.13 2.12 17.1 1.18 18.21 2.01 19.65 1.51L22.77.43C23.31.24 23.76.68 23.56 1.23L22.48 4.35C21.98 5.79 22.81 6.9 21.87 8.87 21.68 9.25 21.32 9.38 20.97 9.13 19.68 8.21 18.55 7.37 17.05 8.87L7.31 18.64Z"/></svg>
+      <span>Tsuta Trellis</span>
+    </a>
+    <nav>
+      <a href="#features">{{menu.features}}</a>
+      <a href="#speed">{{menu.speed}}</a>
+      <a href="#download">{{menu.download}}</a>
+      <a class="wide" href="{{links.repository}}">{{menu.github}}</a>
+      <a class="language" href="{{otherHref}}" hreflang="{{other.lang}}" lang="{{other.lang}}">{{other.name}}</a>
+      <button class="look" type="button" role="switch" aria-checked="false" aria-label="{{ui.look}}" title="{{ui.look}}" hidden>
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+          <g class="sun"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7"/></g>
+          <path class="moon" d="M19.6 14.6A8.2 8.2 0 0 1 9.4 4.4a8.2 8.2 0 1 0 10.2 10.2Z"/>
+        </svg>
+      </button>
+    </nav>
+  </div>
+</header>
+
+<main id="content">
+
+<section class="hero" id="top">
+  <div class="hero-in">
+    <div class="hero-words">
+      <h1>{{hero.title}}</h1>
+      <p class="lead">{{hero.lead}}</p>
+      <p class="actions">
+        <a class="button main" href="{{links.setup}}"><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M10 3v10M5.6 8.8 10 13.2l4.4-4.4M4 17h12"/></svg>{{hero.main}}</a>
+        <a class="button second" href="{{links.repository}}"><svg class="solid" viewBox="0 0 16 16" width="19" height="19" aria-hidden="true"><path d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.33c-2.23.48-2.7-1.07-2.7-1.07-.36-.93-.89-1.17-.89-1.17-.73-.5.05-.49.05-.49.8.06 1.23.83 1.23.83.72 1.22 1.88.87 2.33.66.08-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.19c0 .21.15.46.55.38A8 8 0 0 0 8 0Z"/></svg>{{hero.second}}</a>
+      </p>
+      <p class="below">{{below}}</p>
+    </div>
+    <div class="scene">
+      <div class="layer garden">{{{scene.back}}}</div>
+      <div class="layer window">{{{scene.window}}}</div>
+      <div class="layer plants">{{{scene.front}}}</div>
+    </div>
+  </div>
+</section>
+
+<section class="plate">
+  <h2>{{plate.title}}</h2>
+  <div class="sheet">
+    <div class="figure" style="{{{plate.box}}}">
+      {{{plate.picture}}}
+      <svg class="leaders" viewBox="{{plate.viewBox}}" aria-hidden="true">
+        {{#plate.marks}}<g data-mark="{{number}}"><path class="halo" d="{{path}}"/><path d="{{path}}"/>{{#bracket}}<path d="{{bracket}}"/>{{/bracket}}{{#dot}}<circle cx="{{x}}" cy="{{y}}" r="8"/>{{/dot}}</g>
+        {{/plate.marks}}
+      </svg>
+      {{#plate.marks}}<span class="badge" style="--bx:{{badge.x}};--by:{{badge.y}}" aria-hidden="true">{{number}}</span>{{/plate.marks}}
+      <ol class="labels">
+        {{#plate.marks}}<li class="{{side}}" data-mark="{{number}}" style="left:{{x}}%;top:{{y}}%">{{text}}</li>
+        {{/plate.marks}}
+      </ol>
+    </div>
+  </div>
+</section>
+
+<div class="features" id="features">
+  {{#features}}
+  <section class="feature">
+    <div class="feature-words">
+      <div class="feature-text">
+        <span class="fruit" style="--n:{{index}}" aria-hidden="true"></span>
+        <h2>{{title}}</h2>
+        <p>{{text}}</p>
+        {{#formats}}<p class="formats">{{.}}</p>{{/formats}}
+      </div>
+    </div>
+    <figure class="clip" data-clip="{{clip}}" style="aspect-ratio:{{width}}/{{height}}">{{{poster}}}</figure>
+  </section>
+  {{^last}}<div class="cross" aria-hidden="true"></div>{{/last}}
+  {{/features}}
+</div>
+
+<section class="small">
+  <h2>{{small.title}}</h2>
+  <dl>
+    {{#small.list}}<div><dt>{{name}}</dt><dd>{{text}}{{#command}} <code>{{.}}</code>{{/command}}</dd></div>
+    {{/small.list}}
+  </dl>
+</section>
+
+<section class="speed" id="speed">
+  <div class="truss" aria-hidden="true"></div>
+  <div class="speed-in">
+    <header>
+      <h2>{{speed.title}}</h2>
+      <p class="lead">{{speed.text}}</p>
+    </header>
+    <div class="chart">
+      {{#speed.folders}}
+      <div class="folder">
+        <h3><code>{{{path}}}</code> <span>{{entries}}</span></h3>
+        {{#runs}}
+        <p class="run {{kind}}" style="--share:{{share}}%;--seconds:{{seconds}}s"><span class="who">{{who}}</span> <span class="track"><span class="line"></span><b>{{value}} ms</b></span></p>
+        {{/runs}}
+      </div>
+      {{/speed.folders}}
+    </div>
+    <div class="method">
+      <p>{{speed.method}}</p>
+      <p>{{speed.machine}}</p>
+      <p><a href="{{speed.tools}}">{{ui.tools}}</a></p>
+    </div>
+    <ul class="figures">
+      {{#speed.figures}}<li><b>{{value}}</b> <span>{{label}}</span></li>
+      {{/speed.figures}}
+    </ul>
+  </div>
+</section>
+
+<section class="download" id="download">
+  <div class="pane">
+    <header>
+      <h2>{{download.title}}</h2>
+      <p>{{release.version}} · <time datetime="{{release.date}}">{{release.day}}</time></p>
+    </header>
+    <div class="files">
+      <div>
+        <h3>{{download.installer.name}}</h3>
+        <p>{{download.installer.text}}</p>
+        <a class="button main" href="{{links.setup}}"><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M10 3v10M5.6 8.8 10 13.2l4.4-4.4M4 17h12"/></svg>Tsuta-Trellis-Setup.exe{{#release.setup}}<small>{{.}}</small>{{/release.setup}}</a>
+      </div>
+      <div>
+        <h3>{{download.portable.name}}</h3>
+        <p>{{download.portable.text}}</p>
+        <a class="button second" href="{{links.portable}}"><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M10 3v10M5.6 8.8 10 13.2l4.4-4.4M4 17h12"/></svg>Tsuta-Trellis-Portable.zip{{#release.portable}}<small>{{.}}</small>{{/release.portable}}</a>
+      </div>
+    </div>
+    <div class="notes">
+      <p>{{download.requirements}}</p>
+      <p>{{download.warning}}</p>
+      <div class="command"><code id="check">Get-FileHash .\Tsuta-Trellis-Setup.exe</code><button type="button" class="copy" data-copy="check" data-done="{{ui.copied}}" hidden><span aria-live="polite">{{ui.copy}}</span></button></div>
+      <p><a href="{{links.checksums}}">SHA256SUMS.txt</a></p>
+    </div>
+  </div>
+</section>
+
+<section class="privacy">
+  <div class="flowers" aria-hidden="true"></div>
+  <div class="privacy-in">
+    <h2>{{privacy.title}}</h2>
+    <p class="lead">{{privacy.text}}</p>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <div class="footer-in">
+    <p class="ivy" lang="ja" aria-hidden="true">蔦</p>
+    <div>
+      <p class="name">{{footer.name}}</p>
+      <ul>
+        <li><a href="{{links.repository}}">{{footer.source}}</a></li>
+        <li><a href="{{links.problems}}">{{footer.problem}}</a></li>
+        <li><a href="{{links.licence}}">{{footer.licence}}</a></li>
+        <li><a href="{{links.licences}}">{{footer.others}}</a></li>
+      </ul>
+      <p class="pictures">{{footer.pictures}}</p>
+    </div>
+  </div>
+</footer>
+
+<template id="control"><button type="button" class="play" data-play="{{ui.play}}" data-pause="{{ui.pause}}"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path class="is-play" d="M8 5.2v13.6L19 12Z"/><path class="is-pause" d="M7.5 5.5h3v13h-3zM13.5 5.5h3v13h-3z"/></svg></button></template>
+</body>
+</html>
