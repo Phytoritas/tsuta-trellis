@@ -16,6 +16,7 @@ if (-not $Built) {
     if ($LASTEXITCODE -ne 0) { throw 'The build failed.' }
 }
 
+$ran = [bool] (Get-Process -Name 'tsuta-trellis' -ErrorAction SilentlyContinue)
 $ending = Start-Process -FilePath $fresh -ArgumentList '--quit' -Wait -PassThru
 if ($ending.ExitCode -ne 0) { throw 'Tsuta Trellis is still at work. Please run this again when it is done.' }
 
@@ -33,6 +34,7 @@ $shortcut.TargetPath = $program
 $shortcut.Save()
 
 # Started by Windows itself, so it neither ends together with this terminal nor takes over its variables.
-$start = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = "`"$program`" --tray" }
+$line = "`"$program`" --tray" + $(if ($ran) { ' --last-tabs' })
+$start = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $line }
 if ($start.ReturnValue -ne 0) { throw "Windows did not start $program ($($start.ReturnValue))." }
 Write-Output $program

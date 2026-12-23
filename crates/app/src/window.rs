@@ -6,7 +6,7 @@ use crate::choosing::Question;
 use crate::engine::{Engine, Event, Results, WM_RESULTS};
 use crate::geometry::Point;
 use crate::graphics::{Device, Surface, graphics_card};
-use crate::settings::{self, Placement, Settings};
+use crate::settings::{self, Beginning, Placement, Settings};
 use crate::system;
 use crate::tray::{Line, Touch, Tray, WM_TRAY};
 use std::cell::{Cell, OnceCell, RefCell};
@@ -66,6 +66,8 @@ pub struct Wish {
     pub line: Option<u32>,
     /// Trellis only gets ready, beside the clock.
     pub hidden: bool,
+    /// The tabs from before are there again, whatever a start opens otherwise. An update asks for this.
+    pub last_tabs: bool,
 }
 
 struct Window {
@@ -125,9 +127,13 @@ pub fn run(wish: Wish) -> Result<()> {
         }
         Turn::Over => return Ok(()),
     };
-    let settings = Settings::load(&mut engine.store);
-    let placement = settings.window;
+    let mut settings = Settings::load(&mut engine.store);
+    let (placement, usual) = (settings.window, settings.beginning);
+    if wish.last_tabs {
+        settings.beginning = Beginning::Last;
+    }
     let mut app = App::new(engine, settings, None, Instant::now());
+    app.settings.beginning = usual;
     app.resident = is_first && !alone;
     let hidden = wish.hidden && app.resident;
     if let Some(place) = &wish.place {
@@ -385,14 +391,14 @@ impl Wish {
 
     fn read(text: &str) -> Wish {
         let (place, line) = text.split_once('\n').unwrap_or((text, ""));
-        Wish { place: (!place.is_empty()).then(|| place.to_owned()), line: line.parse().ok(), hidden: false }
+        Wish { place: (!place.is_empty()).then(|| place.to_owned()), line: line.parse().ok(), ..Wish::default() }
     }
 }
 
 #[test]
 fn a_wish_reaches_the_open_window_whole() {
     for (place, line) in [(Some("C:\\가 나\\1.rs"), Some(42)), (Some("C:\\"), None), (None, None)] {
-        let wish = Wish { place: place.map(str::to_owned), line, hidden: false };
+        let wish = Wish { place: place.map(str::to_owned), line, ..Wish::default() };
         assert_eq!(Wish::read(&wish.write()), wish);
     }
 }
@@ -1245,7 +1251,9 @@ impl Window {
     /// Keeps what the next start needs.
     fn note(&self) {
         let mut area = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
-        let known = unsafe { GetWindowPlacement(self.handle, &mut area) }.is_ok();
+        // A window that waited in the tray since the start keeps the place it had the last time.
+        let seen = self.first_show.get().is_none();
+        let known = seen && unsafe { GetWindowPlacement(self.handle, &mut area) }.is_ok();
         let RECT { left, top, right, bottom } = area.rcNormalPosition;
         let maximized = area.showCmd == SW_SHOWMAXIMIZED.0 as u32 || area.flags.contains(WPF_RESTORETOMAXIMIZED);
         self.with(|state| {

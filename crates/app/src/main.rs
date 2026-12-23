@@ -49,7 +49,7 @@ fn answer(chosen: windows::core::Result<Option<PathBuf>>) -> ExitCode {
     }
 }
 
-/// tsuta-trellis.exe [--tray] [--line N] [folder or file]
+/// tsuta-trellis.exe [--tray] [--last-tabs] [--line N] [folder or file]
 /// tsuta-trellis.exe --choose-folder [--owner window] [--start folder] [--recent folder]...
 /// tsuta-trellis.exe --quit
 fn asked() -> Asked {
@@ -61,6 +61,7 @@ fn asked() -> Asked {
         let mut folder = || given.next().and_then(|folder| place(&folder)).map(PathBuf::from);
         match part.to_str() {
             Some("--tray") => wish.hidden = true,
+            Some("--last-tabs") => wish.last_tabs = true,
             Some("--quit") => return Asked::End,
             Some("--choose-folder") => chooses = true,
             Some("--start") => question.start = folder(),

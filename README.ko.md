@@ -119,7 +119,7 @@ Windows 11 64비트(x64)에서 돌아갑니다. Windows 10과 ARM에서는 시�
 > gh attestation verify .\Tsuta-Trellis-Setup.exe --repo Phytoritas/tsuta-trellis
 > ```
 
-새 버전으로 바꾸려면 새 설치 파일을 실행하면 됩니다. 켜져 있는 Trellis를 끝내고 프로그램만 바꾸며 설정은 그대로 둡니다. Trellis가 스스로 새 버전을 확인하지는 않으므로, 소식을 받으려면 이 저장소의 릴리스를 Watch로 지켜봐 주세요.
+새 버전으로 바꾸려면 새 설치 파일을 실행하면 됩니다. 켜져 있는 Trellis를 끝내고 프로그램을 바꾼 다음 열려 있던 탭을 다시 열고, 설정은 그대로 둡니다. Trellis가 스스로 새 버전을 확인하지는 않으므로, 소식을 받으려면 이 저장소의 릴리스를 Watch로 지켜봐 주세요.
 
 ## 처음 쓰기
 
@@ -190,6 +190,7 @@ Windows 11 64비트(x64)에서 돌아갑니다. Windows 10과 ARM에서는 시�
 | `tsuta-trellis [--line N] 경로` | 폴더는 탭으로 엽니다. 파일은 들어 있는 폴더에서 골라 주고, 미리보기는 N번째 줄부터 보여 줍니다. |
 | `tsuta-trellis --choose-folder [--owner 창] [--start 폴더] [--recent 폴더]...` | 폴더를 고르는 창을 띄우고, 고른 경로를 표준 출력에 UTF-8로 씁니다. 종료 코드 0은 고름, 1은 취소입니다. |
 | `tsuta-trellis --tray` | 창 없이 트레이에서 시작합니다. |
+| `tsuta-trellis --last-tabs` | 설정과 상관없이 마지막에 열려 있던 탭으로 시작합니다. `--tray`와 함께 쓰면 트레이에서 기다립니다. |
 | `tsuta-trellis --quit` | 켜져 있는 Trellis를 끝냅니다. 종료 코드 0은 남은 것이 없음, 1은 아직 파일 작업 중입니다. |
 
 한 번 켜고 나면 Windows가 이 이름을 기억하므로 실행 창에서 바로 부를 수 있고, 터미널에서는 `start tsuta-trellis`로 부릅니다.

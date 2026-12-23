@@ -70,9 +70,9 @@ Name: "{autodesktop}\{#Name}"; Filename: "{app}\{#Program}"; Tasks: desktopicon
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#Name}"; ValueData: """{app}\{#Program}"" --tray"; Tasks: startup
 
 [Run]
-Filename: "{app}\{#Program}"; Description: "{cm:LaunchProgram,{#Name}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#Program}"; Parameters: "{code:AsBefore}"; Description: "{cm:LaunchProgram,{#Name}}"; Flags: nowait postinstall skipifsilent
 ; An update without questions puts Trellis back beside the clock.
-Filename: "{app}\{#Program}"; Parameters: "--tray"; Flags: nowait skipifnotsilent; Check: WasRunning
+Filename: "{app}\{#Program}"; Parameters: "--tray --last-tabs"; Flags: nowait skipifnotsilent; Check: WasRunning
 
 [UninstallDelete]
 Type: files; Name: "{app}\*.old"
@@ -89,6 +89,15 @@ var
 function WasRunning: Boolean;
 begin
   Result := Running;
+end;
+
+{ After an update the tabs are open again. }
+function AsBefore(Param: String): String;
+begin
+  if Running then
+    Result := '--last-tabs'
+  else
+    Result := '';
 end;
 
 { An open Trellis saves its tabs and ends. While it copies or moves files it stays, and this returns False. }

@@ -119,7 +119,7 @@ Tsuta Trellis runs on Windows 11, 64-bit (x64). Windows 10 and ARM are untested.
 > gh attestation verify .\Tsuta-Trellis-Setup.exe --repo Phytoritas/tsuta-trellis
 > ```
 
-To update, run the installer of a newer version. It ends the running Trellis, replaces it and keeps your settings. Trellis never looks for updates by itself, so watch the releases of this repository to hear about them.
+To update, run the installer of a newer version. It ends the running Trellis, replaces it and opens your tabs again, and your settings stay as they are. Trellis never looks for updates by itself, so watch the releases of this repository to hear about them.
 
 ## First steps
 
@@ -190,6 +190,7 @@ In the large preview, <kbd>Page Up</kbd> and <kbd>Page Down</kbd> scroll, <kbd>â
 | `tsuta-trellis [--line N] path` | Opens a folder in a tab. A file is selected in its folder, and the preview begins at line N. |
 | `tsuta-trellis --choose-folder [--owner window] [--start folder] [--recent folder]...` | Asks for a folder and writes its path to the standard output in UTF-8. The exit code is 0 when a folder was chosen and 1 when the user canceled. |
 | `tsuta-trellis --tray` | Starts in the tray without a window. |
+| `tsuta-trellis --last-tabs` | Starts with the tabs that were open the last time, whatever the settings say. Together with `--tray` they wait there. |
 | `tsuta-trellis --quit` | Ends the running Trellis. The exit code is 0 when none is left and 1 while it still works on files. |
 
 After its first start Windows knows the program by this name, so the Run dialog finds it, and so does `start tsuta-trellis` in a terminal.

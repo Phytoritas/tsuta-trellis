@@ -8,6 +8,7 @@ $setup = Join-Path (Split-Path $PSScriptRoot) 'dist\Tsuta-Trellis-Setup.exe'
 $folder = Join-Path $env:LOCALAPPDATA 'Programs\Tsuta Trellis'
 $program = Join-Path $folder 'tsuta-trellis.exe'
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Tsuta Trellis.lnk'
+$settings = Join-Path $env:APPDATA 'Tsuta Trellis\settings.json'
 $paths = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths\tsuta-trellis.exe'
 $entries = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
 
@@ -38,8 +39,13 @@ Wait-Until 'Windows lists the version.' { (Get-Entry).DisplayVersion -eq (Get-It
 $first = Start-Process -FilePath $program -ArgumentList '--tray' -PassThru
 Wait-Until 'The program runs and Windows finds it by name.' { (Test-Path -LiteralPath $paths) -and (Get-ItemProperty -LiteralPath $paths).'(default)' -eq $program }
 
+Start-Process -FilePath $program -ArgumentList $env:SystemRoot -Wait
 Start-Quietly $setup
 Wait-Until 'An update ends the program and starts it again.' { $first.HasExited -and (Get-Trellis) }
+
+# At its end the program writes down which tabs are open.
+Start-Process -FilePath $program -ArgumentList '--quit' -Wait
+Wait-Until 'The tabs from before the update are open again.' { (Get-Content -Raw -LiteralPath $settings | ConvertFrom-Json).tabs.upper.folder -contains $env:SystemRoot }
 
 Start-Quietly (Join-Path $folder 'unins000.exe')
 Wait-Until 'Nothing of the program is left.' {
