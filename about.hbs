@@ -1,0 +1,23 @@
+# Third-party licenses
+
+Tsuta Trellis is built from the open source packages below. Their licenses follow, each with the packages it covers.
+The packages mac, ssfmt, wuff, zune-core 0.4.12 and zune-jpeg 0.4.21 come without a license file, so the standard text of
+the license they name stands here for them.
+
+| License | Packages |
+| --- | ---: |
+{{#each overview}}
+| {{{name}}} | {{count}} |
+{{/each}}
+{{#each licenses}}
+
+## {{{name}}}
+
+{{#each used_by}}
+- [{{{crate.name}}} {{{crate.version}}}]({{#if crate.repository}}{{{crate.repository}}}{{else}}https://crates.io/crates/{{{crate.name}}}{{/if}})
+{{/each}}
+
+~~~text
+{{{text}}}
+~~~
+{{/each}}
