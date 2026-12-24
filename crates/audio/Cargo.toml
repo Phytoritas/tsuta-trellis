@@ -7,4 +7,27 @@ publish.workspace = true
 description = "Background sounds of Tsuta Win"
 
 [dependencies]
-windows = { workspace = true, features = ["Win32_Foundation"] }
+opus-pure = "0.2.7"
+symphonia = { version = "0.6.1", default-features = false, features = [
+    "flac",
+    "mp3",
+    "ogg",
+    "pcm",
+    "vorbis",
+    "wav",
+] }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Media_KernelStreaming",
+    "Win32_Media_Multimedia",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+] }
+
+[dev-dependencies]
+windows = { workspace = true, features = ["Win32_System_ProcessStatus"] }
