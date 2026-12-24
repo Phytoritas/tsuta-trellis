@@ -1,0 +1,11 @@
+//! What the machine is doing. Every part waits for news from Windows, and only the load is measured in steps.
+
+pub mod clipboard;
+pub mod input;
+pub mod load;
+pub mod media;
+pub mod network;
+pub mod power;
+pub mod quiet;
+pub mod reading;
+pub mod sound;

@@ -2696,7 +2696,6 @@ dependencies = [
  "trellis-words",
  "tsuta-ui",
  "windows",
- "windows-core 0.101.0",
  "windows-numerics",
  "winresource",
 ]

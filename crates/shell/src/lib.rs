@@ -1,1 +1,60 @@
 //! Windows, taskbar and system information for Tsuta Win.
+//!
+//! Nothing here draws. Every service waits on a thread of its own and tells what happened as an Event.
+
+pub mod bars;
+mod courier;
+mod errands;
+mod geometry;
+mod mailbox;
+mod monitors;
+mod picture;
+mod pump;
+mod services;
+mod store;
+pub mod system;
+mod text;
+pub mod tidy;
+pub mod windows;
+pub mod workspace;
+
+pub use geometry::{Rect, WindowId, pixels};
+pub use mailbox::Mailbox;
+pub use monitors::{Monitor, monitors, same_monitor};
+pub use picture::Picture;
+pub use services::{Options, Service, Shell};
+
+use std::sync::Arc;
+
+/// Gets every event, on the thread of the service that noticed it.
+pub type Sink = Arc<dyn Fn(Event) + Send + Sync>;
+
+/// Gets the reason when Windows refuses a service at its start.
+pub(crate) type Trouble = Box<dyn FnOnce(::windows::core::Error) + Send>;
+
+#[derive(Clone, Debug)]
+pub enum Event {
+    Bars(bars::BarChange),
+    Windows(windows::WindowChange),
+    Tidy(tidy::TidyChange),
+    Media(system::media::MediaChange),
+    Sound(system::sound::SoundState),
+    Network(system::network::NetworkState),
+    Power(system::power::PowerState),
+    Input(system::input::InputState),
+    Load(system::load::LoadState),
+    /// The whole history, newest first.
+    Clipboard(Arc<[system::clipboard::Clip]>),
+    Quiet(system::quiet::Quiet),
+    /// A file arrived completely in the folder for downloads.
+    Received(workspace::downloads::Received),
+    /// A piece of the day was recorded.
+    Day(workspace::day::Span),
+    Desk(workspace::desks::DeskChange),
+    Trellis(workspace::link::TrellisChange),
+    /// Windows did not let this service start, or ended it.
+    Refused {
+        service: Service,
+        error: ::windows::core::Error,
+    },
+}
