@@ -1,0 +1,10 @@
+[package]
+name = "tsuta-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "The look shared by Tsuta Trellis and Tsuta Win"
+
+[dependencies]
+windows = { workspace = true, features = ["Win32_Foundation"] }

@@ -1,0 +1,10 @@
+[package]
+name = "tsuta-index"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Search index and Korean query reading of Tsuta Win"
+
+[dependencies]
+windows = { workspace = true, features = ["Win32_Foundation"] }
