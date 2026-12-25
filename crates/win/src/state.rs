@@ -259,6 +259,7 @@ pub struct State {
     pub input: Option<InputState>,
     /// None until it was measured.
     pub load: Option<LoadState>,
+    pub alerts: crate::alerts::Inbox,
     pub quiet: Quiet,
     /// Pinned clips first, then the newest.
     pub clips: Vec<Clip>,
@@ -313,6 +314,7 @@ impl State {
             power: None,
             input: None,
             load: None,
+            alerts: Default::default(),
             quiet: Quiet::Off,
             clips: Vec::new(),
             notes,
@@ -388,6 +390,7 @@ pub enum What {
     Power,
     Input,
     Load,
+    Alerts,
     Quiet,
     Clips,
     Notes,
@@ -600,6 +603,10 @@ pub enum Command {
     Tray(TrayWish),
     Capture,
     Alerts,
+    AlertSettings,
+    AlertAccess,
+    VisitAlerts(bool),
+    Alert(tsuta_shell::system::alerts::Wish),
     NetworkSettings,
     SoundSettings,
 

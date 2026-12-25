@@ -1,0 +1,137 @@
+use super::*;
+
+impl Alerts {
+    fn statement(&self, button: bool) -> Rect {
+        let p = self.pane;
+        Rect::new(p.x + 14., p.y + 58., p.w - if button { 116. } else { 28. }, 36.)
+    }
+
+    pub(super) fn draw(&self, c: &mut Canvas, v: &View) {
+        parts::floating(c, v);
+        let p = self.pane;
+        let d = v.desk;
+        let s = v.state;
+        let buttons = self.header(s);
+        c.text(words::alerts(), Rect::new(p.x + 14., p.y + 10., buttons[0].1.x - p.x - 18., 28.), parts::bold(15.), d.ink);
+        for (a, r) in buttons {
+            let over = self.hover == Some(a);
+            let down = over && self.pressed == Some(a);
+            if a == Act::Quiet {
+                parts::touch(c, r, BUTTON_RADIUS, over, down, v);
+                let ink = if s.quiet == Quiet::Off { d.ink_soft } else { d.ink };
+                parts::sign(c, Icon::Moon, Rect::new(r.x + 6., r.y + 6., 16., 16.), ink);
+                c.text(a.label(s), Rect::new(r.x + 26., r.y, r.w - 28., r.h), parts::small(s.dark), ink);
+            } else {
+                c.round(
+                    r,
+                    BUTTON_RADIUS,
+                    if down {
+                        d.band
+                    } else if over {
+                        d.fill_strong
+                    } else {
+                        d.fill
+                    },
+                );
+                c.outline(r, BUTTON_RADIUS, 0.8, d.line);
+                c.text(a.label(s), r, parts::bold(12.5).aligned(Align::Center), d.ink);
+            }
+            if self.focus == Some(a) {
+                c.outline(r.inset(-2., -2.), BUTTON_RADIUS + 1., 1.5, d.accent)
+            }
+        }
+        c.fill(Rect::new(p.x + 14., p.y + 47., p.w - 28., 1.), d.line);
+        let style = parts::fact(s.dark);
+        if let Some((text, action)) = message(s) {
+            let r = self.statement(action.is_some());
+            let h = c.paragraph_height(text, r.w, style);
+            c.clipped(r, |c| c.paragraph(text, r.moved(0., ((r.h - h) * 0.5).max(0.)), style, d.ink_soft));
+            return;
+        }
+        let list = self.list();
+        c.clipped(list, |c| {
+            for (a, row) in s.alerts.rows.iter().zip(&self.rows) {
+                let r = self.area(row);
+                if r.bottom() < list.y {
+                    continue;
+                }
+                if r.y - 37. > list.bottom() {
+                    break;
+                }
+                if row.group {
+                    let chip = Rect::new(p.x + 14., r.y - 33., 28., 28.);
+                    c.round(chip, 7., d.band);
+                    if let Some(pic) = s.icon(&a.app).or_else(|| s.alerts.icons.get(&a.app).and_then(Option::as_ref)) {
+                        c.picture(pic, chip.centered(20., 20.), 3., 1.);
+                    } else {
+                        let icon = s.alerts.symbols.get(&a.app).copied().unwrap_or(Icon::Program);
+                        parts::sign(c, icon, chip.centered(16., 16.), d.ink);
+                    }
+                    c.text(app(a), Rect::new(chip.right() + 9., chip.y, p.w - 75., 28.), parts::bold(13.), d.ink_soft);
+                }
+                let active = [self.hover, self.focus].into_iter().flatten().any(|act| act.row() == Some(a.key));
+                let plate = Rect::new(r.x + 36., r.y, r.w - 39., r.h - 1.);
+                if active {
+                    c.round(plate, 8., d.theme.open)
+                }
+                if self.focus == Some(Act::Open(a.key)) {
+                    c.outline(plate, 8., 1.5, d.accent)
+                }
+                let time = ago(a.seconds(), s);
+                let width = c.width(&time, parts::small(s.dark)).ceil() + 2.;
+                let end = p.right() - if active { 45. } else { 15. };
+                let line = Rect::new(p.x + 51., r.y + 3., end - width - p.x - 59., 20.);
+                c.text(title(a), line, parts::strong(), d.ink);
+                c.text(&time, Rect::new(end - width, line.y, width, 20.), parts::small(s.dark).aligned(Align::Right), d.ink_soft);
+                if !a.body.is_empty() {
+                    let body = Rect::new(line.x, line.y + 20., p.w - 68., r.h - 32.);
+                    c.clipped(body, |c| c.paragraph(&a.body, body, style, d.ink_soft));
+                }
+                if active {
+                    let close = Self::dismiss(r);
+                    let act = Act::Remove(a.key);
+                    let over = self.hover == Some(act);
+                    parts::touch(c, close, 6., over, over && self.pressed == Some(act), v);
+                    if self.focus == Some(act) {
+                        c.outline(close, 6., 1.5, d.accent)
+                    }
+                    parts::sign(c, Icon::Close, close.centered(14., 14.), d.ink);
+                }
+            }
+        });
+        if self.limit > 0. {
+            let h = (list.h * list.h / (list.h + self.limit)).max(10.);
+            let y = list.y + (list.h - h) * self.scroll / self.limit;
+            c.round(Rect::new(p.right() - 8., y, 2.5, h), 1.25, d.ink_faint.fade(0.65));
+        }
+    }
+
+    pub(super) fn descriptions(&self, v: &View) -> Vec<Named> {
+        let s = v.state;
+        let mut names: Vec<_> =
+            self.header(s).into_iter().map(|(a, area)| Named { area, name: a.label(s).into(), role: Role::Button }).collect();
+        if let Some((text, action)) = message(s) {
+            names.push(Named { area: self.statement(action.is_some()), name: text.into(), role: Role::Text });
+            return names;
+        }
+        let list = self.list();
+        for (a, row) in s.alerts.rows.iter().zip(&self.rows) {
+            let r = self.area(row);
+            let area = r.overlap(list);
+            if area.is_empty() {
+                continue;
+            }
+            let label = format!("{} · {} · {} · {}", app(a), title(a), a.body, ago(a.seconds(), s));
+            names.push(Named { area, name: label, role: Role::Button });
+            let close = Self::dismiss(r).overlap(list);
+            if !close.is_empty() {
+                names.push(Named {
+                    area: close,
+                    name: format!("{} · {}", Act::Remove(a.key).label(s), title(a)),
+                    role: Role::Button,
+                });
+            }
+        }
+        names
+    }
+}

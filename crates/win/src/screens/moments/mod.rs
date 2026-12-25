@@ -1,6 +1,7 @@
 //! One quiet window for the front of the queue. Only the visible prompt owns a deadline.
 mod layout;
 mod paint;
+pub(crate) use paint::ago;
 #[cfg(test)]
 mod tests;
 

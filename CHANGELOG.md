@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+
+- Click the bell to read notifications by app, open the app or clear notifications. Screen sharing hides the messages.
+
 ## 0.2.0
 
 Tsuta Win and Tsuta Trellis now come in one download for Windows 11. An existing installation of Trellis 0.1.x keeps its folder and settings.

@@ -552,6 +552,13 @@ impl<F: Frames> Program<F> {
         {
             command = Command::Tray(TrayWish::HiddenAt { arrow: site.pixels(anchor), at_bottom: site.room.at_bottom });
         }
+        if matches!(command, Command::Alerts) {
+            let other_bar = origin.and_then(|o| self.sites.get(o.site)).is_some_and(|site| {
+                self.screen(Screen::Alerts).is_some_and(|pane| pane.is_open() && pane.shown.room.monitor != site.room.monitor)
+            });
+            command =
+                if other_bar { Command::Open(Screen::Alerts, Part::Usual) } else { Command::Toggle(Screen::Alerts, Part::Usual) };
+        }
         match command {
             Command::Open(screen, part) => self.open(screen, part, origin),
             Command::Toggle(screen, part) => {

@@ -3,6 +3,7 @@
 
 use crate::bars::{BarOptions, Bars, Mode};
 use crate::pump::lock;
+use crate::system::alerts::Alerts;
 use crate::system::clipboard::Clipboard;
 use crate::system::input::Input;
 use crate::system::load::Load;
@@ -36,6 +37,7 @@ pub enum Service {
     Power,
     Input,
     Clipboard,
+    Alerts,
     Quiet,
     /// The icons of programs without a window.
     Tray,
@@ -47,7 +49,7 @@ pub enum Service {
 
 impl Service {
     /// Everything that listens without changing or recording anything.
-    pub const LISTENING: [Service; 11] = [
+    pub const LISTENING: [Service; 12] = [
         Service::Windows,
         Service::Media,
         Service::Sound,
@@ -55,6 +57,7 @@ impl Service {
         Service::Power,
         Service::Input,
         Service::Clipboard,
+        Service::Alerts,
         Service::Quiet,
         Service::Tray,
         Service::Downloads,
@@ -99,6 +102,7 @@ pub struct Shell {
     power: Option<Power>,
     input: Option<Input>,
     clipboard: Option<Clipboard>,
+    alerts: Option<Alerts>,
     quiet: Option<QuietHours>,
     tray: Option<Tray>,
     downloads: Option<Downloads>,
@@ -127,6 +131,7 @@ impl Shell {
             power: None,
             input: None,
             clipboard: None,
+            alerts: None,
             quiet: None,
             tray: None,
             downloads: None,
@@ -171,6 +176,8 @@ impl Shell {
             Service::Clipboard => {
                 self.clipboard = Some(Clipboard::start(&self.home, sink, trouble)?)
             }
+            Service::Alerts if self.trial.is_some() => {}
+            Service::Alerts => self.alerts = Some(Alerts::start(sink, trouble)?),
             Service::Quiet => self.quiet = Some(QuietHours::start(sink, trouble)?),
             Service::Tray => self.tray = Some(Tray::start(sink, trouble)?),
             Service::Downloads => {
@@ -211,6 +218,7 @@ impl Shell {
             Service::Power => self.power = None,
             Service::Input => self.input = None,
             Service::Clipboard => self.clipboard = None,
+            Service::Alerts => self.alerts = None,
             Service::Quiet => self.quiet = None,
             Service::Tray => self.tray = None,
             Service::Downloads => self.downloads = None,
@@ -232,6 +240,7 @@ impl Shell {
             Service::Power => self.power.is_some(),
             Service::Input => self.input.is_some(),
             Service::Clipboard => self.clipboard.is_some(),
+            Service::Alerts => self.alerts.is_some(),
             Service::Quiet => self.quiet.is_some(),
             Service::Tray => self.tray.is_some(),
             Service::Downloads => self.downloads.is_some(),
@@ -250,6 +259,10 @@ impl Shell {
 
     pub fn media(&self) -> Option<&Media> {
         self.media.as_ref()
+    }
+
+    pub fn alerts(&self) -> Option<&Alerts> {
+        self.alerts.as_ref()
     }
 
     pub fn tray(&self) -> Option<&Tray> {

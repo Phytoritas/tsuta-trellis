@@ -327,7 +327,7 @@ impl Bar {
                 let clock = Clock::of(state);
                 (clock.before, clock.figures.len(), clock.after, clock.day, self.is_lit(&piece, state)).hash(hash);
             }
-            Piece::Alerts => is_quiet(state).hash(hash),
+            Piece::Alerts => (is_quiet(state), new_alerts(state), self.is_lit(&piece, state)).hash(hash),
             _ => self.is_lit(&piece, state).hash(hash),
         }
         Spot { piece, area, body, look: look.finish() }
@@ -373,6 +373,7 @@ impl Bar {
     fn is_lit(&self, piece: &Piece, state: &State) -> bool {
         match piece {
             Piece::Resume => state.is_open(Screen::Resume),
+            Piece::Alerts => state.is_open(Screen::Alerts),
             Piece::Sound => state.is_open(Screen::Sound),
             Piece::Clock => state.is_open(Screen::Sheet),
             _ => false,
@@ -535,6 +536,7 @@ impl Bar {
                     Button::Right => Command::Menu(app_menu(app)),
                 }
             }
+            (Piece::Alerts, Button::Right) => Command::AlertSettings,
             (Piece::Sound, Button::Right) => Command::Mute(!cx.state.sounds.muted),
             (Piece::Tray(id), Button::Left) => Command::Tray(TrayWish::Press(id.clone())),
             (Piece::Tray(id), Button::Right) => Command::Tray(TrayWish::Menu(id.clone())),
@@ -612,6 +614,7 @@ impl Bar {
             Piece::Typing => words::typing(),
             Piece::Network => words::network(),
             Piece::Sound => words::sound(),
+            Piece::Alerts if new_alerts(state) => words::either("새 알림", "New notifications"),
             Piece::Alerts => words::alerts(),
         };
         plain.to_owned()
@@ -748,7 +751,12 @@ impl Bar {
                     desk.ink_soft,
                 );
             }
-            Piece::Alerts => sign(canvas, if is_quiet(state) { Icon::BellOff } else { Icon::Bell }, first, SIGN, desk.ink),
+            Piece::Alerts => {
+                sign(canvas, if is_quiet(state) { Icon::BellOff } else { Icon::Bell }, first, SIGN, desk.ink);
+                if new_alerts(state) {
+                    canvas.round(Rect::new(first + 4., MIDDLE - 10., 6., 6.), 3., desk.accent);
+                }
+            }
         }
     }
 }
@@ -826,6 +834,7 @@ impl Panel for Bar {
             | What::Input
             | What::Load
             | What::Tray
+            | What::Alerts
             | What::Quiet
             | What::Weather
             | What::Tidying => self.settle(cx),
@@ -857,6 +866,9 @@ impl Panel for Bar {
             }
             Pointer::Down(at, button, _) => {
                 self.over = self.piece_at(at);
+                if cx.state.is_open(Screen::Alerts) && (self.over != Some(Piece::Alerts) || button != Button::Left) {
+                    cx.send(Command::Close(Screen::Alerts));
+                }
                 self.pressed = self.over.clone().map(|piece| (piece, button));
                 (self.from, self.moved) = (at, false);
                 self.touch(cx);
@@ -1084,6 +1096,10 @@ fn network(state: &State) -> Icon {
         (_, Way::Cable) => Icon::Cable,
         _ => Icon::Wifi,
     }
+}
+
+fn new_alerts(state: &State) -> bool {
+    state.alerts.unread && !state.tidying.sharing
 }
 
 fn is_quiet(state: &State) -> bool {

@@ -1,0 +1,85 @@
+use super::*;
+use tsuta_shell::system::alerts::{Change, Problem, Wish};
+
+impl Engines {
+    pub(super) fn visit_alerts(&self, state: &mut State, open: bool, reply: &mut Reply) {
+        let inbox = &mut state.alerts;
+        *inbox = crate::alerts::Inbox { visit: inbox.visit.wrapping_add(1), unread: inbox.unread, ..Default::default() };
+        if open && !state.tidying.sharing {
+            self.ask_alerts(state, Wish::Read, reply);
+        }
+    }
+
+    pub(super) fn ask_alerts(&self, state: &mut State, mut wish: Wish, reply: &mut Reply) {
+        if !state.is_open(Screen::Alerts) || state.tidying.sharing {
+            return;
+        }
+        let inbox = &mut state.alerts;
+        if inbox.pending.is_some() {
+            inbox.again |= wish == Wish::Read;
+            return;
+        }
+        if let Wish::Open(key, _) | Wish::Remove(key) = wish {
+            let Some(row) = inbox.rows.iter().find(|n| n.key == key) else { return };
+            if matches!(wish, Wish::Open(..)) {
+                let window =
+                    state.apps.iter().find(|a| a.key == row.app).and_then(|a| a.windows.iter().find(|w| w.here)).map(|w| w.id);
+                wish = Wish::Open(key, window);
+            }
+        }
+        if wish == Wish::Clear && inbox.rows.is_empty() {
+            return;
+        }
+        if let Some(service) = self.shell.alerts() {
+            inbox.pending = Some(wish);
+            inbox.problem = None;
+            service.ask(inbox.visit, wish);
+        } else {
+            inbox.problem = Some(Problem::Read);
+        }
+        reply.change(What::Alerts);
+    }
+
+    pub(super) fn alert_news(&self, state: &mut State, change: Change, reply: &mut Reply) {
+        let visible = state.is_open(Screen::Alerts) && !state.tidying.sharing;
+        match change {
+            Change::Added if visible => self.ask_alerts(state, Wish::Read, reply),
+            Change::Added => {
+                if !state.alerts.unread {
+                    state.alerts.unread = true;
+                    reply.change(What::Alerts);
+                }
+            }
+            Change::Removed(id) if visible => {
+                state.alerts.rows.retain(|a| a.key.id != id);
+                reply.change(What::Alerts);
+            }
+            Change::Answer(visit, wish, result)
+                if visible && visit == state.alerts.visit && state.alerts.pending == Some(wish) =>
+            {
+                let inbox = &mut state.alerts;
+                inbox.finish(wish, result, reply);
+                if wish == Wish::Read
+                    && let Some(windows) = self.shell.windows()
+                {
+                    for row in &inbox.rows {
+                        if row.app.is_empty() || state.icons.contains_key(&row.app) || inbox.icons.contains_key(&row.app) {
+                            continue;
+                        }
+                        let app = row.app.clone();
+                        inbox.icons.insert(app.clone(), None);
+                        let program = Program::new(None, Some(app.clone()));
+                        let post = self.post.clone();
+                        windows.look(Arc::new(program), None, self.side, move |look| {
+                            post.put(News::AlertIcon(visit, app, look.icon.as_ref().map(shared)));
+                        });
+                    }
+                }
+                if std::mem::take(&mut inbox.again) && !matches!(wish, Wish::Open(..)) {
+                    self.ask_alerts(state, Wish::Read, reply)
+                }
+            }
+            _ => {}
+        }
+    }
+}

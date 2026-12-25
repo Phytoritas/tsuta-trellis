@@ -1,5 +1,6 @@
 //! Tsuta Win, a glass bar with screens that unfold from it. See docs/win/panels.md for how a screen is made.
 
+pub mod alerts;
 pub mod aloud;
 pub mod apply;
 pub mod assets;

@@ -44,7 +44,7 @@ fn left(r: &Running) -> String {
     if words::is_korean() { format!("{n}{unit} 남음") } else { format!("{n} {unit} left") }
 }
 
-fn ago(when: u64, state: &State) -> String {
+pub(crate) fn ago(when: u64, state: &State) -> String {
     let age = (when::seconds(state.now).max(0) as u64).saturating_sub(when);
     if age < 60 {
         return either("방금", "Just now").into();

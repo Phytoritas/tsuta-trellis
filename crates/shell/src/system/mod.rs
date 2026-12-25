@@ -1,5 +1,6 @@
 //! What the machine is doing. Every part waits for news from Windows, and only the load is measured in steps.
 
+pub mod alerts;
 pub mod clipboard;
 pub mod input;
 pub mod load;
