@@ -230,7 +230,22 @@ fn paint_windows(canvas: &mut Canvas, view: &View, windows: &[DeskWindow], area:
             let icon = Rect::new(frame.x + 5.0, frame.y + 4.0, 11.0, 11.0);
             paint_program(canvas, view, &window.program().key, &window.title, (icon.center(), 11.0), look);
             let title = Rect::new(icon.right() + 4.0, frame.y + 2.0, frame.w - 24.0, 15.0);
-            canvas.text(&window.title, title, tsuta_ui::canvas::Style { size: 9.0, ..pen::small(view) }, look.ink);
+            let mut style = tsuta_ui::canvas::Style { size: 9.0, ..pen::small(view) };
+            let mut name = window.title.as_str();
+            // A short filename can fit on a miniature title bar without its extension.
+            if !words::is_korean()
+                && canvas.width(name, style) > title.w
+                && let Some((stem, extension)) = name.rsplit_once('.')
+                && !stem.is_empty()
+                && extension.len() <= 5
+            {
+                let smaller = tsuta_ui::canvas::Style { size: 8.0, ..style };
+                if canvas.width(stem, smaller) <= title.w {
+                    name = stem;
+                    style = smaller;
+                }
+            }
+            canvas.text(name, title, style, look.ink);
         }
     });
 }

@@ -61,7 +61,7 @@ impl Kind {
             Kind::Photos => either("사진", "Pictures"),
             Kind::Texts => either("글", "Texts"),
             Kind::Links => either("링크", "Links"),
-            Kind::Colours => either("색", "Colours"),
+            Kind::Colours => either("색", "Colors"),
             Kind::Files => either("파일", "Files"),
             Kind::Pinned => either("고정한 것", "Pinned"),
         }
@@ -82,7 +82,7 @@ pub(super) fn kind_name(clip: &Clip) -> &'static str {
     match clip.kind {
         Copied::Text => either("글", "Text"),
         Copied::Link => either("링크", "Link"),
-        Copied::Colour(_) => either("색", "Colour"),
+        Copied::Colour(_) => either("색", "Color"),
         Copied::Files if !is_photo(clip) => either("파일", "Files"),
         _ => either("사진", "Picture"),
     }
@@ -122,7 +122,7 @@ fn size_words(bytes: u64) -> String {
 /// Asks the disk about a file. A drive that sleeps or a server far away must not hold anything up.
 fn key_of(path: &Path, edge: u32) -> Option<ThumbnailKey> {
     use std::os::windows::fs::MetadataExt;
-    if path.starts_with(demo::FOLDER) {
+    if path.starts_with(demo::folder()) {
         return Some(ThumbnailKey { path: path.to_owned(), modified: FileTime(0), size: 0, edge });
     }
     let text = path.to_string_lossy();

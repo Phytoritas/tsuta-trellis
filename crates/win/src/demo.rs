@@ -32,52 +32,99 @@ use tsuta_ui::icons::Icon;
 pub const DAY: Date = Date { year: 2026, month: 12, day: 24 };
 /// Folders of the pictures begin here. Nothing is ever opened below it.
 pub const FOLDER: &str = r"C:\온실 일";
+
+pub fn folder() -> &'static str {
+    either(FOLDER, r"C:\Greenhouse work")
+}
+
 pub const TRELLIS: &str = "tsuta-trellis.exe";
 
+/// The same names appear in the index, the clipboard and the little windows on a saved desk.
+pub(crate) mod names {
+    use crate::words::either;
+    macro_rules! names {
+        ($($name:ident: $ko:literal, $en:literal;)+) => {
+            $(pub fn $name() -> &'static str { either($ko, $en) })+
+        };
+    }
+
+    names! {
+        guide: "토마토 안내서", "Tomato Guide";
+        house: "온실", "Greenhouse";
+        logbook: "관찰 기록", "Field notes";
+        seminar: "세미나", "Seminar";
+        truss: "익어 가는 화방.jpg", "ripening-truss.jpg";
+        harvest: "수확한 열매.jpg", "crate.jpg";
+        row: "오후의 온실.jpg", "greenhouse-row.jpg";
+        leaf: "토마토 잎.jpg", "against-the-sun.jpg";
+        flower: "첫 화방 개화.jpg", "first-fruit-set.jpg";
+        seedlings: "어린 모종.jpg", "day-21.jpg";
+        aisle: "온실 통로.jpg", "aisle.jpg";
+        draft: "토마토 안내서.docx", "Tomato Guide.docx";
+        records: "12월 온실 기록.xlsx", "Harvest log.xlsx";
+        bills: "12월 지출.xlsx", "Expenses.xlsx";
+        slides: "12월 세미나.pptx", "Pitch.pptx";
+        light: "겨울 온실에 빛을 들이는 법", "Winter light in the greenhouse";
+        orders: "주문 내역", "Orders";
+        folder_name: "관찰 기록 폴더", "Field notes folder";
+        paper: "인쇄소에 종이 두께 묻기", "Pick paper with the printer";
+        figures: "3장 그림 번호 맞추기", "Check figure numbers";
+        chart: "기온 그래프", "Temperature chart";
+        talk: "세미나 발표", "Seminar talk";
+        photos: "사진", "Photos";
+        projects: "프로젝트", "Projects";
+    }
+}
+
 /// The programs of the bar, in order. The key is also the name of the icon.
-const APPS: [(&str, &str); 10] = [
-    (TRELLIS, "Tsuta Trellis"),
-    ("edge", "Microsoft Edge"),
-    ("chrome", "Google Chrome"),
-    ("word", "Word"),
-    ("excel", "Excel"),
-    ("ppt", "PowerPoint"),
-    ("zotero", "Zotero"),
-    ("code", "Visual Studio Code"),
-    ("slack", "Slack"),
-    ("powershell", "PowerShell"),
-];
+fn apps() -> [(&'static str, &'static str); 10] {
+    [
+        (TRELLIS, "Tsuta Trellis"),
+        ("edge", either("Microsoft Edge", "Browser")),
+        ("chrome", either("Google Chrome", "Web")),
+        ("word", either("Word", "Writer")),
+        ("excel", either("Excel", "Workbook")),
+        ("ppt", either("PowerPoint", "Slides")),
+        ("zotero", either("Zotero", "Reading")),
+        ("code", either("Visual Studio Code", "Editor")),
+        ("slack", either("Slack", "Chat")),
+        ("powershell", either("PowerShell", "Terminal")),
+    ]
+}
 
 /// Name, picture, last change with month, day, hour and minute, folder and size.
 type File = (&'static str, &'static str, (u8, u8, u16, u16), &'static str, u64);
-const FILES: [File; 21] = [
-    ("익어 가는 화방.jpg", "truss", (12, 18, 14, 26), "온실", 1_258_291),
-    ("수확한 열매.jpg", "harvest", (12, 19, 10, 12), "온실", 1_677_721),
-    ("오후의 온실.jpg", "greenhouse", (12, 17, 15, 10), "온실", 1_468_006),
-    ("토마토 잎.jpg", "leaf", (12, 16, 8, 55), "온실", 1_363_148),
-    ("첫 화방 개화.jpg", "flower", (12, 15, 9, 40), "온실", 1_153_433),
-    ("어린 모종.jpg", "seedlings", (12, 14, 16, 32), "온실", 1_003_520),
-    ("붉어진 첫 열매.jpg", "truss", (12, 22, 13, 15), "온실", 1_363_148),
-    ("표지 사진.jpg", "harvest", (12, 21, 17, 20), "토마토 안내서", 2_516_582),
-    ("온실 통로.jpg", "greenhouse", (12, 8, 11, 5), "온실", 1_572_864),
-    ("새로 심은 모종.jpg", "seedlings", (12, 3, 14, 48), "온실", 1_048_576),
-    ("물방울 맺힌 잎.jpg", "leaf", (11, 27, 8, 20), "온실", 1_258_291),
-    ("토마토 안내서.docx", "word", (12, 23, 18, 38), "토마토 안내서", 5_033_164),
-    ("관찰 일지.docx", "word", (12, 18, 17, 12), "관찰 기록", 327_680),
-    ("세미나 초대장.docx", "word", (12, 16, 10, 30), "세미나", 98_304),
-    ("모종 심는 순서.docx", "word", (12, 4, 15, 25), "토마토 안내서", 215_040),
-    ("12월 온실 기록.xlsx", "excel", (12, 22, 16, 12), "관찰 기록", 49_152),
-    ("12월 지출.xlsx", "excel", (12, 20, 21, 5), "토마토 안내서", 36_864),
-    ("11월 온실 기록.xlsx", "excel", (11, 30, 18, 1), "관찰 기록", 53_248),
-    ("12월 세미나.pptx", "ppt", (12, 21, 11, 30), "세미나", 7_130_316),
-    ("토마토가 익는 차례.pptx", "ppt", (12, 2, 13, 40), "세미나", 9_542_041),
-    ("plot_day.py", "code", (12, 22, 16, 8), "관찰 기록", 2_048),
-];
+const FILE_COUNT: usize = 21;
+fn files() -> [File; FILE_COUNT] {
+    [
+        (names::truss(), "truss", (12, 18, 14, 26), names::house(), 1_258_291),
+        (names::harvest(), "harvest", (12, 19, 10, 12), names::house(), 1_677_721),
+        (names::row(), "greenhouse", (12, 17, 15, 10), names::house(), 1_468_006),
+        (names::leaf(), "leaf", (12, 16, 8, 55), names::house(), 1_363_148),
+        (names::flower(), "flower", (12, 15, 9, 40), names::house(), 1_153_433),
+        (names::seedlings(), "seedlings", (12, 14, 16, 32), names::house(), 1_003_520),
+        (either("붉어진 첫 열매.jpg", "first-red.jpg"), "truss", (12, 22, 13, 15), names::house(), 1_363_148),
+        (either("표지 사진.jpg", "cover.jpg"), "harvest", (12, 21, 17, 20), names::guide(), 2_516_582),
+        (names::aisle(), "greenhouse", (12, 8, 11, 5), names::house(), 1_572_864),
+        (either("새로 심은 모종.jpg", "cotyledons.jpg"), "seedlings", (12, 3, 14, 48), names::house(), 1_048_576),
+        (either("물방울 맺힌 잎.jpg", "dew.jpg"), "leaf", (11, 27, 8, 20), names::house(), 1_258_291),
+        (names::draft(), "word", (12, 23, 18, 38), names::guide(), 5_033_164),
+        (either("관찰 일지.docx", "Field notes.docx"), "word", (12, 18, 17, 12), names::logbook(), 327_680),
+        (either("세미나 초대장.docx", "Invitation.docx"), "word", (12, 16, 10, 30), names::seminar(), 98_304),
+        (either("모종 심는 순서.docx", "Planting.docx"), "word", (12, 4, 15, 25), names::guide(), 215_040),
+        (names::records(), "excel", (12, 22, 16, 12), names::logbook(), 49_152),
+        (names::bills(), "excel", (12, 20, 21, 5), names::guide(), 36_864),
+        (either("11월 온실 기록.xlsx", "November log.xlsx"), "excel", (11, 30, 18, 1), names::logbook(), 53_248),
+        (names::slides(), "ppt", (12, 21, 11, 30), names::seminar(), 7_130_316),
+        (either("토마토가 익는 차례.pptx", "Ripening.pptx"), "ppt", (12, 2, 13, 40), names::seminar(), 9_542_041),
+        ("plot_day.py", "code", (12, 22, 16, 8), names::logbook(), 2_048),
+    ]
+}
 
 /// Where a file of the pictures would lie.
 pub fn path_of(name: &str) -> PathBuf {
-    let folder = FILES.iter().find(|file| file.0 == name).map_or("", |file| file.3);
-    Path::new(FOLDER).join(folder).join(name)
+    let parent = files().into_iter().find(|file| file.0 == name).map_or("", |file| file.3);
+    Path::new(folder()).join(parent).join(name)
 }
 
 /// The state of the picture that shows this screen. The dark ones are in the evening.
@@ -118,7 +165,7 @@ fn in_order(state: &mut State) {
     (state.tidying.layout, state.tidying.main_right) = (Some(Layout::Middle), true);
     state.tidying.on_top = vec![WindowId(4)];
     for open in state.apps.iter_mut().flat_map(|app| &mut app.windows).filter(|open| open.id == WindowId(4)) {
-        open.title = "익어 가는 화방.jpg".to_owned();
+        open.title = names::truss().to_owned();
     }
 }
 
@@ -144,14 +191,18 @@ pub fn state(dark: bool) -> State {
         pin: Some(place),
         windows: Vec::new(),
     };
-    state.apps = APPS.into_iter().enumerate().map(app).collect();
+    state.apps = apps().into_iter().enumerate().map(app).collect();
     run(&mut state, &[TRELLIS, "word", "edge"]);
     state.weather = Some(sunny(7, 18));
     state.song = Some(song(0));
     state.sounds = sounds();
     state.network =
-        NetworkState { reach: Reach::Internet, way: Way::Wifi, name: "온실".to_owned(), bars: Some(4), metered: false };
-    state.input = Some(InputState { language: "ko-KR".to_owned(), hangul: Some(true) });
+        NetworkState { reach: Reach::Internet, way: Way::Wifi, name: names::house().to_owned(), bars: Some(4), metered: false };
+    state.input = Some(if crate::words::is_korean() {
+        InputState { language: "ko-KR".to_owned(), hangul: Some(true) }
+    } else {
+        InputState { language: "en-US".to_owned(), hangul: None }
+    });
     state.load = Some(LoadState { processor: 0.18, memory_used: 46, memory: 100, graphics: Some(0.09), received: 0, sent: 0 });
     (state.tray, state.hides_icons) = (tray(), true);
     state.clips = clips();
@@ -170,11 +221,11 @@ pub fn run(state: &mut State, keys: &[&str]) {
         app.windows.clear();
         if keys.contains(&&*app.key) {
             app.windows = match &*app.key {
-                "word" => vec![open(1, "토마토 안내서.docx")],
-                TRELLIS => vec![open(2, "관찰 기록")],
-                "edge" => vec![open(3, "오후의 온실.jpg"), open(4, "겨울 온실에 빛을 들이는 법")],
-                "excel" => vec![open(5, "12월 온실 기록.xlsx")],
-                "ppt" => vec![open(6, "12월 세미나.pptx")],
+                "word" => vec![open(1, names::draft())],
+                TRELLIS => vec![open(2, names::logbook())],
+                "edge" => vec![open(3, names::row()), open(4, names::light())],
+                "excel" => vec![open(5, names::records())],
+                "ppt" => vec![open(6, names::slides())],
                 "code" => vec![open(7, "plot_day.py")],
                 _ => vec![open(20 + place as isize, &app.name)],
             };
@@ -188,7 +239,7 @@ fn tray() -> Vec<TrayIcon> {
     let names = [
         either("클라우드", "Cloud"),
         either("동기화", "Sync"),
-        either("즐겨찾기", "Favourites"),
+        either("즐겨찾기", "Favorites"),
         either("이름표", "Labels"),
         either("내려받기", "Downloads"),
         either("백업", "Backup"),
@@ -210,7 +261,7 @@ fn sunny(degrees: i32, now: u16) -> Weather {
         hour(26, cold, 2, -1),
         hour(29, cold, 2, -1),
     ];
-    let outlook = either("저녁부터 밤까지 비가 와요", "Rain from the evening until the night").to_owned();
+    let outlook = either("저녁부터 밤까지 비가 와요", "Rain this evening").to_owned();
     let day = Some(DayFacts { high: 9, low: 2, humidity: 48, wind: 7, sunrise: 463, sunset: 1040 });
     Weather { city: CITIES[0].name().to_owned(), now: first, hours, outlook, day }
 }
@@ -226,16 +277,22 @@ fn rainy() -> Weather {
         hour(30, Sky::Overcast, 2, -1),
         hour(33, Sky::Clear, 6, 5),
     ];
-    let outlook = either("자정까지 비가 오고 아침에 개요", "Rain until midnight, then it clears up").to_owned();
+    let outlook = either("자정까지 비가 오고 아침에 개요", "Rain until midnight, clear by dawn").to_owned();
     let day = Some(DayFacts { high: 8, low: 2, humidity: 91, wind: 12, sunrise: 463, sunset: 1040 });
     Weather { city: CITIES[0].name().to_owned(), now: first, hours, outlook, day }
 }
 
-const SONGS: [(&str, &str, u64); 3] =
-    [("비가 그친 뒤", "담쟁이 언덕", 236), ("유리 온실의 밤", "담쟁이 언덕", 204), ("바다로 가는 전차", "담쟁이 언덕", 251)];
+fn songs() -> [(&'static str, &'static str, u64); 3] {
+    [
+        (either("비가 그친 뒤", "Rain at Six"), either("담쟁이 언덕", "Ivy Ink"), 236),
+        (either("유리 온실의 밤", "Glass at Dusk"), either("담쟁이 언덕", "Ivy Ink"), 204),
+        (either("바다로 가는 전차", "Last Tram"), either("담쟁이 언덕", "Ivy Ink"), 251),
+    ]
+}
 
 fn song(index: usize) -> Song {
-    let (title, artist, length) = SONGS[index % SONGS.len()];
+    let songs = songs();
+    let (title, artist, length) = songs[index % songs.len()];
     Song {
         title: title.to_owned(),
         artist: artist.to_owned(),
@@ -264,7 +321,7 @@ fn sounds() -> Sounds {
         muted: false,
         voices: vec![
             voice("music", either("음악", "Music"), Look::Icon(Icon::Note), 0.62),
-            voice("edge", "Edge", Look::Icon(Icon::Program), 0.35),
+            voice("edge", either("Edge", "Browser"), Look::Icon(Icon::Program), 0.35),
             voice("alerts", either("알림", "Notifications"), Look::Icon(Icon::Bell), 0.48),
             voice("scenery", either("배경음", "Scenery"), Look::Icon(Icon::Waves), 0.24),
         ],
@@ -288,35 +345,47 @@ fn clips() -> Vec<Clip> {
         size: None,
     };
     vec![
-        clip(1, Copied::Text, "먼저 핀 꽃이 먼저 익습니다", "토마토 안내서.docx", true),
-        clip(2, Copied::Files, "익어 가는 화방.jpg", "Tsuta Trellis", false),
-        clip(3, Copied::Colour([0xD8, 0x43, 0x2B]), "#D8432B", "화면에서 고른 색", false),
-        clip(4, Copied::Link, "겨울 온실에 빛을 들이는 법", "Edge", false),
-        clip(5, Copied::Text, "20일 밤 최저 기온 14.2°C", "12월 온실 기록.xlsx", false),
-        clip(6, Copied::Files, "오후의 온실.jpg", "화면 캡처", false),
+        clip(1, Copied::Text, either("먼저 핀 꽃이 먼저 익습니다", "Fruit near the stem ripens first"), names::draft(), true),
+        clip(2, Copied::Files, names::truss(), "Tsuta Trellis", false),
+        clip(3, Copied::Colour([0xD8, 0x43, 0x2B]), "#D8432B", either("화면에서 고른 색", "Picked on screen"), false),
+        clip(4, Copied::Link, names::light(), either("Edge", "Browser"), false),
+        clip(5, Copied::Text, either("20일 밤 최저 기온 14.2°C", "Dec 20 low · 14.2°C"), names::records(), false),
+        clip(6, Copied::Files, names::row(), either("화면 캡처", "Screenshot"), false),
     ]
 }
 
 pub fn drawer(state: &mut State) {
     use crate::drawer::{Kind, Thing};
     let now = when::seconds(state.now) as u64;
-    let photos = vec!["오후의 온실.jpg", "어린 모종.jpg", "수확한 열매.jpg"];
+    let photos = vec![names::row(), names::seedlings(), names::harvest()];
     for (kind, title, from, paths, words) in [
-        (Kind::Picture, "발표용 사진 3장", "온실 폴더에서", photos, ""),
+        (
+            Kind::Picture,
+            either("발표용 사진 3장", "3 photos for the talk"),
+            either("온실 폴더에서", "From Greenhouse"),
+            photos,
+            "",
+        ),
         (
             Kind::Text,
-            "그림 2. 아침 두 시간 동안 오르는 잎 온도",
-            "참고 문헌.pdf에서 복사",
-            vec!["잎 온도.txt"],
-            "그림 2. 아침 두 시간 동안 오르는 잎 온도",
+            either("그림 2. 아침 두 시간 동안 오르는 잎 온도", "Fig. 2. Leaf temperature at dawn"),
+            either("참고 문헌.pdf에서 복사", "Copied from Sources.pdf"),
+            vec![either("잎 온도.txt", "Leaf temperature.txt")],
+            either("그림 2. 아침 두 시간 동안 오르는 잎 온도", "Fig. 2. Leaf temperature at dawn"),
         ),
-        (Kind::File, "12월 온실 기록.xlsx", "관찰 기록 폴더에서", vec!["12월 온실 기록.xlsx"], ""),
-        (Kind::Picture, "기온 그래프", "오후 5:48에 잘라 냄", vec!["기온 그래프.png"], ""),
+        (Kind::File, names::records(), either("관찰 기록 폴더에서", "From Field notes"), vec![names::records()], ""),
+        (
+            Kind::Picture,
+            names::chart(),
+            either("오후 5:48에 잘라 냄", "Clipped at 5:48 PM"),
+            vec![either("기온 그래프.png", "Temperature chart.png")],
+            "",
+        ),
         (
             Kind::Link,
-            "온실 토마토의 착색과 온도",
-            "Edge에서 복사한 학술지 링크",
-            vec!["착색과 온도.url"],
+            either("온실 토마토의 착색과 온도", "How heat affects ripening"),
+            either("Edge에서 복사한 학술지 링크", "Journal link from the browser"),
+            vec![either("착색과 온도.url", "Heat and color.url")],
             "https://example.org/tomato",
         ),
     ] {
@@ -376,9 +445,9 @@ pub fn moments(state: &mut State) {
     };
     let now = when::seconds(state.now) as u64;
     let m = &mut state.moments;
-    let folder = path_of("관찰 기록");
-    let path = path_of("다운로드").join("수확한 열매.jpg");
-    m.moved(&path, &folder.join("수확한 열매.jpg"));
+    let folder = path_of(names::logbook());
+    let path = path_of(either("다운로드", "Downloads")).join(names::harvest());
+    m.moved(&path, &folder.join(names::harvest()));
     m.offer(Received { path, bytes: 3_565_158, from: None });
     let total = 12_455_405_158;
     for speed in [62, 69, 75, 68, 71, 81, 83, 85, 76, 74, 86, 88, 79, 82, 84, 86] {
@@ -386,8 +455,8 @@ pub fn moments(state: &mut State) {
             Id::Trellis(1),
             Transfer {
                 id: 1,
-                title: "온실 영상 12개".into(),
-                text: "관찰 기록으로 옮기는 중".into(),
+                title: either("온실 영상 12개", "12 greenhouse videos").into(),
+                text: either("관찰 기록으로 옮기는 중", "Moving to Field notes").into(),
                 done: total * 64 / 100,
                 total,
                 bytes_per_second: speed << 20,
@@ -396,11 +465,13 @@ pub fn moments(state: &mut State) {
             },
         );
     }
-    m.enqueue(Moment::Reading("방울토마토\n씨 뿌린 날 11월 28일\n옮겨 심는 날 1월 6일".into()));
+    m.enqueue(Moment::Reading(
+        either("방울토마토\n씨 뿌린 날 11월 28일\n옮겨 심는 날 1월 6일", "Cherry tomatoes\nSown Nov 28\nTransplant Jan 6").into(),
+    ));
     for (id, kind, title, text, minutes) in [
-        (1, DeedKind::Move, "파일 12개 옮김", "관찰 기록", 2),
-        (2, DeedKind::Rename, "이름 5개 바꿈", "온실", 6),
-        (3, DeedKind::Recycle, "휴지통으로 보냄", "온실 통로.jpg", 9),
+        (1, DeedKind::Move, either("파일 12개 옮김", "Moved 12 files"), names::logbook(), 2),
+        (2, DeedKind::Rename, either("이름 5개 바꿈", "Renamed 5 files"), names::house(), 6),
+        (3, DeedKind::Recycle, either("휴지통으로 보냄", "Sent to Recycle Bin"), names::aisle(), 9),
     ] {
         m.done(
             Id::Trellis(id),
@@ -420,13 +491,13 @@ pub fn moments(state: &mut State) {
 fn notes() -> Notes {
     let mut notes = Notes::default();
     let todos = [
-        ("표지에 쓸 사진 고르기", true),
-        ("3장 그림 번호 맞추기", true),
-        ("인쇄소에 종이 두께 묻기", false),
-        ("20일 밤 기온 채우기", false),
-        ("발표 자료 한 장 줄이기", false),
-        ("모종 놓을 자리 치우기", false),
-        ("잎 사진 날짜별로 옮기기", false),
+        (either("표지에 쓸 사진 고르기", "Pick a cover photo"), true),
+        (names::figures(), true),
+        (names::paper(), false),
+        (either("20일 밤 기온 채우기", "Find the Dec 20 low"), false),
+        (either("발표 자료 한 장 줄이기", "Cut one slide"), false),
+        (either("모종 놓을 자리 치우기", "Make room for seedlings"), false),
+        (either("잎 사진 날짜별로 옮기기", "Sort leaf photos by date"), false),
     ];
     let first = when::seconds(Moment { date: Date { year: 2026, month: 12, day: 21 }, minute: 570 });
     for (number, (text, done)) in todos.into_iter().enumerate() {
@@ -436,28 +507,31 @@ fn notes() -> Notes {
         }
     }
     let plans = [
-        (3, Some(900), "모종 받기"),
-        (10, Some(600), "안내서 회의"),
-        (17, Some(810), "온실 유리 점검"),
-        (21, Some(690), "세미나 발표"),
-        (24, Some(630), "온습도계 점검"),
-        (24, Some(900), "안내서 사진 고르기"),
-        (24, Some(1170), "가족과 저녁"),
-        (25, None, "성탄절"),
-        (28, Some(960), "인쇄소에 원고 보내기"),
-        (31, Some(1020), "온실 기록 마감"),
+        (3, Some(900), either("모종 받기", "Pick up seedlings")),
+        (10, Some(600), either("안내서 회의", "Guide meeting")),
+        (17, Some(810), either("온실 유리 점검", "Check the glass")),
+        (21, Some(690), names::talk()),
+        (24, Some(630), either("온습도계 점검", "Check the sensor")),
+        (24, Some(900), either("안내서 사진 고르기", "Choose guide photos")),
+        (24, Some(1170), either("가족과 저녁", "Family dinner")),
+        (25, None, either("성탄절", "Christmas")),
+        (28, Some(960), either("인쇄소에 원고 보내기", "Send to the printer")),
+        (31, Some(1020), either("온실 기록 마감", "Finish the log")),
     ];
     for (day, begin, title) in plans {
         notes.add_plan(Date { day, ..DAY }, begin, 60, title);
     }
-    let _ =
-        notes.add_memo("표지 사진", "해가 들기 전에 찍은 온실 사진을 고르기", when::seconds(Moment { date: DAY, minute: 836 }));
+    let _ = notes.add_memo(
+        either("표지 사진", "Cover photo"),
+        either("해가 들기 전에 찍은 온실 사진을 고르기", "Use the greenhouse shot from just before sunrise."),
+        when::seconds(Moment { date: DAY, minute: 836 }),
+    );
     if let Some(task) = notes.todos.get_mut(2) {
         task.date = Some(DAY);
         task.minute = Some(870);
     }
     if let Some(plan) = notes.plans.get_mut(5) {
-        plan.memo = "표지와 3장에 쓸 사진".into();
+        plan.memo = either("표지와 3장에 쓸 사진", "For the cover and chapter 3").into();
     }
     notes
 }
@@ -471,7 +545,7 @@ fn place((left, top, width, height): (i32, i32, i32, i32)) -> Place {
 
 fn desk_window(app: &str, title: &str, frame: (i32, i32, i32, i32)) -> DeskWindow {
     let what = match app {
-        TRELLIS => Opened::Folder(Path::new(FOLDER).join(title.trim_end_matches(" 폴더"))),
+        TRELLIS => Opened::Folder(Path::new(folder()).join(title.trim_end_matches(either(" 폴더", " folder")))),
         _ if title.rsplit_once('.').is_some_and(|(_, ending)| ending.is_ascii()) => Opened::Document(path_of(title)),
         _ => Opened::Program,
     };
@@ -501,39 +575,39 @@ fn desks() -> Vec<Desk> {
         desk(
             -1,
             1120,
-            "토마토 안내서",
-            "표지에 쓸 사진 다시 고르기.\n익어 가는 쪽으로.",
+            names::guide(),
+            either("표지에 쓸 사진 다시 고르기.\n익어 가는 쪽으로.", "Try another cover photo.\nUse the ripening truss."),
             &[
-                ("notes", "메모, 할 일 두 개", (500, 664, 300, 176)),
-                ("photo", "익어 가는 화방.jpg", (80, 560, 470, 300)),
-                ("word", "토마토 안내서.docx", (716, 120, 800, 744)),
-                (TRELLIS, "관찰 기록 폴더", (56, 84, 1010, 520)),
+                ("notes", either("메모, 할 일 두 개", "Notes"), (500, 664, 300, 176)),
+                ("photo", names::truss(), (80, 560, 470, 300)),
+                ("word", names::draft(), (716, 120, 800, 744)),
+                (TRELLIS, names::folder_name(), (56, 84, 1010, 520)),
             ],
         ),
         desk(
             -2,
             972,
-            "온실 기록 정리",
-            "20일 밤 기온이 비어 있음.\n센서 파일에서 다시 찾기.",
+            either("온실 기록 정리", "Greenhouse log"),
+            either("20일 밤 기온이 비어 있음.\n센서 파일에서 다시 찾기.", "Missing the Dec 20 low.\nCheck the sensor log."),
             &[
-                ("photo", "오후의 온실.jpg", (1010, 470, 470, 380)),
+                ("photo", names::row(), (1010, 470, 470, 380)),
                 ("code", "plot_day.py", (860, 120, 670, 380)),
-                ("excel", "12월 온실 기록.xlsx", (70, 86, 900, 660)),
+                ("excel", names::records(), (70, 86, 900, 660)),
             ],
         ),
         desk(
             -3,
             690,
-            "세미나 발표",
-            "두 번째 장 글을 더 짧게.\n사진을 먼저 보여 주기.",
-            &[("ppt", "12월 세미나.pptx", (60, 120, 1080, 680)), ("edge", "겨울 온실에 빛을 들이는 법", (1010, 100, 540, 740))],
+            names::talk(),
+            either("두 번째 장 글을 더 짧게.\n사진을 먼저 보여 주기.", "Trim the second slide.\nShow the photo first."),
+            &[("ppt", names::slides(), (60, 120, 1080, 680)), ("edge", names::light(), (1010, 100, 540, 740))],
         ),
         desk(
             -4,
             1265,
-            "영수증 정리",
-            "택배비 한 건이 빠졌음.\n끝나면 연구실에 보내기.",
-            &[("excel", "12월 지출.xlsx", (600, 150, 940, 620)), ("edge", "주문 내역", (60, 90, 620, 760))],
+            either("영수증 정리", "Receipts"),
+            either("택배비 한 건이 빠졌음.\n끝나면 연구실에 보내기.", "Add the delivery fee.\nSend it to the lab."),
+            &[("excel", names::bills(), (600, 150, 940, 620)), ("edge", names::orders(), (60, 90, 620, 760))],
         ),
     ]
 }
@@ -546,42 +620,50 @@ fn day() -> DayView {
             9.1,
             10.4,
             "word",
-            "3장 첫 문단",
-            "3장 첫 문단을 쓰던 때",
-            &[("토마토 안내서.docx", 62), ("익어 가는 화방.jpg", 11), ("첫 화방 개화.jpg", 5)],
+            either("3장 첫 문단", "Opening"),
+            either("3장 첫 문단을 쓰던 때", "Starting chapter 3"),
+            &[(names::draft(), 62), (names::truss(), 11), (names::flower(), 5)],
         ),
-        (1, 10.4, 11.2, "excel", "기온", "20일 밤 기온을 채우던 때", &[("12월 온실 기록.xlsx", 39), ("오후의 온실.jpg", 9)]),
+        (
+            1,
+            10.4,
+            11.2,
+            "excel",
+            either("기온", "Temps"),
+            either("20일 밤 기온을 채우던 때", "Checking the Dec 20 low"),
+            &[(names::records(), 39), (names::row(), 9)],
+        ),
         (
             0,
             11.2,
             12.0,
             TRELLIS,
-            "사진",
-            "표지에 쓸 사진을 고르던 때",
-            &[("관찰 기록 폴더", 31), ("익어 가는 화방.jpg", 0), ("수확한 열매.jpg", 10), ("토마토 잎.jpg", 7)],
+            names::photos(),
+            either("표지에 쓸 사진을 고르던 때", "Choosing a cover photo"),
+            &[(names::folder_name(), 31), (names::truss(), 0), (names::harvest(), 10), (names::leaf(), 7)],
         ),
         (
             2,
             12.9,
             13.8,
             "ppt",
-            "둘째 장",
-            "두 번째 장 글을 줄이던 때",
-            &[("12월 세미나.pptx", 44), ("겨울 온실에 빛을 들이는 법", 10), ("익어 가는 화방.jpg", 0), ("오후의 온실.jpg", 0)],
+            either("둘째 장", "Slide 2"),
+            either("두 번째 장 글을 줄이던 때", "Trimming slide 2"),
+            &[(names::slides(), 44), (names::light(), 10), (names::truss(), 0), (names::row(), 0)],
         ),
         (
             0,
             13.8,
             15.4,
             "word",
-            "그림 7 설명",
-            "그림 7 아래 설명을 쓰던 때",
+            either("그림 7 설명", "Figure 7"),
+            either("그림 7 아래 설명을 쓰던 때", "Writing the caption for figure 7"),
             &[
-                ("토마토 안내서.docx", 73),
-                ("관찰 기록 폴더", 14),
-                ("익어 가는 화방.jpg", 9),
-                ("수확한 열매.jpg", 0),
-                ("어린 모종.jpg", 0),
+                (names::draft(), 73),
+                (names::folder_name(), 14),
+                (names::truss(), 9),
+                (names::harvest(), 0),
+                (names::seedlings(), 0),
             ],
         ),
         (
@@ -589,27 +671,27 @@ fn day() -> DayView {
             15.4,
             16.25,
             "code",
-            "그래프",
-            "기온 그래프를 그리던 때",
-            &[("plot_day.py", 38), ("12월 온실 기록.xlsx", 13), ("오후의 온실.jpg", 0)],
+            either("그래프", "Chart"),
+            either("기온 그래프를 그리던 때", "Plotting the temperatures"),
+            &[("plot_day.py", 38), (names::records(), 13), (names::row(), 0)],
         ),
         (
             2,
             16.25,
             17.1,
             "ppt",
-            "읽을 말",
-            "발표할 때 읽을 말을 적던 때",
-            &[("12월 세미나.pptx", 51), ("어린 모종.jpg", 0), ("토마토 잎.jpg", 0)],
+            either("읽을 말", "Notes"),
+            either("발표할 때 읽을 말을 적던 때", "Writing speaker notes"),
+            &[(names::slides(), 51), (names::seedlings(), 0), (names::leaf(), 0)],
         ),
         (
             0,
             17.1,
             18.4,
             "word",
-            "3장 끝 문단",
-            "3장 끝 문단을 다듬던 때",
-            &[("토마토 안내서.docx", 61), ("수확한 열매.jpg", 0), ("익어 가는 화방.jpg", 17)],
+            either("3장 끝 문단", "Ending"),
+            either("3장 끝 문단을 다듬던 때", "Finishing chapter 3"),
+            &[(names::draft(), 61), (names::harvest(), 0), (names::truss(), 17)],
         ),
     ];
     let used = |(name, minutes): &(&str, u32)| Used {
@@ -627,7 +709,7 @@ fn day() -> DayView {
         sentence: sentence.to_owned(),
         used: files.iter().map(used).collect(),
     };
-    let lanes = ["토마토 안내서", "온실 기록", "세미나 발표"].map(str::to_owned).to_vec();
+    let lanes = [names::guide(), either("온실 기록", "Climate"), names::talk()].map(str::to_owned).to_vec();
     DayView { lanes, works: pieces.into_iter().map(work).collect() }
 }
 
@@ -638,7 +720,7 @@ fn app_of(name: &str) -> &'static str {
         Some("pptx") => "ppt",
         Some("py") => "code",
         Some("jpg") => "photo",
-        _ if name.ends_with("폴더") => TRELLIS,
+        _ if name.ends_with(either("폴더", "folder")) => TRELLIS,
         _ => "edge",
     }
 }
@@ -666,7 +748,7 @@ impl Demo {
 
     /// Puts the icons and photos into the state.
     pub fn dress(&mut self, state: &mut State) {
-        for (key, _) in APPS {
+        for (key, _) in apps() {
             if let Some(icon) = self.photo(key, "png", None) {
                 state.icons.insert(key.to_owned(), icon);
             }
@@ -720,7 +802,7 @@ impl Demo {
         }
         let Some((finder, told, _)) = &self.finder else { return };
         let end = Instant::now() + Duration::from_secs(5);
-        while finder.state().entries < FILES.len() && Instant::now() < end {
+        while finder.state().entries < FILE_COUNT && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(2));
         }
         let id = finder.ask(Ask { text: text.to_owned(), now: state.now, near: None, limit });
@@ -768,7 +850,7 @@ impl Drop for Demo {
 /// The photo of a file of the pictures.
 fn art_of(path: &Path) -> Option<&'static str> {
     let name = path.file_name()?.to_str()?;
-    FILES.iter().find(|file| file.0 == name && name.ends_with(".jpg")).map(|file| file.1)
+    files().into_iter().find(|file| file.0 == name && name.ends_with(".jpg")).map(|file| file.1)
 }
 
 impl Engine for Demo {
@@ -820,7 +902,7 @@ impl Engine for Demo {
                         }
                     }
                     MediaWish::Next | MediaWish::Previous => {
-                        self.song += if wish == MediaWish::Next { 1 } else { SONGS.len() - 1 };
+                        self.song += if wish == MediaWish::Next { 1 } else { songs().len() - 1 };
                         state.song = Some(song(self.song));
                         self.dress(state);
                     }
@@ -883,16 +965,16 @@ struct Papers;
 
 impl Source for Papers {
     fn run(self: Box<Self>, desk: tsuta_index::Desk) {
-        let root = PathBuf::from(FOLDER);
+        let root = PathBuf::from(folder());
         let mut folders: HashMap<&str, Listing> = HashMap::new();
-        for (name, _, (month, day, hour, minute), folder, size) in FILES {
+        for (name, _, (month, day, hour, minute), folder, size) in files() {
             let changed = Moment { date: Date { month, day, ..DAY }, minute: hour * 60 + minute };
             let details = Details { folder: false, size, modified: when::seconds(changed) };
             folders.entry(folder).or_default().push(&name.encode_utf16().collect::<Vec<_>>(), details);
         }
         let mut top = Listing::default();
         let details = Details { folder: true, size: 0, modified: when::seconds(Moment { date: DAY.plus(-1), minute: 1118 }) };
-        for folder in ["온실", "토마토 안내서", "관찰 기록", "세미나"] {
+        for folder in [names::house(), names::guide(), names::logbook(), names::seminar()] {
             top.push(&folder.encode_utf16().collect::<Vec<_>>(), details);
         }
         let about = Root { path: root.clone(), names: Vec::new(), distance: 0 };
@@ -922,6 +1004,28 @@ mod tests {
         demo.carry_out(&mut state, Command::Find { text: "지난주 온실 사진".to_owned(), limit: 30 });
         let answer = state.find.answer.as_ref().expect("an answer");
         assert_eq!(answer.total, 6, "{:?}", answer.hits.iter().map(|hit| &hit.name).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn the_film_finds_the_same_photographs_in_both_languages() {
+        for language in [Language::English, Language::Korean] {
+            let _turn = crate::words::speak(language);
+            let mut state = state(false);
+            let mut demo = Demo::new(None);
+            for text in ["j", "jp", "jpg"] {
+                demo.carry_out(&mut state, Command::Find { text: text.into(), limit: 30 });
+            }
+            let answer = state.find.answer.as_ref().unwrap();
+            assert_eq!(answer.total, 11);
+            for hit in &answer.hits {
+                assert!(art_of(&hit.path).is_some());
+            }
+            let query = either("지난주 온실 사진", "last week greenhouse photos");
+            demo.carry_out(&mut state, Command::Find { text: query.into(), limit: 30 });
+            let answer = state.find.answer.as_ref().unwrap();
+            assert_eq!(answer.total, 6);
+            assert!(answer.hits.iter().any(|hit| hit.name == names::truss()));
+        }
     }
 
     #[test]
