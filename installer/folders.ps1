@@ -43,7 +43,8 @@ function Invoke-Trellis([string] $Option) {
         throw "Trellis failed $Option"
     }
     $timer.Stop()
-    if ($Option -like '--take-*' -and $timer.ElapsedMilliseconds -gt 1000) {
+    # The first start after unpacking includes the look of the virus scanner at the program.
+    if ($Option -like '--take-*' -and $timer.ElapsedMilliseconds -gt 3000) {
         throw "$Option took $($timer.ElapsedMilliseconds) ms."
     }
 }
