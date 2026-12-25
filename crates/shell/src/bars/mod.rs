@@ -94,6 +94,8 @@ struct Strip {
     window: HWND,
     monitor: Monitor,
     area: Rect,
+    /// The part of it that Explorer keeps free for us. A hidden taskbar can hold the rest.
+    reserved: Rect,
     covered_by: Option<HWND>,
 }
 
@@ -176,11 +178,15 @@ impl Keeper {
 
     fn place(&mut self, index: usize) {
         let height = self.options.height;
+        let hidden = match self.options.mode {
+            Mode::Instead => taskbar::kept_places(),
+            Mode::Beside => Vec::new(),
+        };
         let Some(strip) = self.strips.get_mut(index) else {
             return;
         };
         let before = strip.area;
-        strip.place(height);
+        strip.place(height, &hidden);
         if strip.area != before {
             let (monitor, area) = (strip.monitor.clone(), strip.area);
             self.tell(BarChange::Placed { monitor, area });
@@ -227,6 +233,8 @@ impl Keeper {
             taskbar::restore(&self.home);
             self.tell(BarChange::TaskbarStays);
         }
+        // Explorer only tells of a new place when the taskbar gives its own free.
+        self.place_all();
     }
 
     /// Explorer shows its taskbar again now and then.
@@ -304,6 +312,7 @@ impl Listener for Keeper {
 
 impl Drop for Keeper {
     fn drop(&mut self) {
+        self.strips.clear();
         self.set_mode(Mode::Beside);
     }
 }
@@ -325,6 +334,7 @@ impl Strip {
             window,
             monitor,
             area: Rect::default(),
+            reserved: Rect::default(),
             covered_by: None,
         };
         strip.announce();
@@ -348,11 +358,14 @@ impl Strip {
         self.message(ABM_NEW, Rect::default());
     }
 
-    fn place(&mut self, height: i32) {
+    fn place(&mut self, height: i32, hidden: &[Rect]) {
         let wanted = strip(&self.monitor, height);
-        let place = space::settled(wanted, self.message(ABM_QUERYPOS, wanted));
-        if place != self.area {
-            self.area = space::settled(place, self.message(ABM_SETPOS, place));
+        let kept = space::kept(self.monitor.area, hidden);
+        let (area, reserved) =
+            space::place(wanted, kept, |place| self.message(ABM_QUERYPOS, place));
+        if (area, reserved) != (self.area, self.reserved) {
+            self.message(ABM_SETPOS, reserved);
+            (self.area, self.reserved) = (area, reserved);
         }
     }
 }

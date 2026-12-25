@@ -2,8 +2,9 @@
 //! keeps running all the time.
 
 use super::Mode;
-use crate::store;
+use crate::tidy::whole_window;
 use crate::windows::Process;
+use crate::{Rect, WindowId, store};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
@@ -71,6 +72,17 @@ fn state() -> u32 {
         ..Default::default()
     };
     unsafe { SHAppBarMessage(ABM_GETSTATE, &mut about) as u32 }
+}
+
+/// The places of a taskbar that does not hide itself. They stay reserved even when its windows are hidden.
+pub(super) fn kept_places() -> Vec<Rect> {
+    if state() & ABS_AUTOHIDE != 0 {
+        return Vec::new();
+    }
+    windows_of_taskbar()
+        .into_iter()
+        .filter_map(|window| whole_window(WindowId::from(window)))
+        .collect()
 }
 
 /// A taskbar that hides itself gives its part of the desktop free.

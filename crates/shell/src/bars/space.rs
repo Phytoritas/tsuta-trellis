@@ -22,6 +22,35 @@ pub(super) fn settled(wanted: Rect, granted: Rect) -> Rect {
     }
 }
 
+/// The height that a hidden taskbar still keeps at the upper edge. Windows 11 26H2 lets it stand there, but it
+/// does not hide itself then, and so its part of the desktop never gets free.
+pub(super) fn kept(monitor: Rect, taskbars: &[Rect]) -> i32 {
+    taskbars
+        .iter()
+        .filter(|bar| (bar.left, bar.top, bar.right) == (monitor.left, monitor.top, monitor.right))
+        .map(Rect::height)
+        .max()
+        .unwrap_or(0)
+}
+
+/// Where the bar stands and what has to be reserved for it, when Explorer is asked for a place. The bar lies over
+/// the part that the hidden taskbar keeps and only reserves the rest, unless the bar of another program is there.
+pub(super) fn place(wanted: Rect, kept: i32, ask: impl Fn(Rect) -> Rect) -> (Rect, Rect) {
+    if kept > 0 {
+        let top = wanted.top + kept;
+        let rest = Rect {
+            top,
+            bottom: wanted.bottom.max(top),
+            ..wanted
+        };
+        if ask(rest).top <= top {
+            return (wanted, rest);
+        }
+    }
+    let place = settled(wanted, ask(wanted));
+    (place, place)
+}
+
 /// Whether a window fills the monitor, so that the bar should step back. The desktop and our own views fill it as well.
 pub(super) fn covers(window: Rect, class: &str, monitor: Rect) -> bool {
     !matches!(
@@ -80,6 +109,37 @@ mod tests {
             Rect::new(0, 80, 1920, 46)
         );
         assert_eq!(settled(wanted, wanted), wanted);
+    }
+
+    #[test]
+    fn the_bar_lies_over_a_hidden_taskbar_that_keeps_its_place() {
+        let screen = Rect::new(-3840, 0, 3840, 2160);
+        let bars = [
+            Rect::new(0, 0, 3840, 64),
+            Rect::new(-3840, 0, 3840, 64),
+            Rect::new(-3840, 2096, 3840, 64),
+        ];
+        assert_eq!((kept(screen, &bars), kept(screen, &bars[2..])), (64, 0));
+        let wanted = Rect::new(-3840, 0, 3840, 80);
+        // Explorer moves everything below the taskbar and below the bars of others.
+        let below = |edge: i32| {
+            move |asked: Rect| Rect {
+                top: asked.top.max(edge),
+                ..asked
+            }
+        };
+        assert_eq!(
+            place(wanted, 64, below(64)),
+            (wanted, Rect::new(-3840, 64, 3840, 16))
+        );
+        // A high taskbar already keeps enough.
+        assert_eq!(
+            place(wanted, 96, below(96)),
+            (wanted, Rect::new(-3840, 96, 3840, 0))
+        );
+        let lower = Rect::new(-3840, 94, 3840, 80);
+        assert_eq!(place(wanted, 64, below(94)), (lower, lower));
+        assert_eq!(place(wanted, 0, below(0)), (wanted, wanted));
     }
 
     #[test]
