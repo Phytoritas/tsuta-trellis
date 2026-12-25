@@ -14,7 +14,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use trellis_files::Files;
-use trellis_files::api::{FilesEvent, Picture, PreviewId, Thumbnail};
+use trellis_files::api::{FilesEvent, PageKey, Picture, Preview, PreviewBody, PreviewId, Thumbnail};
 use tsuta_audio::Player;
 use tsuta_index::{Apps, Ask, Date, Finder, Folders, local_now};
 use tsuta_shell::bars::BarChange;
@@ -22,10 +22,10 @@ use tsuta_shell::system::clipboard::{self, Content};
 use tsuta_shell::system::load::{CardMeter, LoadState, LoadWatch};
 use tsuta_shell::system::media::{MediaChange, Progress, Track};
 use tsuta_shell::system::sound::{SoundState, SoundWish};
-use tsuta_shell::tidy::{Order, TidyChange};
+use tsuta_shell::tidy::{Order, TidyChange, is_held};
 use tsuta_shell::windows::{Action, Look as Seen, Pin, Pins, Program, Start, Target, WindowChange};
 use tsuta_shell::workspace::day;
-use tsuta_shell::workspace::desks::DeskChange;
+use tsuta_shell::workspace::desks::{DeskChange, Outcome};
 use tsuta_shell::{Event, Mailbox, Options, Rect as Pixels, Service, Shell, WindowId};
 use tsuta_ui::icons::Icon;
 use windows::Win32::Foundation::{FILETIME, HWND, LPARAM, WPARAM};
@@ -124,6 +124,10 @@ pub struct Engines {
     /// Keys whose icon was asked for.
     asked: HashSet<String>,
     names: HashMap<String, String>,
+    /// All windows, the one that was used last first.
+    recent: Vec<WindowId>,
+    /// Whether these windows belong to stronger programs.
+    held: HashMap<WindowId, bool>,
     side: u32,
     track: Option<Track>,
     cover: Option<Arc<Picture>>,
@@ -133,7 +137,10 @@ pub struct Engines {
     finder: Option<Finder>,
     files: Option<Files>,
     preview: Option<PreviewId>,
+    preview_edge: u32,
     bars: Vec<BarChange>,
+    /// Windows of the desk being laid out that did not come back.
+    missed: usize,
     forecast: Option<Forecast>,
     weather_asked: Option<Instant>,
     /// The user has just chosen a city and wants to know when that fails.
@@ -186,6 +193,8 @@ impl Engines {
             programs: HashMap::new(),
             asked: HashSet::new(),
             names: HashMap::new(),
+            recent: Vec::new(),
+            held: HashMap::new(),
             side: 32,
             track: None,
             cover: None,
@@ -195,7 +204,9 @@ impl Engines {
             finder: None,
             files: None,
             preview: None,
+            preview_edge: 0,
             bars: Vec::new(),
+            missed: 0,
             forecast: weather::kept(home),
             weather_asked: None,
             weather_wanted: false,
@@ -261,7 +272,19 @@ impl Engines {
             }
         }
         state.apps = apps;
-        self.choose_windows(state, list.active);
+        self.recent.retain(|known| list.get(*known).is_some());
+        self.held.retain(|known, _| list.get(*known).is_some());
+        for entry in &list.entries {
+            if !self.recent.contains(&entry.window) {
+                self.recent.push(entry.window);
+                self.held.insert(entry.window, is_held(entry.window));
+            }
+        }
+        // While one of our screens has the keyboard, no window is active, and the last one stays the first.
+        if let Some(place) = self.recent.iter().position(|known| Some(*known) == list.active) {
+            self.recent[..=place].rotate_right(1);
+        }
+        self.choose_windows(state);
     }
 
     fn ask_look(&mut self, key: &str, window: Option<WindowId>) {
@@ -271,21 +294,28 @@ impl Engines {
         windows.look(program.clone(), window, self.side, move |look| post.put(News::Look { key, look }));
     }
 
-    /// The windows a layout would move, the one in use first.
-    fn choose_windows(&self, state: &mut State, active: Option<WindowId>) {
-        let all = state.apps.iter().flat_map(|app| &app.windows);
-        let mut windows: Vec<&Open> = all.filter(|open| !open.minimized).collect();
-        let monitor = windows.iter().find(|open| Some(open.id) == active).or(windows.first()).map(|open| open.monitor);
-        windows.retain(|open| Some(open.monitor) == monitor);
-        windows.sort_by_key(|open| Some(open.id) != active);
-        state.tidying.windows = windows.into_iter().map(|open| open.id).collect();
+    /// The windows a layout would move, the one that was used last first. Those that are kept on top and those of
+    /// stronger programs stay where they are.
+    fn choose_windows(&self, state: &mut State) {
+        let find = |id: &WindowId| state.apps.iter().flat_map(|app| &app.windows).find(|open| open.id == *id);
+        let moves = |open: &&Open| !open.minimized && !state.tidying.on_top.contains(&open.id);
+        let windows = self.recent.iter().filter_map(find).filter(moves);
+        let (held, windows): (Vec<&Open>, Vec<&Open>) = windows.partition(|open| self.held.get(&open.id) == Some(&true));
+        let monitor = windows.first().or(held.first()).map(|open| open.monitor);
+        let there = |windows: Vec<&Open>| -> Vec<WindowId> {
+            windows.into_iter().filter(|open| Some(open.monitor) == monitor).map(|open| open.id).collect()
+        };
+        let (windows, held) = (there(windows), there(held));
+        (state.tidying.windows, state.tidying.held) = (windows, held);
     }
 
     fn order(&self, state: &State, layout: tsuta_shell::tidy::Layout) -> Order {
         let first = state.tidying.windows.first();
         let all = state.apps.iter().flat_map(|app| &app.windows);
         let monitor = first.and_then(|first| all.into_iter().find(|open| open.id == *first)).map_or(0, |open| open.monitor);
-        Order { layout, monitor, main_right: state.tidying.main_right, windows: state.tidying.windows.clone() }
+        let tidying = &state.tidying;
+        let (main_right, main_share) = (tidying.main_right, tidying.main_share);
+        Order { layout, monitor, main_right, main_share, windows: tidying.windows.clone() }
     }
 
     /// Changes the pins here at once and in the file on a worker.
@@ -479,6 +509,7 @@ impl Engines {
                         if on {
                             state.tidying.on_top.push(window);
                         }
+                        self.choose_windows(state);
                     }
                     TidyChange::Sharing(on) => {
                         state.tidying.sharing = on;
@@ -550,8 +581,11 @@ impl Engines {
                     },
                     DeskChange::NotSaved(_) => reply.say(words::not_saved()),
                     DeskChange::All(desks) => state.desks = desks,
-                    DeskChange::Window { .. } => return,
-                    DeskChange::LaidOut { .. } => reply.say(words::laid_out()),
+                    DeskChange::Window { outcome, .. } => {
+                        self.missed += usize::from(outcome != Outcome::Placed);
+                        return;
+                    }
+                    DeskChange::LaidOut { .. } => reply.say(&words::laid_out_but(std::mem::take(&mut self.missed))),
                 }
                 reply.change(What::Desks);
             }
@@ -611,8 +645,28 @@ impl Engines {
                 reply.change(What::Files);
             }
             News::Files(FilesEvent::Preview { id, preview }) if self.preview == Some(id) => {
+                let mut preview = preview;
+                if let PreviewBody::Pages(pages) = &preview.body {
+                    // Of a document the first page is enough, and it stays while the others are counted.
+                    if !pages.sizes.is_empty() {
+                        let width = self.preview_edge;
+                        self.files().show_pages(id, vec![PageKey { page: 0, width }]);
+                    }
+                    if let Some(known) = &state.preview
+                        && let PreviewBody::Picture(page) = &known.body
+                    {
+                        preview.body = PreviewBody::Picture(page.clone());
+                    }
+                }
                 state.preview = Some(Arc::new(preview));
                 reply.change(What::Files);
+            }
+            News::Files(FilesEvent::Page { id, picture: Some(page), .. }) if self.preview == Some(id) => {
+                if let Some(known) = &state.preview {
+                    let (path, facts) = (known.path.clone(), known.facts.clone());
+                    state.preview = Some(Arc::new(Preview { path, facts, body: PreviewBody::Picture(page) }));
+                    reply.change(What::Files);
+                }
             }
             News::Files(_) => {}
             News::Weather(forecast) => {
@@ -674,7 +728,7 @@ impl Engines {
         self.files.get_or_insert_with(|| Files::start(move |event| post.put(News::Files(event))))
     }
 
-    fn find(&mut self, state: &State, text: String, limit: usize) {
+    fn find(&mut self, state: &mut State, text: String, limit: usize) {
         if self.finder.is_none() {
             let post = self.post.clone();
             let sources: Vec<Box<dyn tsuta_index::Source>> = vec![Box::new(Folders::of_user()), Box::new(Apps)];
@@ -685,7 +739,7 @@ impl Engines {
             if text.is_empty() {
                 finder.refresh();
             }
-            finder.ask(Ask { text, now: state.now, near: None, limit });
+            state.find.asked = finder.ask(Ask { text, now: state.now, near: None, limit });
         }
     }
 }
@@ -832,6 +886,7 @@ impl Engine for Engines {
             }
             Command::Preview(path, edge) => {
                 state.preview = None;
+                self.preview_edge = edge;
                 self.preview = Some(self.files().preview(&path, edge));
             }
 

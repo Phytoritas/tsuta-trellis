@@ -482,7 +482,7 @@ impl<F: Frames> Program<F> {
     /// Tells the state which screens are open and which bar has a sheet under it.
     fn note_open(&mut self) {
         let open: Vec<Screen> = self.panes.iter().filter(|pane| pane.is_open()).filter_map(|pane| pane.shown.screen).collect();
-        let melted = self.panes.iter().find(|pane| pane.manners.under_bar && pane.is_seen());
+        let melted = self.panes.iter().find(|pane| pane.manners.under_bar && !pane.manners.through && pane.is_seen());
         let melted = melted.map(|pane| pane.shown.room.monitor);
         if (&open, melted) != (&self.state.open, self.state.melted) {
             // A preview or a menu is nothing the other screens have to paint for.

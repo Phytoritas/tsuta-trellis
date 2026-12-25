@@ -31,6 +31,17 @@ impl Thumbnail {
         unsafe { DwmUpdateThumbnailProperties(self.0, &about) }
     }
 
+    /// The same with only a part of the window, given in its own pixels.
+    pub fn place_part(&self, area: Rect, part: Rect, opacity: f32) -> Result<()> {
+        let about = DWM_THUMBNAIL_PROPERTIES {
+            dwFlags: DWM_TNP_RECTSOURCE,
+            rcSource: part.into(),
+            ..Default::default()
+        };
+        unsafe { DwmUpdateThumbnailProperties(self.0, &about) }?;
+        self.place(area, opacity)
+    }
+
     pub fn hide(&self) -> Result<()> {
         let about = DWM_THUMBNAIL_PROPERTIES {
             dwFlags: DWM_TNP_VISIBLE,

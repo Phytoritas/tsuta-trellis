@@ -246,6 +246,9 @@ mod tests {
         let notepad = Program::new(Some(r"C:\Windows\System32\cmd.exe".into()), None);
         let look = look_of(&notepad, None, 32);
         assert!(!look.name.is_empty());
-        assert_eq!(look.icon.map(|icon| (icon.width, icon.height)), Some((32, 32)));
+        assert_eq!(
+            look.icon.map(|icon| (icon.width, icon.height)),
+            Some((32, 32))
+        );
     }
 }
