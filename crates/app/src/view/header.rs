@@ -41,7 +41,8 @@ impl App {
             const PATH: f32 = 4.0 + 72.0 + 66.0;
             let room = right - 12.0 - PATH;
             let wanted = side.max(start + canvas.width(&question.title, style).ceil() + 8.0);
-            find_width = find_width.min((room - wanted).max(104.0));
+            // Without the fonts of Windows 11 the question is a little wider.
+            find_width = find_width.min((room - wanted).max(88.0));
             path = wanted.min(room - find_width);
             let name = Rect::new(start, 0.0, path - start - 7.0, HEADER);
             if canvas.text(&question.title, name, style, theme.ink) && self.hot(name) {
