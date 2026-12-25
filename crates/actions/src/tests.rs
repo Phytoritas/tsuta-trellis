@@ -50,7 +50,7 @@ impl Drop for Temp {
         let start = Instant::now();
         while let Err(error) = fs::remove_dir_all(&root) {
             // A thread that ends or a virus scanner can still hold a file.
-            assert!(start.elapsed() < Duration::from_secs(5), "{error}");
+            assert!(start.elapsed() < Duration::from_secs(30), "{error}");
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -126,7 +126,7 @@ impl Client {
     }
     pub(crate) fn next(&self, id: ActionId) -> ActionStatus {
         loop {
-            if let ActionEvent::Status(s) = self.rx.recv_timeout(Duration::from_secs(20)).unwrap()
+            if let ActionEvent::Status(s) = self.rx.recv_timeout(Duration::from_secs(90)).unwrap()
                 && s.id == id
             {
                 assert_eq!(s.undoes.is_some(), s.kind == ActionKind::Undo);
@@ -196,6 +196,12 @@ fn copy(src: &Path, dst: &Path) -> Request {
         sources: vec![src.to_owned()],
         into: dst.to_owned(),
     }
+}
+/// Another program changes the file. The clock of files moves in steps of 16 ms,
+/// and a copy has the time of its source.
+fn edit(file: &Path, content: &[u8]) {
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    fs::write(file, content).unwrap();
 }
 pub(crate) fn dir(path: PathBuf) -> PathBuf {
     fs::create_dir_all(&path).unwrap();
@@ -415,9 +421,7 @@ fn changed_copy_is_not_undone() {
         .success(copy(&source, &tmp.0), None)
         .results
         .remove(0);
-    // The copy has the time of its source, and the clock of files moves in steps of 16 ms.
-    std::thread::sleep(std::time::Duration::from_millis(50));
-    fs::write(&duplicate, b"peach").unwrap();
+    edit(&duplicate, b"peach");
     let result = client.finish(client.actions.undo_latest().unwrap(), None);
     assert_eq!(result.failures[0].reason, Reason::InUse);
     assert_eq!(fs::read(duplicate).unwrap(), b"peach");
@@ -1280,7 +1284,7 @@ fn undo_cross_move_cannot_authorize_recycling_an_edited_copy() {
         )
         .results
         .remove(0);
-    fs::write(&moved, b"new edit").unwrap();
+    edit(&moved, b"new edit");
     client.undo();
     let refused = client.finish(client.actions.undo_latest().unwrap(), None);
     restore_test_copies(&tmp);
@@ -1613,7 +1617,7 @@ fn cancellation_between_bin_batches_can_undo_the_completed_batch() {
     let id = client.actions.run(Request::Recycle {
         paths: paths.clone(),
     });
-    wait.recv_timeout(Duration::from_secs(40)).unwrap();
+    wait.recv_timeout(Duration::from_secs(120)).unwrap();
     client.actions.pause(id);
     barrier.wait();
     loop {

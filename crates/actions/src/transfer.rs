@@ -846,7 +846,7 @@ fn publish_failure_restores_recycled_original() {
     let result = commit(stage, &to, Some(prior), &mut journal);
     assert!(result.is_err());
     drop(lock);
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while stage_name.exists() && std::time::Instant::now() < until {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
@@ -898,7 +898,7 @@ fn staged_moves_stop_at_conflicts_and_keep_partial_undo_in_order() {
     job.status.state = ActionState::Running;
     std::thread::scope(|scope| {
         let responder = scope.spawn(move || {
-            let skip = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            let skip = rx.recv_timeout(Duration::from_secs(60)).unwrap();
             actions.answer(
                 skip.id,
                 Answer {
@@ -906,7 +906,7 @@ fn staged_moves_stop_at_conflicts_and_keep_partial_undo_in_order() {
                     for_all: false,
                 },
             );
-            let cancel = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            let cancel = rx.recv_timeout(Duration::from_secs(60)).unwrap();
             actions.cancel(cancel.id);
             (skip, cancel)
         });

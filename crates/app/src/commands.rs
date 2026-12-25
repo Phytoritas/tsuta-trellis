@@ -376,17 +376,25 @@ impl App {
             if let Some(paper) = &mut self.subject.paper {
                 paper.recolour();
             }
+            if line.is_some() {
+                self.subject.look_for((None, line));
+            }
             return;
         }
-        self.subject = Subject::default();
+        let before = std::mem::take(&mut self.subject);
         if let Some((path, entry)) = item {
             // The large view of a folder is the map of what takes the room in it.
             if !entry.folder || self.large.is_some() {
                 self.subject.due = Some(self.now + if settle { Duration::from_millis(90) } else { Duration::ZERO });
             }
+            // A file that was saved while it was being read still opens at the place somebody asked for.
+            let asked = (before.path == path && before.seek != (None, None)).then_some(before.seek);
             self.subject.path = path;
             self.subject.entry = Some(entry);
-            self.subject.seek = line.map_or_else(|| self.found_place(), |line| (None, Some(line)));
+            self.subject.seek = match line {
+                Some(line) => (None, Some(line)),
+                None => asked.unwrap_or_else(|| self.found_place()),
+            };
         } else {
             self.large = None;
         }

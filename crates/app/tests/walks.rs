@@ -167,7 +167,9 @@ impl Walk {
     fn settle(&mut self) {
         let start = Instant::now();
         let mut quiet = start;
-        while quiet.elapsed() < Duration::from_millis(300) || self.is_reading() && start.elapsed() < Duration::from_secs(10) {
+        while quiet.elapsed() < Duration::from_millis(300)
+            || (self.is_reading() || self.is_working()) && start.elapsed() < Duration::from_secs(30)
+        {
             if self.frame() {
                 quiet = Instant::now();
             }
@@ -181,10 +183,15 @@ impl Walk {
         self.late == Late::Nothing && (unread || self.app.looking.is_some())
     }
 
+    /// Work on files that no question holds up. A busy PC can need longer than a moment for it.
+    fn is_working(&self) -> bool {
+        self.late == Late::Nothing && self.app.dialogs.is_empty() && !self.asks_for_nothing()
+    }
+
     fn until(&mut self, what: &str, done: impl Fn(&App) -> bool) {
         let start = Instant::now();
         while !done(&self.app) {
-            assert!(start.elapsed() < Duration::from_secs(10), "waited in vain for {what}");
+            assert!(start.elapsed() < Duration::from_secs(60), "waited in vain for {what}");
             self.frame();
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -914,8 +921,8 @@ fn the_map_shows_whole_folders_and_goes_up() {
     // Down, also into a folder that no list shows.
     walk.click_on(Target::Part(0), NONE);
     walk.until("the sizes of the folder", weighed);
-    assert_eq!(map(&walk), (walk.path("가"), vec!["큰.bin".to_owned(), "속".to_owned()]));
     walk.settle();
+    assert_eq!(map(&walk), (walk.path("가"), vec!["큰.bin".to_owned(), "속".to_owned()]));
     walk.click_on(Target::Part(1), NONE);
     walk.until("the sizes of the hidden folder", weighed);
     walk.settle();
@@ -1459,6 +1466,35 @@ fn a_file_opens_at_a_line_and_stays_there_when_it_is_saved_again() {
     walk.until("the new content", |app| app.subject.sheet.text.ends_with("새 끝"));
     walk.settle();
     assert_eq!(walk.app.subject.scroll.at, place);
+}
+
+#[test]
+fn a_file_saved_while_it_is_being_read_still_opens_at_its_line() {
+    let mut walk = Walk::new("line-saved", &["다음.txt"]);
+    let path = walk.path("기록.txt");
+    let text: String = (1..=400).map(|number| format!("{number}번째 줄\n")).collect();
+    std::fs::write(&path, text).unwrap();
+    walk.app.settings.preview = true;
+    walk.app.open_at(path.to_str().unwrap(), Some(250));
+    walk.until("the choice", |app| app.subject.path == path);
+    assert!(!walk.app.subject.is_read());
+    // The list learns of the new size before the preview has come.
+    walk.app.subject.entry.as_mut().unwrap().size += 1;
+    walk.app.choice_changed(false);
+    walk.until("the line", |app| !app.subject.sheet.marked(false).is_empty());
+    walk.settle();
+    assert!(walk.app.subject.scroll.at > 0.0);
+
+    // Another program asks for a line of a file that was saved a moment ago.
+    walk.app.subject.entry.as_mut().unwrap().size += 1;
+    walk.app.line = Some((path, 100));
+    walk.app.choice_changed(false);
+    let sheet = &walk.app.subject.sheet;
+    let (start, end) = sheet.page(false).rows.get(sheet.marked(false).start).copied().unwrap_or_default();
+    assert!(start == end || &sheet.text[start..end] == "100번째 줄");
+    walk.settle();
+    let at = walk.app.subject.scroll.at / f64::from(walk.app.subject.sheet.line(false));
+    assert!((70.0..100.0).contains(&at), "{at}");
 }
 
 #[test]

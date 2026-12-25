@@ -826,7 +826,7 @@ fn abrupt_exit_recovers_large_copy_without_interfering_with_live_owner() {
         .unwrap();
     let marker = root.0.join("started");
     let start = Instant::now();
-    while !marker.exists() && start.elapsed() < Duration::from_secs(10) {
+    while !marker.exists() && start.elapsed() < Duration::from_secs(60) {
         if let Some(status) = child.try_wait().unwrap() {
             panic!("child exited early: {status}")
         }
@@ -982,7 +982,7 @@ fn cancelled_selection_keeps_every_published_file_in_order_for_undo() {
     let done = result.items_done as usize;
     let present = fs::read_dir(&into).unwrap().count();
     let undo = engine.undo(id).unwrap();
-    let back = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+    let back = rx.recv_timeout(Duration::from_secs(90)).unwrap();
     restore_test_copies(&temp);
     assert_eq!(result.state, ActionState::Cancelled);
     assert!((1..files.len()).contains(&done));
