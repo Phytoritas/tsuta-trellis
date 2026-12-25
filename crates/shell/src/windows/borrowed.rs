@@ -27,6 +27,7 @@ pub(super) fn pins_of_taskbar() -> Vec<Pin> {
         let trellis = Pin {
             name: "Trellis".to_owned(),
             target: Target::File(path),
+            window_id: None,
             arguments: String::new(),
             folder: None,
         };
@@ -114,13 +115,14 @@ fn pin(place: &[u8]) -> Option<Pin> {
         let packaged = id.clone().filter(|id| id.contains('!')).map(Target::App);
         let target = packaged
             .or(file.map(Target::File))
-            .or(id.map(Target::App))?;
+            .or_else(|| id.clone().map(Target::App))?;
         let name = taken(item.GetDisplayName(SIGDN_NORMALDISPLAY).ok()?)?;
         let is_file = matches!(target, Target::File(_));
         let arguments = text(&PKEY_Link_Arguments).filter(|_| is_file);
         Some(Pin {
             name: without_ending(&name),
             target,
+            window_id: id.filter(|_| is_file),
             arguments: arguments.unwrap_or_default(),
             folder: None,
         })

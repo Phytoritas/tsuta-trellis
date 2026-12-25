@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 pub struct Pin {
     pub name: String,
     pub target: Target,
+    /// A desktop shortcut can identify the window separately from the file it starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_id: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub arguments: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -21,6 +24,7 @@ impl Pin {
         Some(Pin {
             name,
             target: Target::of(program)?,
+            window_id: program.app_id.clone().filter(|id| !id.contains('!')),
             arguments: String::new(),
             folder: None,
         })
@@ -36,12 +40,24 @@ impl Pin {
 
     /// Whether windows of this program belong to the pin.
     pub fn covers(&self, program: &Program) -> bool {
+        let same_id = |id: &str| id.eq_ignore_ascii_case(&program.key);
+        if self.window_id.as_deref().is_some_and(same_id) {
+            return true;
+        }
         let key = self.target.key();
-        let path = program
-            .path
-            .as_ref()
-            .map(|path| path.to_string_lossy().to_lowercase());
-        key == program.key || path == Some(key)
+        if same_id(&key) {
+            return true;
+        }
+        let Some(path) = &program.path else {
+            return false;
+        };
+        if key.eq_ignore_ascii_case("Microsoft.Windows.Explorer") {
+            let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+            return path
+                .as_os_str()
+                .eq_ignore_ascii_case(PathBuf::from(windows).join("explorer.exe").as_os_str());
+        }
+        path.to_string_lossy().to_lowercase() == key
     }
 }
 
@@ -141,6 +157,30 @@ mod tests {
             .map(|pin| pin.name.clone())
             .collect();
         assert_eq!(names, ["c", "a"]);
+    }
+
+    #[test]
+    fn old_explorer_pin_covers_the_system_explorer_only() {
+        let pin: Pin = serde_json::from_str(
+            r#"{"name":"File Explorer","target":{"App":"Microsoft.Windows.Explorer"}}"#,
+        )
+        .unwrap();
+        let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        let explorer = Program::new(Some(PathBuf::from(windows).join("EXPLORER.EXE")), None);
+        assert!(pin.covers(&explorer));
+        assert!(!pin.covers(&Program::new(Some(r"D:\Tools\explorer.exe".into()), None)));
+    }
+
+    #[test]
+    fn a_shortcut_can_launch_one_file_and_identify_another() {
+        let mut launcher = pin("launcher");
+        launcher.window_id = Some("Tools.Editor".into());
+        let editor = Program::new(
+            Some(r"C:\Tools\app.exe".into()),
+            Some("tools.editor".into()),
+        );
+        assert!(launcher.covers(&editor));
+        assert!(!launcher.covers(&Program::new(editor.path, Some("Tools.Other".into()))));
     }
 
     #[test]

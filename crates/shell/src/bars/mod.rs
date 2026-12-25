@@ -239,6 +239,7 @@ impl Keeper {
     }
 
     fn explorer_is_back(&mut self) {
+        taskbar::replace(self.options.mode);
         for strip in &mut self.strips {
             strip.announce();
             strip.area = Rect::default();
