@@ -89,7 +89,13 @@ unsafe extern "system" fn plain(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    unsafe { DefWindowProcW(window, message, wparam, lparam) }
+    let result = unsafe { DefWindowProcW(window, message, wparam, lparam) };
+    if message == WM_GETMINMAXINFO {
+        // Windows keeps a window within the size of the desktop, which may be smaller than the places of a test.
+        let sizes = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
+        sizes.ptMaxTrackSize = POINT { x: 8_000, y: 8_000 };
+    }
+    result
 }
 
 fn started() -> (Windows, Receiver<WindowChange>) {

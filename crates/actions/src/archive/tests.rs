@@ -153,9 +153,21 @@ fn a_folder_survives_the_round_trip_and_both_ways_can_be_undone() {
 #[test]
 fn the_windows_tar_reads_what_was_packed() {
     let tmp = Temp::new();
-    let tree = sample(&tmp.0);
     let archive = tmp.0.join("a.zip");
     let into = dir(tmp.0.join("into"));
+    // The tar of Windows knows only the letters of the code page and leaves everything else out.
+    let page = unsafe { windows::Win32::Globalization::GetACP() };
+    let korean = matches!(page, 949 | 65001);
+    let tree = if korean {
+        sample(&tmp.0)
+    } else {
+        let tree = dir(tmp.0.join("record"));
+        dir(tree.join("photos"));
+        fs::write(tree.join("long.csv"), prose(3 * 1024 * 1024 + 77)).unwrap();
+        fs::write(tree.join(r"photos\leaf.jpg"), noise(40_000)).unwrap();
+        fs::write(tree.join(r"photos\old.txt"), b"old").unwrap();
+        tree
+    };
     let client = Client::new();
     client.success(pack(std::slice::from_ref(&tree), &archive), None);
     let answer = Command::new(r"C:\Windows\System32\tar.exe")
@@ -171,9 +183,10 @@ fn the_windows_tar_reads_what_was_packed() {
         all.map(|(path, bytes, ..)| (path, bytes))
             .collect::<Vec<_>>()
     };
-    assert_eq!(bytes(&into.join("관찰 기록")), bytes(&tree));
+    let out = into.join(tree.file_name().unwrap());
+    assert_eq!(bytes(&out), bytes(&tree));
     set_readonly(&tree.join(r"photos\old.txt"), false);
-    set_readonly(&into.join(r"관찰 기록\photos\old.txt"), false);
+    set_readonly(&out.join(r"photos\old.txt"), false);
 }
 
 #[test]

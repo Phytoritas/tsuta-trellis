@@ -21,7 +21,7 @@ struct Desk {
 
 impl Desk {
     fn open() -> Desk {
-        let canvas = Canvas::new(Device::quick().unwrap()).unwrap();
+        let canvas = crate::assets::canvas(Device::quick().unwrap()).unwrap();
         let stage = Stage::without_window(&canvas.device, 1.0);
         let screen = Rect::new(0.0, 0.0, 1600.0, 900.0);
         let room = Room { screen, work: screen, bar: Rect::new(0.0, 0.0, 1600.0, tsuta_ui::desk::BAR_HEIGHT), ..Room::default() };

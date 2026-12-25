@@ -25,11 +25,21 @@ impl Random {
 /// A folder of its own for one test, removed with it.
 pub(crate) struct Folder(PathBuf);
 
+/// The temporary folder by its real name. Windows may give it in the short form, as in C:\Users\RUNNER~1, under which
+/// the journal of the drive does not know it.
+pub(crate) fn ground() -> PathBuf {
+    let real = std::env::temp_dir()
+        .canonicalize()
+        .expect("the temporary folder");
+    let real = real.to_str().expect("a readable name");
+    PathBuf::from(real.strip_prefix(r"\\?\").unwrap_or(real))
+}
+
 impl Folder {
     pub fn new(name: &str) -> Folder {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
-        let folder = std::env::temp_dir().join(format!(
+        let folder = ground().join(format!(
             "tsuta-index-{}-{number}-{name}",
             std::process::id()
         ));
@@ -62,7 +72,7 @@ static DENIED: std::sync::Mutex<Vec<std::sync::Arc<Rule>>> = std::sync::Mutex::n
 impl Denied {
     pub fn new(prefix: &Path, watch: bool) -> Self {
         use std::os::windows::ffi::OsStrExt;
-        assert!(prefix.starts_with(std::env::temp_dir()));
+        assert!(prefix.starts_with(ground()));
         let rule = std::sync::Arc::new(Rule {
             prefix: prefix.as_os_str().encode_wide().collect(),
             watch,

@@ -1286,7 +1286,7 @@ fn a_crash_during_the_first_pass_does_not_publish_an_unverified_root() {
     let roots = |base: &Path| ["field", "shed"].map(|name| Root::new(base.join(name), &[], 0));
     if let Some(base) = env::var_os(CHILD) {
         let base = Path::new(&base);
-        assert_eq!(base.parent(), Some(env::temp_dir().as_path()));
+        assert_eq!(base.parent(), Some(crate::testing::ground().as_path()));
         assert!(
             base.file_name()
                 .unwrap()
