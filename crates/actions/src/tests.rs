@@ -1,3 +1,9 @@
+mod fresh;
+mod locks;
+mod naming;
+mod rename;
+mod undo;
+
 use crate::{data, recycle, shell};
 use std::{
     fs,
@@ -25,6 +31,9 @@ impl Drop for Temp {
     fn drop(&mut self) {
         if std::thread::panicking() {
             recycle::wait_on_failure();
+        } else {
+            // What an undo removed is in the bin of the person who runs the tests.
+            restore_test_copies(self);
         }
         let root = self.0.canonicalize().unwrap();
         assert_eq!(
@@ -97,12 +106,12 @@ use std::{
     time::Duration,
 };
 
-struct Client {
-    actions: Actions,
-    rx: Receiver<ActionEvent>,
+pub(crate) struct Client {
+    pub(crate) actions: Actions,
+    pub(crate) rx: Receiver<ActionEvent>,
 }
 impl Client {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let (tx, rx) = mpsc::channel();
         Self {
             actions: Actions::start(
@@ -115,7 +124,7 @@ impl Client {
             rx,
         }
     }
-    fn next(&self, id: ActionId) -> ActionStatus {
+    pub(crate) fn next(&self, id: ActionId) -> ActionStatus {
         loop {
             if let ActionEvent::Status(s) = self.rx.recv_timeout(Duration::from_secs(20)).unwrap()
                 && s.id == id
@@ -128,7 +137,7 @@ impl Client {
             }
         }
     }
-    fn finish(&self, id: ActionId, choice: Option<Choice>) -> ActionStatus {
+    pub(crate) fn finish(&self, id: ActionId, choice: Option<Choice>) -> ActionStatus {
         loop {
             let s = self.next(id);
             match s.state {
@@ -144,7 +153,7 @@ impl Client {
             }
         }
     }
-    fn success(&self, request: Request, choice: Option<Choice>) -> ActionStatus {
+    pub(crate) fn success(&self, request: Request, choice: Option<Choice>) -> ActionStatus {
         let status = self.finish(self.actions.run(request), choice);
         assert_eq!(status.failures, Vec::new());
         assert_eq!(status.state, ActionState::Finished);
@@ -152,13 +161,13 @@ impl Client {
         assert_eq!(status.bytes_done, status.bytes_total);
         status
     }
-    fn undo(&self) -> ActionStatus {
+    pub(crate) fn undo(&self) -> ActionStatus {
         let status = self.finish(self.actions.undo_latest().unwrap(), None);
         assert_eq!(status.failures, Vec::new());
         status
     }
 }
-fn arrival(from: &Path, to: &Path) -> Arrival {
+pub(crate) fn arrival(from: &Path, to: &Path) -> Arrival {
     Arrival {
         from: from.to_owned(),
         to: to.to_owned(),
@@ -188,7 +197,7 @@ fn copy(src: &Path, dst: &Path) -> Request {
         into: dst.to_owned(),
     }
 }
-fn dir(path: PathBuf) -> PathBuf {
+pub(crate) fn dir(path: PathBuf) -> PathBuf {
     fs::create_dir_all(&path).unwrap();
     path
 }
@@ -1054,14 +1063,18 @@ fn moving_client() -> Client {
 }
 
 pub(crate) fn restore_test_copies(temp: &Temp) {
-    let mut tickets = TRASH.lock().unwrap();
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let mut tickets = TRASH.lock().unwrap_or_else(|e| e.into_inner());
     let mut tasks = Vec::new();
     let mut index = 0;
     while index < tickets.len() {
         if tickets[index].0.starts_with(&temp.0) {
             let (_, ticket) = tickets.swap_remove(index);
             tasks.push(recycle::Task::Restore(
-                temp.0.join(format!("recovered-{}", tasks.len())),
+                temp.0.join(format!(
+                    "recovered-{}",
+                    NEXT.fetch_add(1, Ordering::Relaxed)
+                )),
                 ticket,
             ));
         } else {

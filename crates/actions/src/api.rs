@@ -8,7 +8,7 @@
 
 use std::ffi::OsString;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ActionId(pub u64);
@@ -20,6 +20,23 @@ pub struct Doomed {
     /// Whether it was a folder, and its creation time as a Windows file time, both from the directory
     /// record. None when no list showed it.
     pub shown: Option<(bool, u64)>,
+}
+
+/// The new name of one entry, for [`Request::RenameMany`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewName {
+    pub path: PathBuf,
+    pub name: OsString,
+}
+
+/// Whether the contents of an archive get a folder of their own, named after the archive.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Gather {
+    /// Only when the archive has several entries at the top.
+    #[default]
+    Several,
+    Always,
+    Never,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,6 +66,24 @@ pub enum Request {
         parent: PathBuf,
         name: OsString,
     },
+    /// Renames all of them or none. Names may be exchanged among them. What stands in the way is
+    /// named in the failures, one for each entry. Reports as [`ActionKind::Rename`].
+    RenameMany {
+        items: Vec<NewName>,
+    },
+    /// Packs files and folders into a new ZIP archive. Adds a number when its name is taken. Links to
+    /// folders are left out and named in `stayed`. Reports as [`ActionKind::Copy`].
+    Pack {
+        sources: Vec<PathBuf>,
+        archive: PathBuf,
+    },
+    /// Unpacks a ZIP archive. Adds a number to names that are taken. Links are left out and named in
+    /// `stayed`, as if the archive were a folder. Reports as [`ActionKind::Copy`].
+    Unpack {
+        archive: PathBuf,
+        into: PathBuf,
+        gather: Gather,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +96,58 @@ pub enum ActionKind {
     NewFolder,
     /// Takes back an earlier action of this kind.
     Undo,
+}
+
+/// What an action does, finer than its [`ActionKind`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Deed {
+    Copy,
+    Move,
+    Recycle,
+    DeleteForever,
+    Rename,
+    RenameMany,
+    NewFolder,
+    Pack,
+    Unpack,
+    Undo,
+}
+
+/// An action that can still be undone, in short.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Past {
+    pub id: ActionId,
+    pub kind: ActionKind,
+    pub deed: Deed,
+    /// When it ended.
+    pub time: SystemTime,
+    /// How many entries it was about. For an archive, what was packed or how many files came out.
+    pub items: u64,
+    /// The first three of them where the action left them, or where they were before the recycle bin.
+    /// For packing, the archive.
+    pub names: Vec<PathBuf>,
+    /// The folder they came from, or the archive.
+    pub from: Option<PathBuf>,
+    /// The folder they went to.
+    pub into: Option<PathBuf>,
+    /// An undo stopped halfway. The rest can be undone again.
+    pub partly: bool,
+}
+
+/// Why a single action cannot be undone now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Hindrance {
+    /// Undone already, too old, or it left nothing to undo.
+    Unknown,
+    /// Another undo is running.
+    Busy,
+    /// This newer action touched the same entries, or folders around or inside them. It is the newest of
+    /// those. After deleting for good it cannot be undone itself.
+    Newer {
+        id: ActionId,
+        deed: Deed,
+        path: PathBuf,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -122,6 +209,14 @@ pub enum Reason {
     /// The target lies inside the source, or both are the same.
     IntoItself,
     RecycleUnavailable,
+    /// The archive is incomplete or its contents do not match their checksums.
+    Damaged,
+    /// The archive wants a password.
+    Encrypted,
+    /// The archive uses a method that only other programs know.
+    Unsupported,
+    /// The archive tries to leave its folder or to fill the drive.
+    Unsafe,
     Other,
 }
 

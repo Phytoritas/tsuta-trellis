@@ -2,6 +2,7 @@ use crate::{
     api::*,
     copy::Stage,
     engine::Job,
+    fresh, line,
     native::*,
     recycle,
     undo::{Step, trash},
@@ -9,8 +10,12 @@ use crate::{
 use std::{
     fs::{self, Metadata},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
 use trellis_words::words;
+
+/// Threads that copy small files at the same time.
+pub(crate) const LANES: usize = 16;
 
 struct Node {
     src: PathBuf,
@@ -279,6 +284,8 @@ fn finish_file(job: &mut Job, node: &Node, dest: Destination, prepared: Prepared
         });
     } else if !overwrite {
         job.steps.push(Step::Copy(dst, stamp));
+    } else {
+        job.gone.push(dst);
     }
     Ok(())
 }
@@ -370,9 +377,7 @@ fn visit(job: &mut Job, node: &Node, parent: &Path, index: usize, moving: bool) 
     }
     if node.branch() {
         if !dest.merge {
-            directory(&node.src, &dest.path)?;
-            job.steps
-                .push(Step::Empty(dest.path.clone(), Stamp::of(&dest.path)?));
+            create(job, node, &dest.path)?;
         }
         if dest.report {
             job.arrived(&node.src, &dest.path);
@@ -399,7 +404,17 @@ fn small(node: &Node) -> bool {
     !folder(&node.meta) && !reparse(&node.meta) && size(&node.meta) <= 256 * 1024
 }
 
-fn copy_new(node: &Node, path: PathBuf) -> Result<Step> {
+fn create(job: &mut Job, node: &Node, path: &Path) -> Result<()> {
+    directory(&node.src, path)?;
+    job.steps
+        .push(Step::Empty(path.to_owned(), Stamp::of(path)?));
+    Ok(())
+}
+
+fn copy_new(node: &Node, path: PathBuf, new_folder: bool) -> Result<Step> {
+    if let Some(stamp) = fresh::copy(&node.src, &path, &node.meta, new_folder) {
+        return Ok(Step::Copy(path, stamp));
+    }
     let Prepared { stage, original } = prepare(node, &path, None, false)?;
     original.check(&node.src, true)?;
     let stamp = stage.publish(&path, false)?;
@@ -418,7 +433,7 @@ fn copy_selection(job: &mut Job, nodes: &[Node], parent: &Path) {
                 let (reply, results) = mpsc::channel();
                 scope.spawn(move || {
                     for (node, dst) in work {
-                        let result = std::panic::catch_unwind(|| copy_new(node, dst))
+                        let result = std::panic::catch_unwind(|| copy_new(node, dst, false))
                             .unwrap_or_else(|_| Err(fail(&node.src, Reason::Other, 0)));
                         if reply.send(result).is_err() {
                             break;
@@ -543,42 +558,122 @@ fn move_batch(job: &mut Job, nodes: &[Node], parent: &Path, top: bool) -> bool {
     })
 }
 
-fn small_batch(job: &mut Job, nodes: &[Node], parent: &Path) -> usize {
-    let count = nodes.iter().take(48).take_while(|n| small(n)).count();
-    if count < 12 {
-        return 0;
+/// Files that are copied together at most.
+const BATCH: usize = 4096;
+
+/// Small enough to be held in memory while it is copied.
+fn light(node: &Node) -> bool {
+    !folder(&node.meta) && !reparse(&node.meta) && size(&node.meta) <= 1024 * 1024
+}
+
+/// Copies files into new folders, also into several folders at once. Nothing there can ask a question.
+/// Returns the first node that is left.
+fn copy_batch(job: &mut Job, nodes: &[Node], start: usize, dirs: &mut Vec<Directory>) -> usize {
+    let Some(outer) = dirs.iter().find(|dir| dir.created) else {
+        return start;
+    };
+    let end = nodes[outer.index].end;
+    let ahead = nodes[start..end]
+        .iter()
+        .take_while(|node| light(node) || node.branch())
+        .filter(|node| light(node));
+    if ahead.take(12).count() < 12 {
+        return start;
     }
-    let chunk = count.div_ceil(6);
-    std::thread::scope(|scope| {
-        let workers = nodes[..count]
-            .chunks(chunk)
-            .map(|files| {
-                scope.spawn(move || {
-                    files
-                        .iter()
-                        .map(|node| {
-                            let dest = parent.join(node.src.file_name().unwrap());
-                            copy_new(node, dest)
-                        })
-                        .collect::<Vec<Result<Step>>>()
-                })
-            })
-            .collect::<Vec<_>>();
-        for (files, worker) in nodes[..count].chunks(chunk).zip(workers) {
-            for (node, outcome) in files.iter().zip(worker.join().expect("copy thread")) {
-                match outcome {
-                    Ok(step) => job.steps.push(step),
-                    Err(e) => {
-                        job.stayed.push(node.src.clone());
-                        job.error(e);
-                    }
+    let mut index = start;
+    let mut ended = Vec::new();
+    let mut files = Vec::new();
+    while index < end && files.len() < BATCH {
+        while dirs.last().is_some_and(|dir| nodes[dir.index].end <= index) {
+            ended.extend(dirs.pop());
+        }
+        let node = &nodes[index];
+        let (Some(dir), Some(name)) = (dirs.last(), node.src.file_name()) else {
+            break;
+        };
+        let path = dir.path.join(name);
+        if light(node) {
+            files.push((dir.index, node, path));
+            index += 1;
+        } else if node.branch() && matches!(entry(&path), Ok(None)) {
+            job.status.current = Some(node.src.clone());
+            if job.checkpoint().is_err() {
+                break;
+            }
+            index = match create(job, node, &path) {
+                Ok(()) => {
+                    dirs.push(Directory {
+                        index,
+                        path,
+                        created: true,
+                        complete: true,
+                        journal: job.steps.len(),
+                    });
+                    index + 1
+                }
+                Err(e) => {
+                    job.stayed.push(node.src.clone());
+                    job.error(e);
+                    node.end
+                }
+            };
+        } else {
+            break;
+        }
+    }
+    let weigh = |nodes: &[Node]| nodes.iter().map(|n| size(&n.meta)).sum::<u64>();
+    let bytes = files.iter().map(|(_, n, _)| size(&n.meta)).sum::<u64>();
+    job.status.items_done += (index - start - files.len()) as u64;
+    job.status.bytes_done += weigh(&nodes[start..index]) - bytes;
+    let order = line::spread(files.iter().map(|(folder, ..)| folder));
+    let threads = LANES.min(files.len().div_ceil(4));
+    let stopped = AtomicBool::new(job.cancelled);
+    line::run(
+        line::Size {
+            count: files.len(),
+            threads,
+            window: threads * 2,
+        },
+        || (),
+        |_, i, _| {
+            let (_, node, path) = &files[order[i]];
+            (!stopped.load(Ordering::Relaxed)).then(|| copy_new(node, path.clone(), true))
+        },
+        |i| Some(Err(fail(&files[order[i]].1.src, Reason::Other, 0))),
+        |event| {
+            let line::Event::Done(i, outcome) = event else {
+                return true;
+            };
+            let node = files[order[i]].1;
+            match outcome {
+                Some(Ok(step)) => job.steps.push(step),
+                Some(Err(e)) => {
+                    job.stayed.push(node.src.clone());
+                    job.error(e);
+                }
+                None => {
+                    job.stayed.push(node.src.clone());
+                    return true;
                 }
             }
+            job.status.items_done += 1;
+            job.status.bytes_done += size(&node.meta);
+            // Files already in work still get their undo step after a cancel, so the rest is read too.
+            if !job.cancelled {
+                job.status.current = Some(node.src.clone());
+                if job.checkpoint().is_err() {
+                    stopped.store(true, Ordering::Relaxed);
+                }
+            }
+            true
+        },
+    );
+    for dir in ended {
+        if let Err(e) = finish_directory(job, &nodes[dir.index], &dir, false) {
+            job.error(e);
         }
-    });
-    job.status.items_done += count as u64;
-    job.status.bytes_done += nodes[..count].iter().map(|n| size(&n.meta)).sum::<u64>();
-    count
+    }
+    index
 }
 
 fn run_tree(job: &mut Job, nodes: &[Node], into: &Path) {
@@ -600,32 +695,29 @@ fn run_tree(job: &mut Job, nodes: &[Node], into: &Path) {
         if job.checkpoint().is_err() {
             break;
         }
-        if let Some(dir) = dirs.last()
+        if !moving {
+            let next = copy_batch(job, nodes, index, &mut dirs);
+            if next > index {
+                index = next;
+                continue;
+            }
+        } else if let Some(dir) = dirs.last()
             && dir.created
         {
             let parent = &dir.path;
             let rest = &nodes[index..nodes[dir.index].end];
-            let count = if moving {
-                let count = rest.iter().take_while(|n| small(n)).count();
-                if count < 12 {
-                    0
-                } else {
-                    let before = job.status.items_done;
-                    if !move_batch(job, &rest[..count], parent, false) {
-                        for dir in &mut dirs {
-                            dir.complete = false;
-                        }
+            let count = rest.iter().take_while(|n| small(n)).count();
+            if count >= 12 {
+                let before = job.status.items_done;
+                if !move_batch(job, &rest[..count], parent, false) {
+                    for dir in &mut dirs {
+                        dir.complete = false;
                     }
-                    if job.cancelled {
-                        index += (job.status.items_done - before) as usize;
-                        break;
-                    }
-                    count
                 }
-            } else {
-                small_batch(job, rest, parent)
-            };
-            if count > 0 {
+                if job.cancelled {
+                    index += (job.status.items_done - before) as usize;
+                    break;
+                }
                 index += count;
                 continue;
             }

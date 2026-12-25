@@ -476,7 +476,7 @@ fn reconcile(task: &Task, state: State, receipt: Option<Receipt>, hr: HRESULT) -
             }
             match Stamp::of(path) {
                 Ok(now) if !now.same_item(expected) => return Some(Err(missing_ticket(path, hr))),
-                Ok(now) if now != *expected => {
+                Ok(_) if expected.check_in_shell(path).is_err() => {
                     return Some(Err(native::fail(path, Reason::InUse, 1006)));
                 }
                 Err(e) if e.reason == Reason::NotFound => {
@@ -717,7 +717,7 @@ impl IFileOperationProgressSink_Impl for Guard_Impl {
         let path = content_path(source.as_ref().ok_or(E_ABORT)?)?;
         let watch = self.watch(&path)?;
         let expected = watch.stamp.ok_or(E_ABORT)?;
-        watch.check(expected.check(&path, true).and_then(|_| {
+        watch.check(expected.check_in_shell(&path).and_then(|_| {
             if flags & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 == 0 {
                 return Err(native::fail(
                     &watch.path,

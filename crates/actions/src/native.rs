@@ -1,5 +1,5 @@
 //! Handle-based identity checks, metadata, links and atomic rename.
-use crate::{api::*, shell::wide};
+use crate::{api::*, shell::wide, texts::texts};
 use std::{
     ffi::{OsStr, OsString},
     fs::{self, File, Metadata, OpenOptions},
@@ -23,6 +23,7 @@ use windows::{
                 IO_REPARSE_TAG_CLOUD, IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK,
             },
         },
+        UI::WindowsAndMessaging::CharUpperBuffW,
     },
     core::PCWSTR,
 };
@@ -39,6 +40,10 @@ pub(crate) fn fail(path: &Path, reason: Reason, code: u32) -> Failure {
         Reason::NameTaken => words().name_taken,
         Reason::IntoItself => words().into_itself,
         Reason::RecycleUnavailable => words().no_recycle,
+        Reason::Damaged => texts().damaged,
+        Reason::Encrypted => texts().encrypted,
+        Reason::Unsupported => texts().unsupported,
+        Reason::Unsafe => texts().unsafe_archive,
         Reason::Other => words().failed,
     };
     Failure {
@@ -234,6 +239,60 @@ pub(crate) fn rename(from: &Path, to: &Path, replace: bool) -> Result<()> {
     publish_name(from, to, replace, false)
 }
 
+/// Gives an open entry a free name on the same drive.
+pub(crate) fn rename_open(file: &File, to: &Path) -> Result<()> {
+    let name = extended(to)?;
+    let start = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
+    let length = size_of_val(name.as_slice());
+    // Aligned like the structure, which ends with the name.
+    let mut buffer = vec![0u64; (start + length).div_ceil(8).max(4)];
+    let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+    unsafe {
+        (*info).FileNameLength = (length - 2) as u32;
+        let place = buffer.as_mut_ptr().cast::<u8>().add(start).cast::<u16>();
+        place.copy_from_nonoverlapping(name.as_ptr(), name.len());
+        SetFileInformationByHandle(
+            raw(file),
+            FileRenameInfo,
+            buffer.as_ptr().cast(),
+            size_of_val(buffer.as_slice()) as u32,
+        )
+    }
+    .map_err(|e| win_error(to, e))
+}
+
+/// Renames through a single handle and tells the versions before and after, the latter when it could be
+/// read. None when nothing happened, and then [`rename`] tries again and knows the reason.
+pub(crate) fn carry(
+    from: &Path,
+    to: &Path,
+    fits: impl Fn(&Stamp) -> bool,
+) -> Option<(Stamp, Option<Stamp>)> {
+    #[cfg(test)]
+    if CROSS_VOLUME.get() {
+        return None;
+    }
+    let access = DELETE.0 | FILE_READ_ATTRIBUTES.0 | FILE_WRITE_ATTRIBUTES.0;
+    let file = handle(from, access, SHARE).ok()?;
+    let before = Stamp::read(from, &file).ok().filter(fits)?;
+    rename_open(&file, to).ok()?;
+    let after = || {
+        let now = Stamp::read(to, &file)?;
+        if now.created == before.created {
+            return Ok(now);
+        }
+        // NTFS gives an entry the creation time of one that had its name a moment ago.
+        let basic = FILE_BASIC_INFO {
+            CreationTime: before.created,
+            ..Default::default()
+        };
+        set_basic(&file, to, &basic)?;
+        Stamp::read(to, &file)
+    };
+    let after: Result<Stamp> = after();
+    Some((before, after.ok()))
+}
+
 pub(crate) fn publish_name(from: &Path, to: &Path, replace: bool, durable: bool) -> Result<()> {
     let src = extended(from)?;
     let dst = extended(to)?;
@@ -268,7 +327,29 @@ pub(crate) fn publish_name(from: &Path, to: &Path, replace: bool, durable: bool)
     })
 }
 
-fn raw(file: &File) -> HANDLE {
+/// Two paths are the same place when these are equal. Below a folder, the text continues with a zero, so
+/// that a sorted list holds a folder right before its contents.
+pub(crate) fn place(path: &Path) -> String {
+    let mut units = path.as_os_str().encode_wide().collect::<Vec<_>>();
+    if units.starts_with(&[92, 92, 63, 92]) {
+        let unc = matches!(units.get(4..8), Some([85 | 117, 78 | 110, 67 | 99, 92]));
+        units.drain(if unc { 2..8 } else { 0..4 });
+    }
+    if !units.is_empty() {
+        unsafe { CharUpperBuffW(&mut units) };
+    }
+    for unit in &mut units {
+        if matches!(*unit, 47 | 92) {
+            *unit = 0;
+        }
+    }
+    while units.last() == Some(&0) {
+        units.pop();
+    }
+    String::from_utf16_lossy(&units)
+}
+
+pub(crate) fn raw(file: &File) -> HANDLE {
     HANDLE(file.as_raw_handle())
 }
 fn handle(path: &Path, access: u32, share: u32) -> Result<File> {
@@ -290,7 +371,10 @@ pub(crate) struct Stamp {
     changed: i64,
 }
 impl Stamp {
-    fn read(path: &Path, file: &File) -> Result<Self> {
+    pub fn created(&self) -> i64 {
+        self.created
+    }
+    pub fn read(path: &Path, file: &File) -> Result<Self> {
         Self::read_info(path, file).map(|(stamp, _)| stamp)
     }
     fn read_info(path: &Path, file: &File) -> Result<(Self, BY_HANDLE_FILE_INFORMATION)> {
@@ -414,6 +498,21 @@ impl Stamp {
         set_meta_on(&file, path, meta)?;
         Self::read(path, &file)
     }
+    /// The check inside an operation of the shell. That lifts the read-only attribute for a moment before it
+    /// asks, and nothing but the time of the last change tells.
+    pub fn check_in_shell(&self, path: &Path) -> Result<()> {
+        let file = handle(path, FILE_READ_ATTRIBUTES.0, SHARE)?;
+        let (now, info) = Self::read_info(path, &file)?;
+        let readonly = info.dwFileAttributes & FILE_ATTRIBUTE_READONLY.0 != 0;
+        let lifted = Self {
+            changed: self.changed,
+            ..now
+        };
+        if now == *self || (readonly && lifted == *self) {
+            return Ok(());
+        }
+        Err(fail(path, Reason::InUse, 1006))
+    }
     pub fn check(&self, path: &Path, contents: bool) -> Result<()> {
         let now = Self::of(path)?;
         if !self.same_item(&now) || (contents && *self != now) {
@@ -424,7 +523,15 @@ impl Stamp {
 }
 
 pub(crate) fn check_deletable(path: &Path) -> Result<()> {
-    retry_lock(|| handle(path, DELETE.0, SHARE).map(drop))
+    retry_lock(|| deletable(path))
+}
+/// Fails while someone holds the entry so that it cannot be renamed or deleted.
+pub(crate) fn deletable(path: &Path) -> Result<()> {
+    handle(path, DELETE.0, SHARE).map(drop)
+}
+/// A handle that stands in nobody's way.
+pub(crate) fn inspect(path: &Path) -> Result<File> {
+    handle(path, FILE_READ_ATTRIBUTES.0, SHARE)
 }
 pub(crate) fn remove_verified(path: &Path, stamp: &Stamp) -> Result<()> {
     Deletion::claim(path, stamp, false)?.remove(path)
@@ -497,15 +604,17 @@ pub(crate) fn set_meta(path: &Path, meta: &Metadata) -> Result<()> {
     set_meta_on(&file, path, meta)
 }
 
-fn set_meta_on(file: &File, path: &Path, meta: &Metadata) -> Result<()> {
-    let flags = FILE_ATTRIBUTE_READONLY
-        | FILE_ATTRIBUTE_HIDDEN
-        | FILE_ATTRIBUTE_SYSTEM
-        | FILE_ATTRIBUTE_ARCHIVE
-        | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED
-        | FILE_ATTRIBUTE_TEMPORARY;
-    let attrs = meta.file_attributes() & flags.0;
-    let basic = FILE_BASIC_INFO {
+/// The attributes a copy takes over.
+pub(crate) const KEPT: u32 = FILE_ATTRIBUTE_READONLY.0
+    | FILE_ATTRIBUTE_HIDDEN.0
+    | FILE_ATTRIBUTE_SYSTEM.0
+    | FILE_ATTRIBUTE_ARCHIVE.0
+    | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED.0
+    | FILE_ATTRIBUTE_TEMPORARY.0;
+
+pub(crate) fn basic(meta: &Metadata) -> FILE_BASIC_INFO {
+    let attrs = meta.file_attributes() & KEPT;
+    FILE_BASIC_INFO {
         CreationTime: meta.creation_time() as i64,
         LastAccessTime: meta.last_access_time() as i64,
         LastWriteTime: meta.last_write_time() as i64,
@@ -515,16 +624,34 @@ fn set_meta_on(file: &File, path: &Path, meta: &Metadata) -> Result<()> {
         } else {
             attrs
         },
-    };
+    }
+}
+
+fn set_meta_on(file: &File, path: &Path, meta: &Metadata) -> Result<()> {
+    set_basic(file, path, &basic(meta))
+}
+
+pub(crate) fn set_basic(file: &File, path: &Path, basic: &FILE_BASIC_INFO) -> Result<()> {
     unsafe {
         SetFileInformationByHandle(
             raw(file),
             FileBasicInfo,
-            (&basic as *const FILE_BASIC_INFO).cast(),
-            size_of_val(&basic) as u32,
+            (basic as *const FILE_BASIC_INFO).cast(),
+            size_of_val(basic) as u32,
         )
     }
     .map_err(|e| win_error(path, e))
+}
+
+/// Sets times and attributes of a folder this program just made and returns its stamp.
+pub(crate) fn finish_folder(path: &Path, basic: &FILE_BASIC_INFO) -> Result<Stamp> {
+    let file = handle(
+        path,
+        FILE_READ_ATTRIBUTES.0 | FILE_WRITE_ATTRIBUTES.0,
+        SHARE,
+    )?;
+    set_basic(&file, path, basic)?;
+    Stamp::read(path, &file)
 }
 
 pub(crate) fn directory(src: &Path, dst: &Path) -> Result<()> {

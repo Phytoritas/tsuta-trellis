@@ -1,5 +1,8 @@
 //! Write side of Trellis. See [api] for the contract.
 pub mod api;
+pub mod archive;
+pub mod locks;
+pub mod naming;
 pub mod window;
 
 mod clipboard;
@@ -7,13 +10,17 @@ mod copy;
 mod data;
 mod drop_target;
 mod engine;
+mod fresh;
 mod journal;
+mod line;
 mod menu;
 mod native;
 mod operations;
 mod recycle;
+mod rename;
 mod selection;
 mod shell;
+mod texts;
 mod transfer;
 mod undo;
 

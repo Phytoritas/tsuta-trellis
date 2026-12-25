@@ -4,8 +4,8 @@ use crate::{
     native::{self, fail},
     operations,
     recycle::{self, Task},
-    shell,
-    undo::{History, Step},
+    rename, shell,
+    undo::{Facts, History, Record, Step},
 };
 use std::{
     collections::HashMap,
@@ -36,12 +36,16 @@ struct Control {
     input: Mutex<Input>,
     changed: Condvar,
 }
+struct Active {
+    control: Arc<Control>,
+    deed: Deed,
+}
 struct Shared {
     shell: Arc<recycle::Shell>,
     journal: Option<Arc<Journal>>,
     sink: Box<dyn Fn(ActionEvent) + Send + Sync>,
     make_way: Box<dyn Fn(&Path) + Send + Sync>,
-    active: Mutex<HashMap<ActionId, Arc<Control>>>,
+    active: Mutex<HashMap<ActionId, Active>>,
     history: Mutex<History>,
 }
 impl Shared {
@@ -86,8 +90,27 @@ impl Actions {
     pub(crate) fn move_job(&self) -> Job {
         let id = ActionId(NEXT.fetch_add(1, Ordering::Relaxed));
         let control = Arc::new(Control::default());
-        lock(&self.shared.active).insert(id, control.clone());
+        self.enter(id, control.clone(), Deed::Move);
         Job::new(self.shared.clone(), id, ActionKind::Move, control)
+    }
+    /// Runs on this thread and is cancelled when so many items are done.
+    #[cfg(test)]
+    pub(crate) fn run_until(&self, request: Request, items: u64) -> ActionId {
+        let (kind, deed) = match &request {
+            Request::RenameMany { .. } => (ActionKind::Rename, Deed::RenameMany),
+            Request::Pack { .. } => (ActionKind::Copy, Deed::Pack),
+            _ => (ActionKind::Copy, Deed::Unpack),
+        };
+        let id = ActionId(NEXT.fetch_add(1, Ordering::Relaxed));
+        let mut job = Job::new(self.shared.clone(), id, kind, Arc::default());
+        job.deed = deed;
+        job.cancel_after = Some(items);
+        operations::execute(&mut job, request);
+        job.finish(false);
+        id
+    }
+    fn enter(&self, id: ActionId, control: Arc<Control>, deed: Deed) {
+        lock(&self.shared.active).insert(id, Active { control, deed });
     }
     pub fn run(&self, request: Request) -> ActionId {
         self.launch(Some(request))
@@ -104,24 +127,43 @@ impl Actions {
         }
         Some(self.launch(None))
     }
+    /// Undoes one action and leaves the newer ones as they are. When a newer one touched the same entries,
+    /// or folders around or inside them, nothing happens and the answer names it.
+    pub fn undo_record(&self, id: ActionId) -> Result<ActionId, Hindrance> {
+        lock(&self.shared.history).reserve_alone(id)?;
+        Ok(self.launch(None))
+    }
+    /// What can still be undone, the newest first. [`ActionEvent::UndoAvailable`] says when to ask again.
+    pub fn history(&self) -> Vec<Past> {
+        lock(&self.shared.history).list()
+    }
+    /// What a running action does, or what one of the history did.
+    pub fn deed(&self, id: ActionId) -> Option<Deed> {
+        let running = lock(&self.shared.active).get(&id).map(|a| a.deed);
+        running.or_else(|| lock(&self.shared.history).deed(id))
+    }
     fn launch(&self, request: Option<Request>) -> ActionId {
         let id = ActionId(NEXT.fetch_add(1, Ordering::Relaxed));
         let control = Arc::new(Control::default());
-        lock(&self.shared.active).insert(id, control.clone());
-        let kind = match &request {
-            Some(Request::Copy { .. }) => ActionKind::Copy,
-            Some(Request::Move { .. }) => ActionKind::Move,
-            Some(Request::Rename { .. }) => ActionKind::Rename,
-            Some(Request::NewFolder { .. }) => ActionKind::NewFolder,
-            Some(Request::DeleteForever { .. }) => ActionKind::DeleteForever,
-            Some(Request::Recycle { .. }) => ActionKind::Recycle,
-            None => ActionKind::Undo,
+        let (kind, deed) = match &request {
+            Some(Request::Copy { .. }) => (ActionKind::Copy, Deed::Copy),
+            Some(Request::Move { .. }) => (ActionKind::Move, Deed::Move),
+            Some(Request::Rename { .. }) => (ActionKind::Rename, Deed::Rename),
+            Some(Request::RenameMany { .. }) => (ActionKind::Rename, Deed::RenameMany),
+            Some(Request::NewFolder { .. }) => (ActionKind::NewFolder, Deed::NewFolder),
+            Some(Request::DeleteForever { .. }) => (ActionKind::DeleteForever, Deed::DeleteForever),
+            Some(Request::Recycle { .. }) => (ActionKind::Recycle, Deed::Recycle),
+            Some(Request::Pack { .. }) => (ActionKind::Copy, Deed::Pack),
+            Some(Request::Unpack { .. }) => (ActionKind::Copy, Deed::Unpack),
+            None => (ActionKind::Undo, Deed::Undo),
         };
+        self.enter(id, control.clone(), deed);
         let shared = self.shared.clone();
         if thread::Builder::new()
             .name(format!("trellis-action-{}", id.0))
             .spawn(move || {
                 let mut job = Job::new(shared, id, kind, control);
+                job.deed = deed;
                 let outcome = catch_unwind(AssertUnwindSafe(|| {
                     job.publish();
                     match request {
@@ -139,7 +181,9 @@ impl Actions {
         id
     }
     fn signal(&self, id: ActionId, f: impl FnOnce(&mut Input)) {
-        let control = lock(&self.shared.active).get(&id).cloned();
+        let control = lock(&self.shared.active)
+            .get(&id)
+            .map(|a| a.control.clone());
         if let Some(control) = control {
             f(&mut lock(&control.input));
             control.changed.notify_one();
@@ -217,13 +261,21 @@ pub(crate) struct Job {
     pub stayed: Vec<PathBuf>,
     removed: Vec<PathBuf>,
     pub steps: Vec<Step>,
+    /// Entries this action ended for good, so that older actions on them are not undone.
+    pub gone: Vec<PathBuf>,
+    /// How many entries the action was about, where the results do not tell.
+    pub about: Option<u64>,
+    /// Where they came from, where the arrivals do not tell.
+    pub from: Option<PathBuf>,
+    deed: Deed,
+    /// The action being undone, while its steps are in `steps`.
+    undoing: Option<Record>,
     pub cancelled: bool,
     #[cfg(test)]
     pub cancel_after: Option<u64>,
     choice: Option<Choice>,
     last: Instant,
     sample: (Instant, u64),
-    history_kind: ActionKind,
 }
 impl Job {
     fn new(shared: Arc<Shared>, id: ActionId, kind: ActionKind, control: Arc<Control>) -> Self {
@@ -255,6 +307,19 @@ impl Job {
             control,
             status,
             steps: Vec::new(),
+            gone: Vec::new(),
+            about: None,
+            from: None,
+            deed: match kind {
+                ActionKind::Copy => Deed::Copy,
+                ActionKind::Move => Deed::Move,
+                ActionKind::Recycle => Deed::Recycle,
+                ActionKind::DeleteForever => Deed::DeleteForever,
+                ActionKind::Rename => Deed::Rename,
+                ActionKind::NewFolder => Deed::NewFolder,
+                ActionKind::Undo => Deed::Undo,
+            },
+            undoing: None,
             arrivals: Vec::new(),
             stayed: Vec::new(),
             removed: Vec::new(),
@@ -264,7 +329,6 @@ impl Job {
             choice: None,
             last: Instant::now(),
             sample: (Instant::now(), 0),
-            history_kind: kind,
         }
     }
     pub fn shell_batch(&mut self, tasks: &[Task]) -> Option<Vec<recycle::Outcome>> {
@@ -294,6 +358,13 @@ impl Job {
             to: to.to_owned(),
             whole: true,
         });
+    }
+    pub fn arrive(&mut self, arrivals: Vec<Arrival>) {
+        self.arrivals = arrivals;
+    }
+    /// Older actions learn the versions of entries that returned unchanged.
+    pub fn refresh(&self, versions: &crate::undo::Versions) {
+        lock(&self.shared.history).refresh(versions);
     }
     fn publish(&mut self) {
         self.last = Instant::now();
@@ -452,11 +523,12 @@ impl Job {
         complete
     }
     fn undo(&mut self) {
-        let Some(record) = lock(&self.shared.history).take_reserved() else {
+        let Some(mut record) = lock(&self.shared.history).take_reserved() else {
             return;
         };
-        self.history_kind = record.kind;
-        let steps = record.steps;
+        let many = record.facts.deed == Deed::RenameMany;
+        let steps = std::mem::take(&mut record.steps);
+        self.undoing = Some(record);
         self.status.items_total = steps.len() as u64;
         self.status.state = ActionState::Running;
         let roots = steps
@@ -517,7 +589,29 @@ impl Job {
                 }
             }
         }
-        lock(&self.shared.history).refresh(&versions);
+        self.refresh(&versions);
+        if many {
+            // Exchanged names passed through a temporary one that nobody saw.
+            self.arrivals = rename::settle(std::mem::take(&mut self.arrivals));
+            self.status.results = self.arrivals.iter().map(|a| a.to.clone()).collect();
+        }
+    }
+    fn facts(&mut self) -> Facts {
+        let mut facts = Facts::new(self.deed, &self.steps, &self.gone);
+        let recycled = self.steps.iter().filter_map(|step| match step {
+            Step::Restore(path, _) if self.deed == Deed::Recycle => Some(path),
+            _ => None,
+        });
+        let all = || self.status.results.iter().chain(recycled.clone());
+        facts.items = self.about.unwrap_or_else(|| all().count() as u64);
+        facts.names = all().take(3).cloned().collect();
+        facts.into = self.status.into.clone();
+        let first = self.arrivals.first().map(|a| &a.from);
+        facts.from = self.from.take().or_else(|| {
+            let first = first.or_else(|| recycled.clone().next())?;
+            first.parent().map(Path::to_owned)
+        });
+        facts
     }
     fn finish(&mut self, panicked: bool) {
         if panicked {
@@ -525,17 +619,22 @@ impl Job {
             self.status.failures.push(fail(&path, Reason::Other, 0))
         }
         let undo = self.status.kind == ActionKind::Undo;
+        let lasting = !undo && !(self.steps.is_empty() && self.gone.is_empty());
+        let facts = lasting.then(|| self.facts());
         let available = {
             let mut history = lock(&self.shared.history);
             if undo {
                 history.release()
             }
-            if !self.steps.is_empty() {
-                history.push(
-                    self.status.undoes.unwrap_or(self.status.id),
-                    self.history_kind,
-                    std::mem::take(&mut self.steps),
-                )
+            let steps = std::mem::take(&mut self.steps);
+            if let Some(facts) = facts {
+                history.push(self.status.id, self.status.kind, steps, facts);
+            } else if let Some(mut record) = self.undoing.take()
+                && !steps.is_empty()
+            {
+                record.steps = steps;
+                record.facts.partly = true;
+                history.put_back(record);
             }
             history.available()
         };
@@ -555,7 +654,7 @@ impl Job {
 fn cancelled_tree_reports_the_unpublished_files_in_each_transfer_path() {
     use crate::tests::Temp;
     use std::{fs, sync::mpsc};
-    // Single-file visits, a partial move batch, and one complete 48-file copy batch.
+    // Single-file visits, a partial move batch, and a copy batch where files already in work are completed.
     for (kind, count, done) in [
         (ActionKind::Copy, 5, 3),
         (ActionKind::Move, 18, 7),
@@ -599,7 +698,11 @@ fn cancelled_tree_reports_the_unpublished_files_in_each_transfer_path() {
         native::CROSS_VOLUME.set(false);
         job.finish(false);
         let result = rx.try_recv().unwrap();
-        assert_eq!(result.items_done, done);
+        if count == 62 {
+            assert!((done..done + 2 * crate::transfer::LANES as u64).contains(&result.items_done));
+        } else {
+            assert_eq!(result.items_done, done);
+        }
         assert!(result.failures.is_empty());
         assert_eq!(
             result.arrivals,
@@ -609,7 +712,10 @@ fn cancelled_tree_reports_the_unpublished_files_in_each_transfer_path() {
                 whole: true
             }]
         );
-        assert_eq!(result.stayed.len(), files.len() + 1 - done as usize);
+        assert_eq!(
+            result.stayed.len(),
+            files.len() + 1 - result.items_done as usize
+        );
         for file in files {
             let stayed = result.stayed.contains(&file);
             assert_eq!(target.join(file.file_name().unwrap()).exists(), !stayed);

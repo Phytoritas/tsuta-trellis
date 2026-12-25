@@ -100,6 +100,38 @@ impl Drop for Stage {
     }
 }
 impl Stage {
+    /// An empty staged file beside `to` for contents that are made here. Close it before the stage.
+    pub fn create(
+        to: &Path,
+        large: bool,
+        journal: Option<Arc<Journal>>,
+    ) -> Result<(Self, fs::File)> {
+        let guid = unsafe { CoCreateGuid() }.map_err(|e| win_error(to, e))?;
+        let path = to.with_file_name(format!(".trellis-{guid:?}.tmp"));
+        let journal = journal.filter(|_| large);
+        if let Some(log) = &journal {
+            log.record(&path);
+        }
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|e| {
+                if let Some(log) = &journal {
+                    log.forget(&path);
+                }
+                io_error(&path, e)
+            })?;
+        let stage = Self {
+            creation: Stamp::read(&path, &file)?.created(),
+            path,
+            owned: true,
+            flushed: None,
+            journal,
+        };
+        Ok((stage, file))
+    }
     // A delayed write error must surface before retiring a source or
     // a previous destination. Flush every stream, including named streams.
     pub fn flush(&mut self, meta: &fs::Metadata) -> Result<()> {
@@ -137,11 +169,34 @@ impl Stage {
         Ok(())
     }
     pub fn publish(mut self, to: &Path, replace: bool) -> Result<Stamp> {
+        self.place(to, replace)?;
+        self.settle(to)
+    }
+    /// Publishes under this name, or under a numbered one when it is taken.
+    pub fn publish_free(mut self, wanted: &Path) -> Result<(PathBuf, Stamp)> {
+        let mut path = wanted.to_owned();
+        for number in 2.. {
+            if entry(&path)?.is_none() {
+                match self.place(&path, false) {
+                    Ok(()) => break,
+                    Err(e) if e.reason == crate::api::Reason::NameTaken => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            path = numbered(wanted, false, number);
+        }
+        let stamp = self.settle(&path)?;
+        Ok((path, stamp))
+    }
+    fn place(&mut self, to: &Path, replace: bool) -> Result<()> {
         if let Some(expected) = self.flushed {
             expected.check(&self.path, true)?;
         }
         publish_name(&self.path, to, replace, self.flushed.is_some())?;
         self.owned = false;
+        Ok(())
+    }
+    fn settle(&self, to: &Path) -> Result<Stamp> {
         if let Some(log) = &self.journal {
             log.forget(&self.path)
         }

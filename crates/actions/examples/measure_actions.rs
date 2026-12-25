@@ -1,4 +1,6 @@
-//! Local folder copies by default, --loose for selected files, --move for C: to D:.
+//! Local folder copies by default, --loose for selected files, --move for C: to D:,
+//! --mixed for 5,000 files of all sizes in 50 folders, about 160 MB together, --rename for 5,000 new names
+//! at once, their undo, and the question who holds a file.
 use std::{
     fs,
     io::Write,
@@ -9,8 +11,10 @@ use std::{
 };
 use trellis_actions::{
     Actions,
-    api::{ActionEvent, ActionState, Request},
+    api::{ActionEvent, ActionState, NewName, Request},
 };
+
+mod sample;
 
 struct Temp(PathBuf);
 impl Drop for Temp {
@@ -120,6 +124,12 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("--move") {
         return moves();
     }
+    if std::env::args().nth(1).as_deref() == Some("--rename") {
+        return renames();
+    }
+    if std::env::args().nth(1).as_deref() == Some("--mixed") {
+        return mixed();
+    }
     let path = std::env::temp_dir().join(format!("trellis-measure-{}", std::process::id()));
     fs::create_dir(&path).unwrap();
     let temp = Temp(path);
@@ -179,6 +189,108 @@ fn main() {
         }
     }
 }
+fn tally(path: &Path) -> (u64, u64) {
+    fs::read_dir(path)
+        .unwrap()
+        .map(|item| {
+            let item = item.unwrap();
+            if item.file_type().unwrap().is_dir() {
+                tally(&item.path())
+            } else {
+                (1, item.metadata().unwrap().len())
+            }
+        })
+        .fold((0, 0), |sum, one| (sum.0 + one.0, sum.1 + one.1))
+}
+
+fn mixed() {
+    let trials: usize = std::env::args()
+        .nth(2)
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(5);
+    let path = std::env::temp_dir().join(format!("trellis-measure-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let temp = Temp(path);
+    let source = temp.0.join("mixed");
+    fs::create_dir(&source).unwrap();
+    let bytes = sample::fill(&source, 5000);
+    println!("5000 files, {bytes} bytes");
+    let mut methods = [
+        (
+            "tsuta-trellis",
+            engine as fn(&Path, &Path, bool) -> Duration,
+        ),
+        ("robocopy", robot),
+    ];
+    for trial in 1..=trials {
+        for (name, run) in methods {
+            let parent = temp.0.join(format!("{trial}-{name}"));
+            fs::create_dir(&parent).unwrap();
+            std::thread::sleep(Duration::from_millis(600));
+            let target = parent.join("mixed");
+            let elapsed = run(&source, &target, false);
+            println!("trial {trial} {name}: {:.3} s", elapsed.as_secs_f64());
+            assert_eq!(tally(&target), (5000, bytes));
+            fs::remove_dir_all(&parent).unwrap();
+        }
+        methods.reverse();
+    }
+}
+
+fn renames() {
+    let path = std::env::temp_dir().join(format!("trellis-measure-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let temp = Temp(path);
+    let name = |number: usize| format!("{:04}.txt", number % 5000);
+    for number in 0..5000 {
+        fs::write(temp.0.join(name(number)), number.to_string()).unwrap();
+    }
+    let (tx, rx) = mpsc::channel();
+    let actions = Actions::start(
+        move |event| {
+            let _ = tx.send(event);
+        },
+        |_| {},
+        None,
+    );
+    let wait = |id| loop {
+        if let ActionEvent::Status(status) = rx.recv_timeout(Duration::from_secs(300)).unwrap()
+            && status.id == id
+            && status.state == ActionState::Finished
+        {
+            assert_eq!(status.failures, Vec::new());
+            return;
+        }
+    };
+    let first = temp.0.join(name(0));
+    for trial in 1..=5 {
+        // Every name is taken by the next file, the hardest case.
+        let items = (0..5000).map(|number| NewName {
+            path: temp.0.join(name(number)),
+            name: name(number + 1).into(),
+        });
+        let request = Request::RenameMany {
+            items: items.collect(),
+        };
+        let now = Instant::now();
+        let id = actions.run(request);
+        wait(id);
+        let renamed = now.elapsed().as_secs_f64();
+        assert_eq!(fs::read_to_string(&first).unwrap(), "4999");
+        let now = Instant::now();
+        wait(actions.undo_record(id).unwrap());
+        let undone = now.elapsed().as_secs_f64();
+        assert_eq!(fs::read_to_string(&first).unwrap(), "0");
+        let held = fs::File::open(&first).unwrap();
+        let now = Instant::now();
+        let holders = trellis_actions::locks::holders(std::slice::from_ref(&first)).unwrap();
+        let asked = now.elapsed().as_secs_f64();
+        assert!(holders.iter().any(|holder| holder.own));
+        drop(held);
+        println!("trial {trial} rename {renamed:.3} s, undo {undone:.3} s, holder {asked:.3} s");
+    }
+}
+
 fn moves() {
     let count: usize = std::env::args()
         .nth(2)

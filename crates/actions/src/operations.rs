@@ -1,9 +1,10 @@
 use crate::{
     api::*,
+    archive,
     engine::Job,
     native::*,
     recycle::{self, Task},
-    transfer,
+    rename, transfer,
     undo::Step,
 };
 use std::{
@@ -132,6 +133,13 @@ pub(crate) fn execute(job: &mut Job, request: Request) {
             transfer::execute(job, sources, into)
         }
         Request::Recycle { paths } => recycle_paths(job, paths),
+        Request::RenameMany { items } => rename::execute(job, items),
+        Request::Pack { sources, archive } => archive::pack::execute(job, sources, archive),
+        Request::Unpack {
+            archive,
+            into,
+            gather,
+        } => archive::unpack::execute(job, archive, into, gather),
         Request::DeleteForever { items } => {
             job.status.items_total = items.len() as u64;
             job.status.state = ActionState::Running;
@@ -140,8 +148,9 @@ pub(crate) fn execute(job: &mut Job, request: Request) {
                 if job.checkpoint().is_err() {
                     break;
                 }
-                if let Err(e) = delete(job, &item) {
-                    job.error(e)
+                match delete(job, &item) {
+                    Ok(()) => job.gone.push(item.path),
+                    Err(e) => job.error(e),
                 }
                 job.status.items_done += 1;
             }
