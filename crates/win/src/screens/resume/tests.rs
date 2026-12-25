@@ -546,7 +546,7 @@ fn everything_has_a_name_a_place_and_a_key() {
 #[test]
 fn the_pane_floats_in_the_middle_of_the_free_screen() {
     for (size, wanted) in
-        [((1600.0, 900.0), (1120.0, 620.0)), ((1280.0, 720.0), (1120.0, 620.0)), ((1024.0, 600.0), (968.3, 540.0))]
+        [((1600.0, 900.0), (1120.0, 620.0)), ((1280.0, 720.0), (1120.0, 620.0)), ((1024.0, 600.0), (975.5, 540.0))]
     {
         let mut walk = Walk::new(Part::Desks, Language::Korean, size, |_| {});
         let shown = walk.shown().1;

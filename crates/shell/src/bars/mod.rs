@@ -265,6 +265,7 @@ impl Keeper {
     fn heard_from_explorer(&mut self, what: u32, strip: HWND) {
         match what {
             ABN_FULLSCREENAPP => self.look_for_cover(),
+            ABN_STATECHANGE => self.place_all(),
             ABN_POSCHANGED => {
                 if let Some(index) = self.strips.iter().position(|known| known.window == strip) {
                     self.place(index);
@@ -291,6 +292,8 @@ impl Listener for Keeper {
                     && taskbar::windows_of_taskbar().contains(&shown)
                 {
                     taskbar::show(&[shown], false);
+                    // It can be one that a new monitor brought, and that keeps a place there from now on.
+                    self.place_all();
                 }
             }
             WM_SEEN => self.look_for_cover(),
@@ -361,10 +364,16 @@ impl Strip {
     fn place(&mut self, height: i32, hidden: &[Rect]) {
         let wanted = strip(&self.monitor, height);
         let kept = space::kept(self.monitor.area, hidden);
-        let (area, reserved) =
+        let (mut area, mut reserved) =
             space::place(wanted, kept, |place| self.message(ABM_QUERYPOS, place));
         if (area, reserved) != (self.area, self.reserved) {
-            self.message(ABM_SETPOS, reserved);
+            let granted = self.message(ABM_SETPOS, reserved);
+            // The bar of another program can have taken the place since the question.
+            if granted.top > reserved.top {
+                area = space::settled(wanted, granted);
+                reserved = area;
+                self.message(ABM_SETPOS, reserved);
+            }
             (self.area, self.reserved) = (area, reserved);
         }
     }

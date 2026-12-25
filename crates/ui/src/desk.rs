@@ -58,12 +58,12 @@ impl Canvas {
         }
     }
 
-    /// The bar along an edge of the screen. The line at its lower edge is left out where a sheet lies under it.
+    /// The bar along an edge of the screen. The line at its lower edge is left out where a sheet lies under it, and in
+    /// the dark, where it would be the brightest thing around.
     pub fn bar_ground(&self, area: Rect, desk: &Desk, ground: Ground, line: bool) {
         self.tinted(area, 0.0, None, desk.glass_bar, desk, ground);
-        if line {
-            let light = desk.theme.rim.fade(if desk.theme.dark { 0.42 } else { 0.85 });
-            self.fill(Rect::new(area.x, area.bottom() - 1.0, area.w, 1.0), light);
+        if line && !desk.theme.dark {
+            self.fill(Rect::new(area.x, area.bottom() - 1.0, area.w, 1.0), desk.theme.rim.fade(0.85));
         }
     }
 
