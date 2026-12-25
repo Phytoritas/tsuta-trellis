@@ -1,4 +1,4 @@
-//! The panel at the lower right with the landscapes, the volume of all sounds together and two switches. It is made
+//! The panel at the lower right with the landscapes, the volume of all sounds together and three switches. It is made
 //! of layers of its own, so that a light one and a dark one can fade into each other.
 
 use super::layout::panel::*;
@@ -34,19 +34,21 @@ pub enum Part {
     Volume,
     Sleep,
     Duck,
+    Wallpaper,
 }
 
 impl Part {
     /// The scenes first, however many there are.
-    pub const ALL: [Part; Scene::ALL.len() + 4] = {
+    pub const ALL: [Part; Scene::ALL.len() + 5] = {
         const SCENES: usize = Scene::ALL.len();
-        let mut all = [Part::Play; SCENES + 4];
+        let mut all = [Part::Play; SCENES + 5];
         let mut index = 0;
         while index < SCENES {
             all[index] = Part::Scene(index);
             index += 1;
         }
         (all[SCENES + 1], all[SCENES + 2], all[SCENES + 3]) = (Part::Volume, Part::Sleep, Part::Duck);
+        all[SCENES + 4] = Part::Wallpaper;
         all
     };
 
@@ -66,6 +68,7 @@ impl Part {
             }
             Part::Sleep => Rect::new(SIDE, ROWS, inner, ROW),
             Part::Duck => Rect::new(SIDE, ROWS + ROW, inner, ROW),
+            Part::Wallpaper => Rect::new(SIDE, ROWS + ROW * 2.0, inner, ROW),
         }
     }
 
@@ -80,6 +83,7 @@ impl Part {
             Part::Play => words::play(),
             Part::Volume => either("전체 음량", "All sounds"),
             Part::Sleep => either("한 시간 뒤 천천히 끄기", "Fade out after an hour"),
+            Part::Wallpaper => words::wallpaper(),
             Part::Duck => either("노래가 나오면 작게", "Softer while music plays"),
         }
     }
@@ -128,7 +132,7 @@ pub struct Pane {
     number: Layer,
     fill: Layer,
     knob: Layer,
-    switches: [Switch; 2],
+    switches: [Switch; 3],
 }
 
 /// The panel in whole pixels of the screen.
@@ -196,7 +200,7 @@ impl Pane {
         let side = (KNOB + KNOB_ROOM) * 2.0;
         let knob = stage.painted(cx.canvas, whole(side, scale), whole(side, scale), |canvas| paint_knob(canvas, side));
         layer.add(&knob);
-        let switches = [(Part::Sleep, scenery.sleep), (Part::Duck, scenery.duck)]
+        let switches = [(Part::Sleep, scenery.sleep), (Part::Duck, scenery.duck), (Part::Wallpaper, cx.state.settings.wallpaper)]
             .map(|(part, on)| Switch::new(part.switch(width), on, desk, &layer, cx));
 
         let shown = scenery;
@@ -257,6 +261,7 @@ impl Pane {
         }
         self.switches[0].turn(now.sleep, calm);
         self.switches[1].turn(now.duck, calm);
+        self.switches[2].turn(cx.state.settings.wallpaper, calm);
     }
 
     pub fn paint_covers_again(&self, covers: &Covers, cx: &mut Cx) {
@@ -291,7 +296,7 @@ impl Pane {
 
     pub fn touch(&self, over: Option<Part>, pressed: bool) {
         let motion = Motion::new(110, Curve::EVEN);
-        let row = over.filter(|part| matches!(part, Part::Scene(_) | Part::Sleep | Part::Duck));
+        let row = over.filter(|part| matches!(part, Part::Scene(_) | Part::Sleep | Part::Duck | Part::Wallpaper));
         if let Some(part) = row {
             let area = part.area(self.width);
             let area = if matches!(part, Part::Scene(_)) { area.inset(-4.0, -4.0) } else { area.inset(-8.0, 0.0) };
@@ -326,7 +331,7 @@ fn paint_words(canvas: &mut Canvas, width: f32, scenery: &Scenery, desk: &Desk) 
     canvas.text(Part::Volume.name(), above, parts::strong(), desk.ink);
     let line = Rect::new(track.x, track.center().y - TRACK / 2.0, track.w, TRACK);
     canvas.round(line, TRACK / 2.0, desk.fill_strong);
-    for part in [Part::Sleep, Part::Duck] {
+    for part in [Part::Sleep, Part::Duck, Part::Wallpaper] {
         let (row, switch) = (part.area(width), part.switch(width));
         let mut end = switch.x - BEFORE;
         if let Some(minute) = scenery.sleeps_at.filter(|_| part == Part::Sleep && scenery.sleep) {

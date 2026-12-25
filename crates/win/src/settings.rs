@@ -37,6 +37,7 @@ pub struct Settings {
     pub welcomed: bool,
     /// None until something was changed.
     pub scenery: Option<Scenery>,
+    pub wallpaper: bool,
 }
 
 impl Default for Settings {
@@ -51,11 +52,12 @@ impl Default for Settings {
             instead: false,
             welcomed: false,
             scenery: None,
+            wallpaper: false,
         }
     }
 }
 
-const SETTINGS: &str = "settings.json";
+pub(crate) const SETTINGS: &str = "settings.json";
 const NOTES: &str = "notes.json";
 
 /// The settings and notes on the disk. They are written by a thread of their own.
@@ -117,6 +119,7 @@ mod tests {
         let (files, mut settings, mut notes) = Files::open(&home, || {});
         assert_eq!((settings.clone(), notes.todos.len()), (Settings::default(), 0));
         settings.gauges = false;
+        settings.wallpaper = true;
         settings.city = Some(crate::weather::CITIES[0].city());
         notes.add_todo("종이 두께 묻기", 42);
         files.keep_settings(&settings);
@@ -128,6 +131,7 @@ mod tests {
         assert_eq!((read, kept), (settings, notes));
         drop(files);
         let short: Settings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        assert!(!short.wallpaper);
         assert_eq!((short.theme, short.gauges), (ThemeChoice::Dark, true));
         std::fs::remove_dir_all(&home).unwrap();
     }

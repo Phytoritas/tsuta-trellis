@@ -55,6 +55,7 @@ pub enum Heard {
     Hotkey(usize),
     /// Monitors or resolutions changed.
     Monitors,
+    Wallpaper,
     /// Colours or transparency changed.
     Look,
     /// The user locked the session, or came back.
@@ -240,6 +241,7 @@ fn receive(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option
         WM_PRESS => Heard::Press(halves(lparam)),
         WM_HOTKEY => Heard::Hotkey(wparam.0),
         WM_DISPLAYCHANGE | WM_DPICHANGED => Heard::Monitors,
+        WM_SETTINGCHANGE if wparam.0 as u32 == SPI_SETDESKWALLPAPER.0 => Heard::Wallpaper,
         WM_SETTINGCHANGE => {
             let name = PCWSTR(lparam.0 as *const u16);
             let colours = !name.is_null() && unsafe { name.to_string() }.is_ok_and(|name| name == "ImmersiveColorSet");

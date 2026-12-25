@@ -19,7 +19,7 @@ pub mod panel {
     use tsuta_ui::desk;
 
     pub const WIDE: f32 = 388.0;
-    pub const HIGH: f32 = ROWS + ROW * 2.0 + LAST;
+    pub const HIGH: f32 = ROWS + ROW * 3.0 + LAST;
     /// Between the panel and the edges of the screen.
     pub const MARGIN: f32 = 28.0;
     /// Between the edge of the panel and what is in it, at the sides, above and below.

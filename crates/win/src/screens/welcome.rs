@@ -35,8 +35,8 @@ enum Spot {
 pub struct Welcome {
     placed: bool,
     /// How everything was when the card came.
-    before: [bool; 3],
-    on: [bool; 3],
+    before: [bool; 4],
+    on: [bool; 4],
     switches: Vec<Switch>,
     story: Rect,
     spots: Vec<(Spot, Rect)>,
@@ -49,8 +49,13 @@ impl Welcome {
     /// The last one needs a Tsuta Trellis beside this program.
     fn choices(state: &State) -> Vec<(Icon, &'static str)> {
         let folders = either("폴더와 Win+E를 Trellis로 열기", "Open folders and Win+E in Trellis");
-        let all = [(Icon::Windows, words::with_windows()), (Icon::Desktop, words::instead()), (Icon::FolderLine, folders)];
-        all.into_iter().take(if state.trellis.is_some() { 3 } else { 2 }).collect()
+        let all = [
+            (Icon::Windows, words::with_windows()),
+            (Icon::Desktop, words::instead()),
+            (Icon::Picture, words::wallpaper()),
+            (Icon::FolderLine, folders),
+        ];
+        all.into_iter().take(if state.trellis.is_some() { 4 } else { 3 }).collect()
     }
 
     fn arrange(&mut self, pane: Rect, story: f32, rows: usize) {
@@ -92,8 +97,8 @@ impl Welcome {
     }
 
     /// Whatever the user does with the card, it does not come again.
-    fn end(&mut self, [starts, instead, folders]: [bool; 3], cx: &mut Cx) {
-        cx.send(Command::Welcomed { starts, instead, folders });
+    fn end(&mut self, [starts, instead, wallpaper, folders]: [bool; 4], cx: &mut Cx) {
+        cx.send(Command::Welcomed { starts, instead, wallpaper, folders });
         cx.orders.close();
     }
 
@@ -129,7 +134,7 @@ impl Panel for Welcome {
         self.arrange(parts::inner(Rect { x: 0.0, y: 0.0, ..area }), story, rows);
         if !self.placed {
             // The installer may have asked already.
-            self.before = [state.starts == Some(true), state.settings.instead, false];
+            self.before = [state.starts == Some(true), state.settings.instead, state.settings.wallpaper, false];
             (self.on, self.placed) = (self.before, true);
         }
         area
@@ -289,7 +294,8 @@ mod tests {
 
     fn shown(state: &State, canvas: &mut Canvas) -> Shown {
         let screen = Rect::new(0.0, 0.0, 1600.0, 900.0);
-        let room = Room { screen, work: screen, bar: Rect { h: 40.0, ..screen }, monitor: 1, ..Room::default() };
+        let room =
+            Room { screen, work: screen, bar: Rect { h: tsuta_ui::desk::BAR_HEIGHT, ..screen }, monitor: 1, ..Room::default() };
         let stage = Stage::without_window(&canvas.device, 1.0);
         let mut shown = Shown::new(Some(super::super::Screen::Welcome), Box::<Welcome>::default(), stage, room, 1.0, Part::Usual);
         shown.place(state, canvas);
@@ -299,6 +305,7 @@ mod tests {
 
     #[test]
     fn nothing_changes_before_it_is_chosen() {
+        let _turn = crate::words::speak(trellis_words::Language::Korean);
         let mut state = demo::state(false);
         state.trellis = None;
         let mut canvas = crate::assets::canvas(Device::new().unwrap()).unwrap();
@@ -312,16 +319,20 @@ mod tests {
                 }));
             }
             match &sent[..] {
-                [Command::Welcomed { starts, instead, folders }] => (*starts, *instead, *folders),
+                [Command::Welcomed { starts, instead, wallpaper, folders }] => (*starts, *instead, *wallpaper, *folders),
                 other => panic!("{} commands", other.len()),
             }
         };
-        assert_eq!(ends(&[Key::Enter], &state, &mut canvas), (false, false, false));
-        assert_eq!(ends(&[Key::Tab, Key::Space, Key::Escape], &state, &mut canvas), (false, false, false));
-        let second = [Key::Tab, Key::Tab, Key::Space, Key::Tab, Key::Enter];
-        assert_eq!(ends(&second, &state, &mut canvas), (false, true, false));
+        assert_eq!(ends(&[Key::Enter], &state, &mut canvas), (false, false, false, false));
+        assert_eq!(ends(&[Key::Tab, Key::Space, Key::Escape], &state, &mut canvas), (false, false, false, false));
+        let second = [Key::Tab, Key::Tab, Key::Space, Key::Tab, Key::Tab, Key::Enter];
+        assert_eq!(ends(&second, &state, &mut canvas), (false, true, false, false));
+        let wall = [Key::Down, Key::Down, Key::Down, Key::Space, Key::Down, Key::Enter];
+        assert_eq!(ends(&wall, &state, &mut canvas), (false, false, true, false));
+        let cancel = [Key::Down, Key::Down, Key::Down, Key::Space, Key::Escape];
+        assert_eq!(ends(&cancel, &state, &mut canvas), (false, false, false, false));
         state.trellis = Some("tsuta-trellis.exe".into());
-        let last = [Key::Down, Key::Space, Key::Down, Key::Down, Key::Space, Key::Down, Key::Enter];
-        assert_eq!(ends(&last, &state, &mut canvas), (true, false, true));
+        let last = [Key::Down, Key::Space, Key::Down, Key::Down, Key::Down, Key::Space, Key::Down, Key::Enter];
+        assert_eq!(ends(&last, &state, &mut canvas), (true, false, false, true));
     }
 }

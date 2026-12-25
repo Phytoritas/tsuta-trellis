@@ -42,7 +42,7 @@ Install both programs for your account without administrator rights. Windows Exp
 | Part | What to try |
 | --- | --- |
 | Full sheet | Click the clock. Pin a clip, paste an earlier one, set a due time or jot down a memo. |
-| Scenery sounds | Click the speaker and mix birds, waves and a passing tram on the hill. [Listen to all five places](https://phytoritas.github.io/tsuta-win/#listen) |
+| Scenery sounds | Click the speaker and mix birds, waves and a passing tram on the hill. Turn on **Use as wallpaper** to show the selected scene on every monitor. Turn it off to restore your previous wallpaper. [Listen to all five places](https://phytoritas.github.io/tsuta-win/#listen) |
 | Find in one line | Press <kbd>Alt</kbd>+<kbd>Space</kbd> to search for a file, launch an app, calculate a result or add an appointment. |
 | Pick up work | Save the current desk with a note and reopen its folders and windows later. An optional record helps you retrace the day. |
 | Tidy windows | Right-click the leaf to place windows in halves or columns. Change the width of your main window or undo the layout. |

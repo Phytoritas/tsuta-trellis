@@ -437,6 +437,10 @@ impl Host {
                 self.program.borrow_mut().command(Command::Toggle(Screen::Find, Part::Usual));
             }
             Heard::Monitors => self.monitors_at = Some(Instant::now() + CALM),
+            Heard::Wallpaper => {
+                let program = &mut *self.program.borrow_mut();
+                program.engine.desktop_changed(&program.state);
+            }
             Heard::Look => self.look(),
             Heard::Locked(locked) => self.program.borrow_mut().lock(locked),
             Heard::End => {

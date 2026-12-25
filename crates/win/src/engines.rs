@@ -2,6 +2,7 @@
 //! the state. Nothing in this file waits for a disk, a network or another program.
 
 mod tasks;
+mod wallpaper;
 use crate::engine::{Attention, Engine, Reply};
 use crate::screens::Screen;
 use crate::settings::{Files as Kept, Settings};
@@ -32,6 +33,7 @@ use tsuta_shell::workspace::day;
 use tsuta_shell::workspace::desks::{DeskChange, Outcome};
 use tsuta_shell::{Event, Mailbox, Options, Rect as Pixels, Service, Shell, WindowId};
 use tsuta_ui::icons::Icon;
+pub use wallpaper::forget_wallpaper;
 use windows::Win32::Foundation::{FILETIME, HWND, LPARAM, WPARAM};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::GetSystemTimes;
@@ -75,6 +77,7 @@ const SERVICES: [Service; 10] = [
 enum News {
     Index(tsuta_index::Event),
     Scenery(tsuta_audio::Event),
+    Wallpaper(usize, Result<bool, ()>),
     Files(FilesEvent),
     Weather(Option<Forecast>),
     Look {
@@ -159,6 +162,9 @@ pub struct Engines {
     progress: Option<Progress>,
     sound: SoundState,
     player: Option<Rc<Player>>,
+    wallpaper: Arc<std::sync::atomic::AtomicUsize>,
+    wall_busy: bool,
+    wall_pending: bool,
     finder: Option<Finder>,
     files: Option<Files>,
     preview: Option<PreviewId>,
@@ -249,6 +255,9 @@ impl Engines {
             progress: None,
             sound: SoundState::default(),
             player: None,
+            wallpaper: Arc::default(),
+            wall_busy: false,
+            wall_pending: wallpaper::allowed(keeps_room) && wallpaper::pending(home),
             finder: None,
             files: None,
             preview: None,
@@ -498,6 +507,22 @@ impl Engines {
         }
     }
 
+    fn wall(&mut self, state: &State) {
+        use std::sync::atomic::Ordering;
+        if !wallpaper::allowed(self.keeps_room) {
+            return;
+        }
+        let scene = state.settings.wallpaper.then_some(state.scenery.scene);
+        let (post, home, latest) = (self.post.clone(), self.home.clone(), self.wallpaper.clone());
+        let number = latest.fetch_add(1, Ordering::Relaxed) + 1;
+        self.wall_busy = true;
+        self.run(move || {
+            if latest.load(Ordering::Relaxed) == number {
+                post.put(News::Wallpaper(number, wallpaper::sync(&home, scene).map_err(|_| ())));
+            }
+        });
+    }
+
     /// Lets the player do what the state says.
     fn play(&mut self, state: &mut State, reply: &mut Reply) {
         let scenery = &state.scenery;
@@ -709,7 +734,12 @@ impl Engines {
                 state.settings.instead = false;
                 reply.say(words::taskbar_stays());
             }
-            Event::Bars(change) => self.bars.push(change),
+            Event::Bars(change) => {
+                if matches!(change, BarChange::Placed { .. } | BarChange::Gone { .. }) {
+                    self.desktop_changed(state);
+                }
+                self.bars.push(change);
+            }
             Event::Received(file) => {
                 state.moments.offer(file);
                 reply.change(What::Moments);
@@ -790,6 +820,18 @@ impl Engines {
             News::Index(tsuta_index::Event::State(index)) => {
                 (state.find.known, state.find.reading) = (index.entries, index.reading);
                 reply.change(What::Find);
+            }
+            News::Wallpaper(number, result) => {
+                if number == self.wallpaper.load(std::sync::atomic::Ordering::Relaxed) {
+                    self.wall_busy = false;
+                    if result.is_err() && !self.wall_pending {
+                        reply.say(words::wallpaper_failed());
+                    }
+                    self.wall_pending = result.is_err();
+                    if state.settings.wallpaper && result != Ok(true) {
+                        reply.commands.push(Command::Wallpaper(false));
+                    }
+                }
             }
             News::Scenery(event) => match event {
                 tsuta_audio::Event::Slept => {
@@ -971,6 +1013,7 @@ impl Engines {
 
 impl Engine for Engines {
     fn begin(&mut self, state: &State) {
+        self.desktop_changed(state);
         if self.keeps_room {
             self.shell.start(Service::Bars);
         }
@@ -995,8 +1038,15 @@ impl Engine for Engines {
     }
     fn carry_out(&mut self, state: &mut State, command: Command) -> Reply {
         let mut reply = Reply::default();
+        if matches!(command, Command::Wallpaper(_)) && !wallpaper::allowed(self.keeps_room) {
+            reply.say(words::wallpaper_trial());
+            return reply;
+        }
         if let Some(what) = state.apply(&command) {
             reply.change(what);
+        }
+        if matches!(command, Command::Wallpaper(_)) || (state.settings.wallpaper && matches!(command, Command::Scene(_))) {
+            self.wall(state);
         }
         let windows = self.shell.windows();
         let sound = |wish| {
@@ -1212,7 +1262,7 @@ impl Engine for Engines {
                     bars.set_mode(if on { Mode::Instead } else { Mode::Beside });
                 }
             }
-            Command::Welcomed { starts, instead, folders } => {
+            Command::Welcomed { starts, instead, wallpaper, folders } => {
                 state.settings.welcomed = true;
                 reply.change(What::Settings);
                 if state.starts.is_some_and(|now| now != starts) {
@@ -1220,6 +1270,9 @@ impl Engine for Engines {
                 }
                 if state.settings.instead != instead {
                     reply.commands.push(Command::Instead(instead));
+                }
+                if state.settings.wallpaper != wallpaper {
+                    reply.commands.push(Command::Wallpaper(wallpaper));
                 }
                 if let Some(program) = state.trellis.clone().filter(|_| folders) {
                     let post = self.post.clone();
@@ -1269,7 +1322,14 @@ impl Engine for Engines {
         reply
     }
 
+    fn desktop_changed(&mut self, state: &State) {
+        if state.settings.wallpaper || self.wall_pending {
+            self.wall(state);
+        }
+    }
+
     fn minute(&mut self, state: &mut State) -> Reply {
+        self.desktop_changed(state);
         let mut reply = Reply::default();
         if self.screen_on {
             self.ask_weather(&state.settings, false);
@@ -1364,6 +1424,13 @@ impl Engine for Engines {
 
     fn finish(&mut self, _: &State) {
         self.kept.finish();
+        if self.wall_busy {
+            let (done, wait) = channel();
+            self.run(move || {
+                let _ = done.send(());
+            });
+            let _ = wait.recv_timeout(Duration::from_secs(3));
+        }
     }
 }
 
@@ -1646,6 +1713,19 @@ mod tests {
         assert!(state.moments.works.is_empty() && state.moments.deeds.is_empty());
         assert_eq!(crate::drawer::sources(&state.drawer).unwrap(), std::slice::from_ref(&original));
         assert_eq!(std::fs::read_to_string(original).unwrap(), "harvest");
+        drop(engines);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_trial_does_not_enable_wallpaper() {
+        let _turn = crate::words::speak(trellis_words::Language::Korean);
+        let (mut engines, mut state, home) = quiet();
+        let reply = engines.carry_out(&mut state, Command::Wallpaper(true));
+        assert!(matches!(&reply.commands[..], [Command::Say(_)]));
+        assert!(!state.settings.wallpaper);
+        assert!(!engines.wall_busy);
+        assert!(!wallpaper::pending(&home));
         drop(engines);
         std::fs::remove_dir_all(home).unwrap();
     }

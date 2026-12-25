@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+
+- Turn on **Use as wallpaper** to show the selected scene on every monitor. Turn it off to restore your previous wallpaper.
+
 ## 0.2.0
 
 Tsuta Win and Tsuta Trellis now come in one download for Windows 11. An existing installation of Trellis 0.1.x keeps its folder and settings.
