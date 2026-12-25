@@ -94,6 +94,8 @@ enum News {
     Pasted(clipboard::Paste),
     Task(tasks::Update),
     ClipForDrawer(Option<clipboard::Clip>),
+    ShowPath(PathBuf),
+    NotStarted,
     NotOpened,
     NotSaved,
     /// Trellis did not become the program for folders.
@@ -397,15 +399,30 @@ impl Engines {
     fn launch(&self, start: Start) {
         if let Some(windows) = self.shell.windows() {
             windows.start_program(start);
+        } else {
+            self.post.put(News::NotStarted);
         }
     }
 
-    fn show_path(&self, path: PathBuf) {
-        use tsuta_shell::workspace::link::ToTrellis;
+    fn open_file(&self, path: PathBuf) {
+        // A web search is an address, never a file to show in Trellis.
         if !path.is_absolute() {
             self.launch(Start::from(Target::File(path)));
             return;
         }
+        let Some(windows) = self.shell.windows() else {
+            return self.post.put(News::NotOpened);
+        };
+        let post = self.post.clone();
+        windows.open_file(path, move |result| match result {
+            Ok(None) => {}
+            Ok(Some(path)) => post.put(News::ShowPath(path)),
+            Err(_) => post.put(News::NotOpened),
+        });
+    }
+
+    fn show_path(&self, path: PathBuf) {
+        use tsuta_shell::workspace::link::ToTrellis;
         if self.shell.trellis(|link| {
             if !link.is_connected() {
                 return false;
@@ -423,7 +440,9 @@ impl Engines {
             {
                 return;
             }
-            if !shell_open(&HSTRING::from(path.as_os_str())) {
+            // Without Trellis, showing a file must still never execute it.
+            let folder = if path.is_dir() { Some(path.as_path()) } else { path.parent() };
+            if !folder.is_some_and(|folder| shell_open(&HSTRING::from(folder.as_os_str()))) {
                 post.put(News::NotOpened);
             }
         });
@@ -880,6 +899,8 @@ impl Engines {
                 clipboard::Paste::Copied => reply.say(words::paste_copied()),
                 clipboard::Paste::Failed => reply.say(words::copy_failed()),
             },
+            News::ShowPath(path) => self.show_path(path),
+            News::NotStarted => reply.say(words::not_started()),
             News::NotOpened => reply.say(words::not_opened()),
             News::NotSaved => reply.say(words::not_saved()),
             News::FoldersStay => reply.say(words::folders_stay()),
@@ -992,26 +1013,18 @@ impl Engine for Engines {
                 }
             }
             Command::Start(start) => self.launch(start),
-            Command::OpenFile(path) => self.show_path(path),
-            Command::OpenFolderOf(path) => {
-                if let Some(folder) = path.parent() {
-                    self.show_path(folder.to_owned());
-                }
-            }
+            Command::OpenFile(path) => self.open_file(path),
+            // Trellis needs the full path to select the file in its folder.
+            Command::OpenFolderOf(path) => self.show_path(path),
             Command::OpenHit(path) => {
                 if let Some(finder) = &self.finder {
                     finder.used(&path);
                 }
-                // Programs from the Store have a name in place of a path.
+                // Both desktop and packaged apps use the Start menu's parsing name.
                 if !path.is_absolute() {
-                    self.launch(Start::from(Target::App(path.to_string_lossy().into())));
-                } else if path
-                    .extension()
-                    .is_some_and(|ext| ["exe", "lnk", "appref-ms"].iter().any(|e| ext.eq_ignore_ascii_case(e)))
-                {
-                    self.launch(Start::from(Target::File(path)));
+                    self.launch(Start::from(Target::app(&path.to_string_lossy())));
                 } else {
-                    self.show_path(path);
+                    self.open_file(path);
                 }
             }
             Command::Pin(key) => {
@@ -1398,6 +1411,20 @@ mod tests {
         let home = std::env::temp_dir().join(format!("tsuta-win-engines-{}-{number}", std::process::id()));
         let (engines, state) = Engines::start(HWND::default(), 0, &home, Options::default(), false).unwrap();
         (engines, state, home)
+    }
+
+    #[test]
+    fn a_program_that_cannot_start_has_a_notice_even_without_a_windows_service() {
+        let (mut engines, mut state, home) = quiet();
+        let refused = |reply: Reply| matches!(&reply.commands[..], [Command::Say(text)] if text == words::not_started());
+        engines.carry_out(&mut state, Command::OpenHit(r"shell:AppsFolder\Missing".into()));
+        assert!(refused(engines.take(&mut state)));
+        let mut reply = Reply::default();
+        let failure = WindowChange::Refused { action: Action::Start, window: None };
+        engines.shell_news(&mut state, Event::Windows(failure), &mut reply);
+        assert!(refused(reply));
+        drop(engines);
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

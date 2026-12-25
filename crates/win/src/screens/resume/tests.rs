@@ -335,6 +335,39 @@ fn the_present_desk_gets_a_name_and_a_note() {
 }
 
 #[test]
+fn saving_the_first_desk_paints_its_tile_without_waiting_for_another_job() {
+    use super::layout::{BIG, TILE, TILES};
+    let mut walk = Walk::new(Part::Desks, Language::English, (1600.0, 900.0), |state| state.desks.clear());
+    walk.press(say::put_away());
+    walk.wait(400);
+    let number = walk.shown().0;
+    walk.program.key(number, Key::Enter, CTRL);
+    walk.program.settle();
+    assert_eq!(walk.program.state.desks.len(), 1);
+    // Do not run the queued worker that reads the saved positions.
+    assert!(!walk.program.frames.0.is_empty());
+    let program = &mut walk.program;
+    let shown = &program.panes.iter().find(|pane| pane.number == number).unwrap().shown;
+    let area = shown.inside();
+    let grid = super::Grid::of(&shown.view(&program.state));
+    let tile = grid.area(Rect::new(BIG.x, TILES, TILE.0, TILE.1)).inset(12.0, 12.0);
+    let image = program
+        .canvas
+        .picture_of((area.w as u32, area.h as u32), 1.0, |canvas| {
+            shown.stage.paint(canvas, area, layers::now(), |_| {}, |_| {});
+        })
+        .unwrap();
+    // An empty plate is a uniform fill inside its outline.
+    let (pixels, _) = image.pixels.as_chunks::<4>();
+    let mut inside = pixels.iter().enumerate().filter_map(|(i, pixel)| {
+        let (x, y) = (i % image.width as usize, i / image.width as usize);
+        tile.contains(Point { x: x as f32, y: y as f32 }).then_some(pixel)
+    });
+    let first = inside.next().unwrap();
+    assert!(inside.any(|pixel| pixel != first));
+}
+
+#[test]
 fn without_desks_the_screen_offers_the_first_one() {
     let mut walk = Walk::new(Part::Desks, Language::Korean, (1600.0, 900.0), |state| state.desks.clear());
     walk.key(Key::Enter, PLAIN);

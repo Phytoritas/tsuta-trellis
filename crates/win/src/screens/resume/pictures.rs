@@ -200,6 +200,16 @@ impl Pictures {
         self.ready.get(&(subject, size))
     }
 
+    /// The desk on screen is the one just saved. Keep its tile visible until
+    /// the worker finishes the drawing with the saved positions and time.
+    pub fn saved(&mut self, id: u64) {
+        if let Some(mut tile) = self.ready.remove(&(Subject::Present, Size::Tile)) {
+            tile.version = usize::MAX; // Always replaced by the saved sight, even at version zero.
+            self.ready.insert((Subject::Desk(id), Size::Tile), tile);
+        }
+        self.wanted.retain(|entry| *entry != (Subject::Present, Size::Tile));
+    }
+
     /// Starts the next job when there is something to do.
     pub fn go(&mut self, cx: &mut Cx) {
         if self.busy {
@@ -237,9 +247,8 @@ impl Pictures {
             }
             self.patient = None;
         }
-        // The large one first, and all the small ones together after it.
-        let first = old.iter().find(|(_, size)| *size != Size::Tile);
-        let chosen = first.map_or(old.clone(), |first| vec![*first]);
+        // Deliver the chosen desk and its tile together, ahead of the rest.
+        let chosen = next_batch(old);
         let order = |(subject, size): (Subject, Size)| {
             let (sight, shape) = (self.sights.get(&subject)?, self.shapes.get(&size)?);
             let part = shape.width / 1600.0;
@@ -381,6 +390,13 @@ impl Pictures {
     }
 }
 
+fn next_batch(mut old: Vec<(Subject, Size)>) -> Vec<(Subject, Size)> {
+    if let Some(&(first, size)) = old.iter().find(|(_, size)| *size != Size::Tile) {
+        old.retain(|&(subject, wanted)| subject == first && (wanted == size || wanted == Size::Tile));
+    }
+    old
+}
+
 type Unseen = (Subject, Vec<Face>, Vec<usize>, Vec<Board>);
 
 /// Runs on a worker, because a disk may have to wake up.
@@ -412,6 +428,29 @@ fn look((subject, mut faces, mut drawn, mut boards): Unseen) -> (Subject, Look) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_new_desk_has_its_tile_before_the_saved_drawing_arrives() {
+        let mut pictures = Pictures::default();
+        let current = (Subject::Present, Size::Tile);
+        let tile = (Subject::Desk(3), Size::Tile);
+        let other = (Subject::Desk(1), Size::Tile);
+        let large = (Subject::Present, Size::Large);
+        pictures.wanted = vec![other, large, current];
+        assert_eq!(next_batch(pictures.wanted.clone()), [large, current]);
+        let picture = Arc::new(Picture { width: 1, height: 1, pixels: vec![255; 4] });
+        let piece = Piece { picture: picture.clone(), face: None, area: tsuta_ui::geometry::Rect::new(0.0, 0.0, 1.0, 1.0) };
+        pictures.ready.insert(current, Drawn { pieces: vec![piece], version: 0 });
+        pictures.keep_large(Subject::Desk(1));
+        pictures.saved(3);
+        pictures.keep_large(tile.0);
+        assert!(!pictures.wanted.contains(&current));
+        let preview = pictures.ready(tile.0, tile.1).unwrap();
+        assert!(Arc::ptr_eq(&preview.pieces[0].picture, &picture));
+        assert_ne!(preview.version, 0, "the first saved picture must replace the preview");
+        let large = (tile.0, Size::Large);
+        assert_eq!(next_batch(vec![other, large, tile]), [large, tile]);
+    }
 
     #[test]
     fn a_picture_matches_only_the_same_view_of_the_same_windows() {

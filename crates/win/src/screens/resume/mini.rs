@@ -252,10 +252,16 @@ fn window(canvas: &mut Canvas, face: &Face, desk: &Desk) {
         canvas.pane(area, desk, Ground::Glass);
     }
     canvas.clipped_round(area, PANE_RADIUS, |canvas| {
+        if face.kind == Kind::Explorer {
+            canvas.fill(area, desk.sheet);
+            canvas.fill(Rect { h: 42.0, ..area }, desk.fill_strong);
+            canvas.round(Rect::new(area.x + 6.0, area.y + 6.0, 230.0, 44.0), 7.0, desk.sheet);
+        }
         title(canvas, face, desk);
         let below = Rect::new(area.x, area.y + 42.0, area.w, (area.h - 42.0).max(0.0));
         match face.kind {
             Kind::Folder => folder(canvas, below, face, desk),
+            Kind::Explorer => explorer(canvas, below, face, desk),
             Kind::Paper => paper(canvas, below, face, desk),
             Kind::Table => table(canvas, below, face, desk),
             Kind::Slides => slides(canvas, below, face, desk),
@@ -274,6 +280,9 @@ pub fn icon(canvas: &mut Canvas, face: &Face, area: Rect, desk: &Desk) {
     }
     if let Some(icon) = &face.icon {
         return canvas.picture(icon, area, 0.0, 1.0);
+    }
+    if face.kind == Kind::Explorer {
+        return canvas.emblem(Emblem::Folder(Tone::Ginkgo), area, 1.0);
     }
     let icon = match face.kind {
         Kind::Photo => Icon::Photo,
@@ -310,6 +319,12 @@ fn title(canvas: &mut Canvas, face: &Face, desk: &Desk) {
         *x += width + gap;
     };
     match face.kind {
+        Kind::Explorer => {
+            let tab = Rect::new(x, line.y, 150.0, line.h);
+            canvas.text(&face.name, tab, text(13.0).keeping(Keep::Ends), ink);
+            sign(canvas, Icon::Close, square(line.x + 211.0, 13.0), soft);
+            sign(canvas, Icon::Plus, square(line.x + 249.0, 15.0), soft);
+        }
         Kind::Folder => {
             put(canvas, &mut x, "Tsuta Trellis", style, ink, 26.0);
             for icon in [Icon::Back, Icon::Forward] {
@@ -357,6 +372,61 @@ fn title(canvas: &mut Canvas, face: &Face, desk: &Desk) {
 
 fn address(face: &Face) -> &'static str {
     if face.name == names::orders() { "shop.example.com/orders" } else { "example.org/greenhouse/winter" }
+}
+
+/// Explorer has one list below its address bar, even when Trellis normally opens folders.
+fn explorer(canvas: &mut Canvas, area: Rect, face: &Face, desk: &Desk) {
+    let (x, y) = (area.x, area.y);
+    let strip = Rect { h: 48.0, ..area };
+    canvas.fill(strip, desk.fill);
+    for (i, icon) in [Icon::Back, Icon::Forward, Icon::Up, Icon::Refresh].into_iter().enumerate() {
+        sign(canvas, icon, Rect::new(x + 16.0 + i as f32 * 42.0, y + 16.0, 16.0, 16.0), desk.ink_soft);
+    }
+    let field = Rect::new(x + 180.0, y + 7.0, (area.w - 196.0).max(0.0), 34.0);
+    if field.w > 90.0 {
+        canvas.round(field, 6.0, desk.sheet);
+        sign(canvas, Icon::Computer, Rect::new(field.x + 12.0, y + 16.0, 16.0, 16.0), desk.ink_soft);
+        sign(canvas, Icon::Right, Rect::new(field.x + 40.0, y + 18.0, 12.0, 12.0), desk.ink_soft);
+        canvas.text(&face.name, Rect::new(field.x + 64.0, field.y, field.w - 76.0, field.h), text(14.0), desk.ink);
+    }
+    for (i, icon) in [Icon::Plus, Icon::Scissors, Icon::Copy, Icon::Paste, Icon::Share, Icon::Trash].into_iter().enumerate() {
+        sign(canvas, icon, Rect::new(x + 18.0 + i as f32 * 47.0, y + 62.0, 16.0, 16.0), desk.ink_soft);
+    }
+    canvas.fill(Rect::new(x, y + 92.0, area.w, 1.0), desk.line);
+    canvas.fill(Rect::new(x + 162.0, y + 93.0, 1.0, (area.h - 93.0).max(0.0)), desk.line);
+    let places = [
+        (Icon::Home, words::either("홈", "Home")),
+        (Icon::Photo, words::either("갤러리", "Gallery")),
+        (Icon::Desktop, words::either("바탕 화면", "Desktop")),
+        (Icon::Download, words::either("다운로드", "Downloads")),
+        (Icon::Document, words::either("문서", "Documents")),
+        (Icon::Picture, words::either("사진", "Pictures")),
+        (Icon::Computer, words::either("내 PC", "This PC")),
+    ];
+    for (i, (icon, label)) in places.into_iter().enumerate() {
+        let top = y + 104.0 + 32.0 * i as f32;
+        sign(canvas, icon, Rect::new(x + 26.0, top + 8.0, 16.0, 16.0), Color::rgb(0x458ADB));
+        canvas.text(label, Rect::new(x + 52.0, top, 108.0, 32.0), text(13.0), desk.ink);
+    }
+    let width = area.w - 220.0;
+    if width < 1.0 {
+        return;
+    }
+    canvas.text(words::either("이름", "Name"), Rect::new(x + 202.0, y + 94.0, width, 34.0), text(13.0), desk.ink_soft);
+    if let Inside::Columns(columns) = &face.inside
+        && let Some(list) = columns.last()
+    {
+        for (i, (name, folder, _)) in list.entries.iter().enumerate() {
+            let top = y + 129.0 + i as f32 * 28.0;
+            let icon = Rect::new(x + 180.0, top + 5.0, 18.0, 18.0);
+            if *folder {
+                sign(canvas, Icon::Folder, icon, Color::rgb(0xFFC437));
+            } else {
+                sign(canvas, Icon::Document, icon, desk.ink_soft);
+            }
+            canvas.text(name, Rect::new(x + 204.0, top, width, 28.0), text(13.0).keeping(Keep::Ends), desk.ink);
+        }
+    }
 }
 
 fn folder(canvas: &mut Canvas, area: Rect, face: &Face, desk: &Desk) {
@@ -776,9 +846,46 @@ mod tests {
     }
 
     #[test]
+    fn explorer_shows_its_own_program_icon() {
+        let area = Rect::new(0.0, 0.0, 700.0, 480.0);
+        let mut face = Face {
+            kind: Kind::Explorer,
+            name: "DeskLarch".into(),
+            frame: area,
+            inside: Inside::Columns(vec![Column {
+                entries: vec![("Garden".into(), true, 0), ("Seeds.txt".into(), false, 0)],
+                ..Default::default()
+            }]),
+            ..Face::default()
+        };
+        let render = |face: &Face| {
+            let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
+            canvas.begin(1.0);
+            canvas.picture_of((700, 480), 1.0, |canvas| window(canvas, face, &DESK_LIGHT)).unwrap()
+        };
+        face.icon = Some(Arc::new(Picture { width: 1, height: 1, pixels: vec![255, 0, 0, 255] }));
+        let ready = render(&face);
+        let middle = (21 * 700 + 24) * 4;
+        assert_eq!(ready.pixels[middle..middle + 4], [255, 0, 0, 255]);
+        let trellis = render(&Face { kind: Kind::Folder, ..face });
+        let below_title = 42 * 700 * 4;
+        assert!(ready.pixels[below_title..] != trellis.pixels[below_title..]);
+    }
+
+    #[test]
     fn every_kind_of_window_can_be_drawn_empty() {
-        let kinds =
-            [Kind::Folder, Kind::Paper, Kind::Table, Kind::Slides, Kind::Photo, Kind::Code, Kind::Page, Kind::Notes, Kind::Plain];
+        let kinds = [
+            Kind::Folder,
+            Kind::Explorer,
+            Kind::Paper,
+            Kind::Table,
+            Kind::Slides,
+            Kind::Photo,
+            Kind::Code,
+            Kind::Page,
+            Kind::Notes,
+            Kind::Plain,
+        ];
         let area = Rect::new(0.0, 0.0, 320.0, 180.0);
         let face =
             |kind| Face {

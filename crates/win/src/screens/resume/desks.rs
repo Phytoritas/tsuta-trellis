@@ -14,7 +14,7 @@ use crate::state::{Command, State, What};
 use crate::when;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
-use tsuta_shell::workspace::desks::{Certainty, Desk, Stand};
+use tsuta_shell::workspace::desks::{Certainty, Desk, Stand, What as Opened};
 use tsuta_ui::canvas::{Canvas, Style, Weight};
 use tsuta_ui::emblems::{Emblem, Tone};
 use tsuta_ui::geometry::{Color, Point, Rect};
@@ -191,6 +191,9 @@ impl Desks {
         match list.iter().find(|desk| Subject::Desk(desk.id) == subject) {
             Some(desk) => common.pictures.want(subject, Size::Large, || sight(desk)),
             None => common.pictures.want(Subject::Present, Size::Large, || present(state)),
+        }
+        if self.is_new() {
+            common.pictures.want(Subject::Present, Size::Tile, || present(state));
         }
         for desk in list.iter().skip(self.first.saturating_sub(1)).take(COLUMNS + 2) {
             common.pictures.want(Subject::Desk(desk.id), Size::Tile, || sight(desk));
@@ -476,8 +479,10 @@ impl Desks {
                     photos.add(&layer);
                 }
                 photos.move_to(Point { x: grid.long(AROUND), y: grid.long(AROUND) }, Motion::AT_ONCE);
-                photos.fade_to(0.0, Motion::AT_ONCE);
-                photos.fade_to(1.0, Motion::new(160, Curve::EVEN));
+                if tile.photo.is_some() {
+                    photos.fade_to(0.0, Motion::AT_ONCE);
+                    photos.fade_to(1.0, Motion::new(160, Curve::EVEN));
+                }
                 tile.layer.add(&photos);
                 if let Some((before, _)) = tile.photo.replace((photos, drawn.version)) {
                     let until = cx.now + Duration::from_millis(180);
@@ -766,6 +771,7 @@ pub fn icon_of(
         (Kind::Photo, Some(photo), _) => canvas.picture(photo, area, area.w / 6.0, 1.0),
         (_, _, Some(icon)) => canvas.picture(icon, area.centered(area.w * 0.96, area.h * 0.96), 0.0, 1.0),
         (_, Some(photo), None) => canvas.picture(photo, area, 0.0, 1.0),
+        (Kind::Explorer, None, None) => canvas.emblem(Emblem::Folder(Tone::Ginkgo), area, 1.0),
         (kind, None, None) => {
             let icon = match kind {
                 Kind::Photo => Icon::Photo,
@@ -927,7 +933,8 @@ impl Half for Desks {
                 let window = &desk.windows[index];
                 let face = Face::of_window(window);
                 let is_missing = sight.is_some_and(|sight| sight.is_missing(index));
-                let is_folder = face.kind == Kind::Folder && !face.name.contains(say::folder_words().trim());
+                let is_folder = matches!(window.what, Opened::Folder(_) | Opened::Trellis(_))
+                    && !face.name.contains(say::folder_words().trim());
                 let words = if is_folder { format!("{}{}", face.name, say::folder_words()) } else { face.name };
                 let hint = match window.certainty {
                     _ if is_missing => say::missing(),
@@ -1324,6 +1331,9 @@ impl Half for Desks {
                 if self.waiting.is_some_and(|before| cx.state.desks.len() > before) {
                     self.waiting = None;
                     self.chosen = cx.state.desks.iter().map(|desk| desk.id).max();
+                    if let Some(id) = self.chosen {
+                        common.pictures.saved(id);
+                    }
                     self.first = 0;
                 }
                 self.renew(common, cx);

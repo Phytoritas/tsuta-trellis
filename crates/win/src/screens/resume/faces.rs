@@ -19,6 +19,7 @@ const ENTRIES: usize = 9;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Kind {
     Folder,
+    Explorer,
     Paper,
     Table,
     Slides,
@@ -119,6 +120,11 @@ pub fn kind_of_file(ending: &str) -> Kind {
     }
 }
 
+pub fn is_explorer(program: &str) -> bool {
+    Path::new(program).file_name().is_some_and(|name| name.eq_ignore_ascii_case("explorer.exe"))
+        || program.eq_ignore_ascii_case("Microsoft.Windows.Explorer")
+}
+
 fn kind_of(path: Option<&Path>, name: &str, program: &str) -> Kind {
     let ending = path.and_then(Path::extension).map(|ending| ending.to_string_lossy().to_lowercase());
     let ending = ending.or_else(|| view::has_ending(name).then(|| name.rsplit('.').next().unwrap_or_default().to_lowercase()));
@@ -150,12 +156,17 @@ impl Face {
                 let folder = tab.map(|tab| tab.folder.clone());
                 (Kind::Folder, folder.as_deref().map_or_else(|| window.title.clone(), folder_name), folder)
             }
-            What::Folder(folder) => (Kind::Folder, folder_name(folder), Some(folder.clone())),
+            What::Folder(folder) => {
+                // Demo desks also use Folder for Trellis, with its own executable.
+                let kind = if program.short_name().eq_ignore_ascii_case("tsuta-trellis") { Kind::Folder } else { Kind::Explorer };
+                (kind, folder_name(folder), Some(folder.clone()))
+            }
             What::Document(file) => (kind_of(Some(file), "", &own), folder_name(file), Some(file.clone())),
             What::Program => {
                 let name = view::clean(&window.title, &own);
                 let name = if name.is_empty() { view::program_name(&own) } else { name };
-                (kind_of(None, &name, &own), name, None)
+                let kind = if is_explorer(&own) { Kind::Explorer } else { kind_of(None, &name, &own) };
+                (kind, name, None)
             }
         };
         Face { kind, name, path, app: program.key.clone(), program: program.path, ..Face::default() }
@@ -163,16 +174,19 @@ impl Face {
 
     /// Something that was used at a time of the day. Its place is not known.
     pub fn of_used(used: &crate::state::Used) -> Face {
-        let is_folder = used.path.as_ref().is_some_and(|path| path.extension().is_none())
-            || used.app.ends_with("tsuta-trellis.exe")
-            || used.app.ends_with("explorer.exe");
-        let kind = if is_folder { Kind::Folder } else { kind_of(used.path.as_deref(), &used.name, &used.app) };
+        let kind = if is_explorer(&used.app) {
+            Kind::Explorer
+        } else if used.app.ends_with("tsuta-trellis.exe") || used.path.as_ref().is_some_and(|path| path.extension().is_none()) {
+            Kind::Folder
+        } else {
+            kind_of(used.path.as_deref(), &used.name, &used.app)
+        };
         let program = Some(PathBuf::from(&used.app)).filter(|path| path.is_absolute());
         Face { kind, name: used.name.clone(), path: used.path.clone(), app: used.app.clone(), program, ..Face::default() }
     }
 
     pub fn is_document(&self) -> bool {
-        self.path.is_some() && self.kind != Kind::Folder
+        self.path.is_some() && !matches!(self.kind, Kind::Folder | Kind::Explorer)
     }
 
     /// Asks the disk what belongs into the window. Runs on a worker.
@@ -186,8 +200,9 @@ impl Face {
             // A drive that sleeps or a server far away must not hold anything up.
             return Seen::default();
         }
-        if self.kind == Kind::Folder {
-            return Seen { missing: !path.is_dir(), inside: Inside::Columns(columns_to(path)), keys: Vec::new() };
+        if matches!(self.kind, Kind::Folder | Kind::Explorer) {
+            let columns = if self.kind == Kind::Explorer { vec![contents(path)] } else { columns_to(path) };
+            return Seen { missing: !path.is_dir(), inside: Inside::Columns(columns), keys: Vec::new() };
         }
         let Some(key) = key_of(path, LARGE) else { return Seen { missing: true, ..Seen::default() } };
         let lines = if self.kind == Kind::Code { first_lines(path, key.size) } else { Vec::new() };
@@ -257,9 +272,12 @@ fn columns_to(folder: &Path) -> Vec<Column> {
         let entries = entries.into_iter().skip(first).take(ENTRIES).collect();
         columns.push(Column { width: 190.0, chosen: Some(place - first), entries });
     }
-    let last = entries_of(folder, false).into_iter().take(ENTRIES).collect();
-    columns.push(Column { width: 222.0, chosen: None, entries: last });
+    columns.push(contents(folder));
     columns
+}
+
+fn contents(folder: &Path) -> Column {
+    Column { width: 222.0, chosen: None, entries: entries_of(folder, false).into_iter().take(ENTRIES).collect() }
 }
 
 /// Names in a folder, folders first. Stops early in a very large one.
@@ -427,6 +445,25 @@ mod tests {
             app_id: None,
             place: Place { frame, stand, monitor: monitor.clone() },
         }
+    }
+
+    #[test]
+    fn explorer_is_the_same_program_before_and_after_saving_a_folder() {
+        let screen = monitor("a", 0, 1920, 1080, 96);
+        let mut open = window(&screen, Pixels::new(200, 100, 700, 480), Stand::Usual);
+        open.path = Some(r"C:\Windows\Explorer.EXE".into());
+        open.app_id = Some("Microsoft.Windows.Explorer".into());
+        open.title = "Home".into();
+        let used = crate::state::Used { app: open.program().key, ..Default::default() };
+        assert_eq!(Face::of_used(&used).kind, Kind::Explorer);
+        assert_eq!(Face::of_window(&open).kind, Kind::Explorer);
+        open.what = What::Folder(r"C:\Garden".into());
+        open.app_id = None;
+        assert_eq!(Face::of_used(&crate::state::Used { app: open.program().key, ..used }).kind, Kind::Explorer);
+        let saved = Face::of_window(&open);
+        assert_eq!((saved.kind, saved.name.as_str(), saved.is_document()), (Kind::Explorer, "Garden", false));
+        open.path = Some(crate::demo::TRELLIS.into());
+        assert_eq!(Face::of_window(&open).kind, Kind::Folder);
     }
 
     #[test]

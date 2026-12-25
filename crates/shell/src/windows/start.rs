@@ -5,7 +5,8 @@ use super::program::wide_path;
 use crate::text::wide;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, CoCreateInstance};
+use windows::Win32::Foundation::ERROR_NO_ASSOCIATION;
+use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{PCWSTR, Result};
@@ -19,6 +20,15 @@ pub enum Target {
 }
 
 impl Target {
+    /// The Start menu index keeps the full parsing name. Activation takes just the ID.
+    pub fn app(id: &str) -> Target {
+        Target::App(
+            id.strip_prefix(r"shell:AppsFolder\")
+                .unwrap_or(id)
+                .to_owned(),
+        )
+    }
+
     /// The key of the windows this program will have.
     pub fn key(&self) -> String {
         match self {
@@ -95,7 +105,40 @@ pub(crate) fn start_now(start: &Start) -> Result<()> {
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };
-    unsafe { ShellExecuteExW(&mut about) }
+    if matches!(&start.target, Target::App(_)) {
+        // A shell: URL can be handed off successfully even if no such app exists.
+        // Resolve it here so that a missing Start menu entry reports an error.
+        unsafe {
+            let mut item = std::ptr::null_mut();
+            SHParseDisplayName(about.lpFile, None, &mut item, 0, None)?;
+            about.lpFile = PCWSTR::null();
+            about.lpIDList = item.cast();
+            about.fMask |= SEE_MASK_IDLIST;
+            let result = ShellExecuteExW(&mut about);
+            CoTaskMemFree(Some(item.cast()));
+            return result;
+        }
+    }
+    let result = unsafe { ShellExecuteExW(&mut about) };
+    if result.is_err() && about.hInstApp.0 as usize == SE_ERR_NOASSOC as usize {
+        return Err(ERROR_NO_ASSOCIATION.into());
+    }
+    result
+}
+
+/// Open files with their registered program. Folders and unassociated files
+/// belong in the file browser. Both the directory check and opening can block.
+pub(super) fn open_file(
+    path: PathBuf,
+    open: impl FnOnce(&Start) -> Result<()>,
+) -> Result<Option<PathBuf>> {
+    if path.is_dir() {
+        return Ok(Some(path));
+    }
+    match open(&Start::from(Target::File(path.clone()))) {
+        Err(error) if error.code() == ERROR_NO_ASSOCIATION.to_hresult() => Ok(Some(path)),
+        other => other.map(|()| None),
+    }
 }
 
 #[cfg(test)]
@@ -127,5 +170,43 @@ mod tests {
     fn a_missing_file_is_an_error() {
         let missing = Target::File(std::env::temp_dir().join("tsuta-shell-no-such-program.exe"));
         assert!(start_now(&missing.into()).is_err());
+    }
+
+    #[test]
+    fn indexed_programs_are_resolved_beforehand_and_use_just_one_namespace() {
+        for id in ["Microsoft.Windows.Notepad", "Maker.App_1!App"] {
+            let app = Target::App(id.into());
+            assert_eq!(Target::app(id), app);
+            assert_eq!(Target::app(&format!(r"shell:AppsFolder\{id}")), app);
+        }
+        let _apartment = crate::pump::Apartment::single();
+        let missing =
+            Target::app(r"shell:AppsFolder\Tsuta.Missing.a775824f-69a1-4652-8f13-e880fb1259bd");
+        assert!(start_now(&missing.into()).is_err());
+    }
+
+    #[test]
+    fn files_use_their_association_and_only_unassociated_files_and_folders_are_revealed() {
+        let folder = std::env::temp_dir();
+        let path = folder.join("tsuta-example.txt");
+        assert_eq!(
+            open_file(folder.clone(), |_| panic!("launched a folder")).unwrap(),
+            Some(folder)
+        );
+        let opened = open_file(path.clone(), |start| {
+            assert_eq!(start.target, Target::File(path.clone()));
+            Ok(())
+        });
+        assert_eq!(opened.unwrap(), None);
+        assert_eq!(
+            open_file(path.clone(), |_| Err(ERROR_NO_ASSOCIATION.into())).unwrap(),
+            Some(path.clone())
+        );
+        assert!(
+            open_file(path, |_| Err(
+                windows::Win32::Foundation::ERROR_ACCESS_DENIED.into()
+            ))
+            .is_err()
+        );
     }
 }

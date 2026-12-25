@@ -50,8 +50,10 @@ impl Icons {
         for hit in hits.filter(|hit| hit.kind != Kind::Folder) {
             let key = key(hit);
             if !self.0.contains_key(&key) {
-                let is_file = hit.path.is_absolute();
-                let place = if is_file { hit.path.clone() } else { Path::new("shell:AppsFolder").join(&hit.path) };
+                // Indexed apps already include shell:AppsFolder\ in their parsing name.
+                let menu = Path::new("shell:AppsFolder");
+                let place =
+                    if hit.path.is_absolute() || hit.path.starts_with(menu) { hit.path.clone() } else { menu.join(&hit.path) };
                 self.0.insert(key.clone(), None);
                 missing.push((key, place.into_os_string()));
             }
@@ -128,6 +130,25 @@ fn pixels(bitmap: HBITMAP) -> Option<Picture> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn start_menu_icons_use_the_parsing_name_exactly_once() {
+        let mut icons = Icons::default();
+        let hit =
+            |path: &str| Hit { name: "Notepad".into(), path: path.into(), kind: Kind::App, size: 0, modified: 0, points: 1 };
+        let items = [
+            hit(r"shell:AppsFolder\Microsoft.Windows.Notepad"),
+            hit(r"shell:AppsFolder\Maker.App_1!App"),
+            hit(r"C:\Menu\Notepad.lnk"),
+            hit("Maker.App_2!App"),
+        ];
+        let wanted = icons.missing(items.iter());
+        assert_eq!(wanted.len(), 4);
+        for ((_, place), hit) in wanted.iter().zip(&items[..3]) {
+            assert_eq!(place, hit.path.as_os_str());
+        }
+        assert_eq!(wanted[3].1, r"shell:AppsFolder\Maker.App_2!App");
+    }
 
     #[test]
     fn a_program_shows_its_own_icon_with_free_corners() {
