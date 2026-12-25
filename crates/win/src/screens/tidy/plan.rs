@@ -1,10 +1,9 @@
-//! Where everything on the board lies. The numbers of the drawing count from the left upper corner of the pane, all
-//! others from the corner of the window, which has some room around the pane for its shadow.
+//! Where everything on the board lies, in the window, which has some room around the pane for its shadow.
 
 use super::layout::*;
 use crate::panel::Room;
+use crate::parts;
 use tsuta_ui::geometry::{Point, Rect};
-use tsuta_ui::outline::Corner;
 
 /// How many layouts there are to choose from.
 pub const COUNT: usize = 4;
@@ -24,7 +23,6 @@ pub enum Part {
     /// Every window that can be kept on top.
     Pins,
     Hide,
-    Fold,
 }
 
 impl Part {
@@ -40,48 +38,36 @@ impl Part {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Plan {
-    area: Rect,
-    /// The bar stands at the lower edge, so the board rises from it.
-    up: bool,
+    pub pane: Rect,
 }
 
-/// The place of the window. It begins half a unit within the bar, whose lower line stays visible above it.
-pub fn place(room: &Room) -> Rect {
-    let width = WIDTH.min(room.screen.w - SIDE) + SIDE * 2.0;
-    let height = HEIGHT + TONGUE + BELOW;
-    let y = if room.at_bottom { room.bar.y + 0.5 - height } else { room.bar.bottom() - 0.5 };
-    Rect::new(room.bar.center().x - width / 2.0, y, width, height)
+/// The place of the pane on the monitor.
+pub fn pane(room: &Room) -> Rect {
+    let free = room.free();
+    let width = WIDTH.min(free.w - BESIDE * 2.0);
+    let y = if room.at_bottom { free.bottom() - BAR_SPACE - HEIGHT } else { free.y + BAR_SPACE };
+    Rect::new(free.center().x - width / 2.0, y, width, HEIGHT)
 }
 
 impl Plan {
-    pub fn new(area: Rect, up: bool) -> Plan {
-        Plan { area, up }
+    /// For a window made with [parts::around].
+    pub fn new(window: Rect) -> Plan {
+        Plan { pane: parts::inner(window) }
     }
 
-    fn width(&self) -> f32 {
-        self.area.w - SIDE * 2.0
-    }
-
-    /// From the numbers of the drawing to the window.
     fn put(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
-        let y = if self.up { self.area.h - (y - 0.5) - h } else { y - 0.5 };
-        Rect::new(SIDE + x, y, w, h)
-    }
-
-    /// How far the window moves to hide the board behind the bar.
-    pub fn folded(&self) -> Point {
-        let way = HEIGHT + TONGUE + BELOW;
-        Point { x: 0.0, y: if self.up { way } else { -way } }
+        Rect::new(self.pane.x + x, self.pane.y + y, w, h)
     }
 
     pub fn tile(&self) -> (f32, f32) {
-        let free = self.width() - LEFT - TOOLS - AROUND.0 - AROUND.1 - FLARE;
+        let spaces = TILE_SPACE * (COUNT - 1) as f32;
+        let free = self.tools() - RULE_SPACE * 2.0 - PADDING - spaces;
         ((free / COUNT as f32).clamp(NARROW, TILE.0), TILE.1)
     }
 
     pub fn entry(&self, index: usize) -> Rect {
         let (w, h) = self.tile();
-        self.put(LEFT + index as f32 * w, (HEIGHT - h) / 2.0, w, h)
+        self.put(PADDING + index as f32 * (w + TILE_SPACE), PADDING, w, h)
     }
 
     /// The small picture of the screen, within its entry.
@@ -97,29 +83,29 @@ impl Plan {
     /// The small buttons at both ends of the line with the name, within its entry.
     pub fn chip(&self, right: bool) -> Rect {
         let name = self.name();
-        let x = if right { name.right() - CHIP + 3.0 } else { name.x - 3.0 };
+        let x = if right { name.right() - CHIP } else { name.x };
         Rect::new(x, name.center().y - CHIP / 2.0, CHIP, CHIP)
     }
 
+    /// From the left edge of the pane to the switches.
     fn tools(&self) -> f32 {
-        self.width() - FLARE - AROUND.1 - TOOLS
-    }
-
-    /// Both rows together stand in the middle.
-    fn first_row() -> f32 {
-        (HEIGHT - ROW.0 - ROW.1) / 2.0
+        self.pane.w - PADDING - TOOLS
     }
 
     /// The line between the layouts and the switches.
     pub fn rule(&self) -> Rect {
-        self.put(self.tools(), Self::first_row(), 1.0, ROW.0 + ROW.1)
+        self.put(self.tools() - RULE_SPACE, PADDING + SMALL.y, 1.0, TILE.1 - SMALL.y * 2.0)
     }
 
+    /// Both rows together stand in the middle beside the layouts.
     pub fn row(&self, index: usize) -> Rect {
-        // The first row stays the first one also when the board rises from below.
-        let index = if self.up { 1 - index } else { index };
-        let y = Self::first_row() + index as f32 * ROW.1;
-        self.put(self.tools() + TOOLS_SPACE, y, TOOLS - TOOLS_SPACE, ROW.0)
+        let first = PADDING + (TILE.1 - ROW.0 - ROW.1) / 2.0;
+        self.put(self.tools(), first + index as f32 * ROW.1, TOOLS, ROW.0)
+    }
+
+    /// What lights up when a row is pointed at.
+    pub fn touch(&self, index: usize) -> Rect {
+        self.row(index).inset(-ROW_TOUCH, 0.0)
     }
 
     pub fn switch(&self, row: usize) -> Rect {
@@ -127,109 +113,52 @@ impl Plan {
         Rect::new(row.right() - SWITCH.0, row.center().y - SWITCH.1 / 2.0, SWITCH.0, SWITCH.1)
     }
 
-    pub fn tongue(&self) -> Rect {
-        self.put(self.width() / 2.0 - TONGUE_HALF.1, HEIGHT - 1.0, TONGUE_HALF.1 * 2.0, TONGUE + 1.0)
-    }
-
-    pub fn body(&self) -> Rect {
-        self.put(FLARE, 0.5, self.width() - FLARE * 2.0, HEIGHT - 0.5)
-    }
-
-    /// The area the colours of the pane spread over.
-    pub fn ground(&self) -> Rect {
-        self.put(0.0, 0.0, self.width(), HEIGHT + TONGUE + 3.0)
-    }
-
-    /// Where the line around the pane is drawn. The bar has one of its own at the other side.
-    pub fn lined(&self) -> Rect {
-        self.put(-SIDE, 1.0, self.area.w, self.area.h)
+    pub fn hint(&self) -> Rect {
+        let x = PADDING + SMALL.x;
+        self.put(x, HINT.0, self.pane.w - x * 2.0, HINT.1)
     }
 
     pub fn holds(&self, at: Point) -> bool {
-        self.body().contains(at) || self.tongue().inset(12.0, 0.0).contains(at)
-    }
-
-    /// The outline of the pane. Its curves are taken apart into short lines. The side towards the bar gets no line, see
-    /// [Plan::lined].
-    pub fn outline(&self) -> Vec<Corner> {
-        let (w, h, c) = (self.width(), HEIGHT, self.width() / 2.0);
-        let mut points = vec![(w, 0.5)];
-        let bend = |points: &mut Vec<(f32, f32)>, first: (f32, f32), second: (f32, f32), to: (f32, f32)| {
-            const STEPS: usize = 14;
-            let from = points[points.len() - 1];
-            for step in 1..=STEPS {
-                let part = step as f32 / STEPS as f32;
-                let rest = 1.0 - part;
-                let at = |from: f32, first: f32, second: f32, to: f32| {
-                    let ends = rest * rest * rest * from + part * part * part * to;
-                    ends + 3.0 * rest * part * (rest * first + part * second)
-                };
-                points.push((at(from.0, first.0, second.0, to.0), at(from.1, first.1, second.1, to.1)));
-            }
-        };
-        // A bend with one pull is the same as one with two, each two thirds of the way there.
-        let corner = |points: &mut Vec<(f32, f32)>, pull: (f32, f32), to: (f32, f32)| {
-            let from = points[points.len() - 1];
-            let near = |end: (f32, f32)| (end.0 + (pull.0 - end.0) * 2.0 / 3.0, end.1 + (pull.1 - end.1) * 2.0 / 3.0);
-            bend(points, near(from), near(to), to);
-        };
-        corner(&mut points, (w - FLARE, 0.5), (w - FLARE, FLARE));
-        points.push((w - FLARE, h - CORNER));
-        corner(&mut points, (w - FLARE, h), (w - FLARE - CORNER, h));
-        let (end, middle, begin) = TONGUE_HALF;
-        points.push((c + begin, h));
-        bend(&mut points, (c + middle, h), (c + middle, h + TONGUE), (c + end, h + TONGUE));
-        points.push((c - end, h + TONGUE));
-        bend(&mut points, (c - middle, h + TONGUE), (c - middle, h), (c - begin, h));
-        points.push((FLARE + CORNER, h));
-        corner(&mut points, (FLARE, h), (FLARE, h - CORNER));
-        points.push((FLARE, FLARE));
-        corner(&mut points, (FLARE, 0.5), (0.0, 0.5));
-        let corner = |(x, y): (f32, f32)| {
-            let place = self.put(x, y, 0.0, 0.0);
-            Corner { at: Point { x: place.x, y: place.y }, radius: 0.0 }
-        };
-        points.into_iter().map(corner).collect()
+        self.pane.contains(at)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tsuta_ui::desk::BAR_HEIGHT;
 
-    fn room(width: f32) -> Room {
+    fn room(width: f32, at_bottom: bool) -> Room {
         let screen = Rect::new(0.0, 0.0, width, 900.0);
-        Room { screen, work: screen, bar: Rect::new(0.0, 0.0, width, 44.0), ..Room::default() }
+        let y = if at_bottom { 900.0 - BAR_HEIGHT } else { 0.0 };
+        Room { screen, work: screen, bar: Rect::new(0.0, y, width, BAR_HEIGHT), at_bottom, ..Room::default() }
+    }
+
+    fn plan(width: f32) -> Plan {
+        let window = parts::around(pane(&room(width, false)));
+        Plan::new(Rect::new(0.0, 0.0, window.w, window.h))
     }
 
     #[test]
     fn everything_has_its_own_place_on_the_board() {
-        let place = place(&room(1600.0));
-        let plan = Plan::new(Rect::new(0.0, 0.0, place.w, place.h), false);
-        assert_eq!(place.center().x, 800.0);
-        let body = plan.body();
-        for index in 0..COUNT {
-            let entry = plan.entry(index);
-            assert!(body.y <= entry.y && entry.bottom() <= body.bottom());
-            assert!(index == 0 || plan.entry(index - 1).right() <= entry.x);
-        }
+        assert_eq!(pane(&room(1600.0, false)), Rect::new(370.0, 48.0, WIDTH, HEIGHT));
+        assert_eq!(pane(&room(1600.0, true)).bottom(), 900.0 - BAR_HEIGHT - BAR_SPACE);
+        let plan = plan(1600.0);
+        assert_eq!(plan.tile(), TILE);
         assert!(plan.small().bottom() <= plan.name().y && plan.name().bottom() <= plan.tile().1);
-        assert!(plan.row(0).bottom() <= plan.row(1).y);
-        assert!(body.y <= plan.row(0).y && plan.row(1).bottom() <= body.bottom());
+        assert!(plan.touch(0).bottom() <= plan.row(1).y);
         assert!(plan.row(0).contains(plan.switch(0).center()) && plan.switch(0).h <= plan.row(0).h);
+        assert!(plan.entry(0).bottom() <= plan.hint().y && plan.hint().bottom() <= plan.pane.bottom());
     }
 
     #[test]
     fn everything_stays_on_the_pane_of_a_narrow_screen() {
         for width in [720.0, 864.0, 1024.0, 1280.0, 2560.0] {
-            for up in [false, true] {
-                let place = place(&room(width));
-                let plan = Plan::new(Rect::new(0.0, 0.0, place.w, place.h), up);
-                assert!(place.x >= -SIDE && place.right() <= width + SIDE, "{width}");
-                assert!(plan.entry(COUNT - 1).right() <= plan.rule().x, "{width}");
-                assert!(plan.holds(plan.row(1).center()) && plan.holds(plan.tongue().center()), "{width} {up}");
-                assert!(plan.row(1).y > plan.row(0).y, "{up}");
-            }
+            let (place, plan) = (pane(&room(width, false)), plan(width));
+            assert!(place.x >= BESIDE && place.right() <= width - BESIDE, "{width}");
+            assert!((1..COUNT).all(|index| plan.entry(index - 1).right() < plan.entry(index).x), "{width}");
+            assert!(plan.entry(COUNT - 1).right() < plan.rule().x && plan.rule().right() < plan.touch(1).x, "{width}");
+            assert!(plan.touch(1).right() < plan.pane.right(), "{width}");
         }
     }
 }

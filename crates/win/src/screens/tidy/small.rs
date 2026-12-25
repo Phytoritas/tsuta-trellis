@@ -95,7 +95,10 @@ pub fn word_for(state: &State, window: WindowId) -> &str {
     if PICTURES.iter().any(|end| file.ends_with(end)) {
         return words::either("사진", "Photo");
     }
-    app_of(state, window).map(|app| &app.name[..]).filter(|name| !name.is_empty()).unwrap_or_else(|| state.title(window))
+    let name = app_of(state, window).map(|app| &app.name[..]).filter(|name| !name.is_empty());
+    // There is little room, and everybody knows these without their maker.
+    let short = |name| ["Microsoft ", "Google "].iter().find_map(|maker| str::strip_prefix(name, maker)).unwrap_or(name);
+    name.map(short).unwrap_or_else(|| state.title(window))
 }
 
 /// The icon of the program a window belongs to.
@@ -227,7 +230,7 @@ mod tests {
     #[test]
     fn the_screen_nearly_keeps_its_shape_in_a_small_picture() {
         let work = Pixels::new(-1920, 100, 1920, 1000);
-        let into = Rect::new(9.0, 14.0, 164.0, 70.0);
+        let into = Rect::new(7.0, 7.0, 134.0, 70.0);
         let whole = shrunk(work, work, into);
         assert!(whole.w == into.w - EDGE.0 * 2.0 && whole.h == into.h - EDGE.1 * 2.0);
         assert_eq!(whole.center(), into.center());

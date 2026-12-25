@@ -7,23 +7,14 @@ use super::{MIDDLE, Tidy, WALL, WIDE, name_of, plan, share_words};
 use crate::panel::*;
 use crate::parts::{self, touch};
 use crate::words;
-use tsuta_ui::canvas::{Align, Canvas, Shade, Style, Weight};
-use tsuta_ui::geometry::{Color, Rect};
+use tsuta_ui::canvas::{Align, Canvas, Style, Weight};
+use tsuta_ui::geometry::Rect;
 use tsuta_ui::icons::Icon;
 
 impl Tidy {
     pub fn paint_pane(&self, canvas: &mut Canvas, view: &View) {
         let (desk, plan) = (view.desk, plan(view));
-        let (down, blur, strength) = SHADOW;
-        let down = if view.room.at_bottom { -down } else { down };
-        let shade = Shade { down, blur, grow: 0.0, color: Color::rgb(0x00120E).alpha(strength) };
-        canvas.shade(plan.body(), CORNER, shade);
-        canvas.shade(plan.tongue().inset(TONGUE_HALF.1 - TONGUE_HALF.0 - 6.0, 0.0), TONGUE / 2.0, shade);
-        if let Some(shape) = canvas.shape_of(&plan.outline()) {
-            canvas.within(view.area, &shape, |canvas| canvas.pane_ground(plan.ground(), 0.0, desk, view.state.ground));
-            let line = if desk.theme.dark { desk.edge } else { desk.rim };
-            canvas.clipped(plan.lined(), |canvas| canvas.outline_shape(&shape, RIM, line));
-        }
+        parts::floating(canvas, view);
         canvas.fill(plan.rule(), desk.line);
         if self.windows.is_empty() {
             let (first, last) = (plan.entry(0), plan.entry(COUNT - 1));
@@ -33,11 +24,36 @@ impl Tidy {
                 true => words::either("열린 창이 없어요", "There are no open windows"),
                 false => words::either("옮길 창이 없어요", "There are no windows to move"),
             };
-            canvas.text(words, line, NAME.aligned(Align::Center), desk.ink_soft);
+            canvas.text(words, line, parts::fact(desk.theme.dark).aligned(Align::Center), desk.ink_soft);
         }
         self.paint_row(canvas, 0, view);
         self.paint_row(canvas, 1, view);
-        self.paint_tongue(canvas, view);
+        canvas.text(&self.hint(), plan.hint(), parts::small(desk.theme.dark), desk.ink_faint);
+    }
+
+    /// What the keys do now.
+    fn hint(&self) -> String {
+        let mut words = Vec::new();
+        if let Some(number) = self.other_monitor {
+            words.push(match words::is_korean() {
+                true => format!("화면 {number}의 창"),
+                false => format!("Windows on screen {number}"),
+            });
+        }
+        let chosen = self.focus.and_then(Part::layout);
+        if chosen.is_some_and(|layout| layout != MIDDLE) && self.windows.len() > 1 {
+            words.push(words::either("Ctrl ← → 주 창 좌우 바꾸기", "Ctrl ← → side of the main window").into());
+            if chosen == Some(WIDE) {
+                words.push(words::either("Shift ← → 주 창 크기", "Shift ← → its size").into());
+            }
+        } else if !self.windows.is_empty() {
+            words.push(words::either("숫자 1–4로 바로 정리", "Press 1–4 to arrange").into());
+        }
+        if self.undo > 0 {
+            words.push(words::either("Ctrl Z 되돌리기", "Ctrl Z to undo").into());
+        }
+        words.push(words::either("Esc 닫기", "Esc to close").into());
+        words.join(" · ")
     }
 
     pub fn paint_entry(&self, canvas: &mut Canvas, index: usize, view: &View) {
@@ -47,9 +63,12 @@ impl Tidy {
         let part = if self.dragging { Some(Part::Share) } else { self.over };
         let over = part.and_then(Part::layout) == Some(index);
         let focused = self.focus.filter(|focus| focus.layout() == Some(index));
+        let (w, h) = plan.tile();
+        let tile = Rect::new(0.0, 0.0, w, h);
+        let pressed = over && self.pressed == Some(Part::Layout(index));
+        touch(canvas, tile, TILE_RADIUS, over && !chosen, pressed && !chosen, view);
         if focused == Some(Part::Layout(index)) {
-            let (w, h) = plan.tile();
-            canvas.outline(Rect::new(1.0, 1.0, w - 2.0, h - 2.0), BAND_RADIUS - 1.0, FOCUS, desk.accent);
+            canvas.outline(tile, TILE_RADIUS, FOCUS, desk.accent);
         }
         let line = if chosen { (SMALL_RIM.1, desk.accent) } else { (SMALL_RIM.0, desk.rim) };
         WALL.with(|wall| small::paint_desktop(canvas, small, wall.borrow().as_ref().map(|wall| &wall.picture), desk));
@@ -60,34 +79,31 @@ impl Tidy {
         if self.windows.is_empty() {
             return;
         }
-        let name = plan.name();
-        let weight = if chosen { Weight::Bold } else { Weight::Semibold };
-        let mut style = Style { weight, ..NAME }.aligned(Align::Center);
-        if name.w < 120.0 {
-            style.size = NAME_NARROW;
-        }
+        let swaps = index != MIDDLE && self.windows.len() > 1 && !self.dragging && (over || focused.is_some());
+        let undoes = self.undo_entry() == Some(index);
+        let style = if chosen { Style { weight: Weight::Bold, ..parts::fact(false) } } else { parts::fact(desk.theme.dark) };
         let ink = if chosen || over { desk.ink } else { desk.ink_soft };
         let share = if part == Some(Part::Share) && index == WIDE { Some(share_words(self.share())) } else { None };
-        canvas.text(share.as_deref().unwrap_or(name_of(index)), name, style, ink);
+        // The name gives way to the buttons beside it.
+        let beside = if swaps || undoes { CHIP + 2.0 } else { 0.0 };
+        let name = plan.name().inset(beside, 0.0);
+        canvas.text(share.as_deref().unwrap_or(name_of(index)), name, style.aligned(Align::Center), ink);
         let mut chip = |right: bool, own: Part, paint: &dyn Fn(&mut Canvas, Rect)| {
             let area = plan.chip(right);
-            let ground = if self.over == Some(own) { desk.fill_strong } else { desk.fill };
-            canvas.round(area, CHIP_RADIUS, ground);
+            canvas.round(area, CHIP_RADIUS, if self.over == Some(own) { desk.fill_strong } else { desk.fill });
             if self.focus == Some(own) {
                 canvas.outline(area.inset(-1.0, -1.0), CHIP_RADIUS + 1.0, FOCUS, desk.accent);
             }
             paint(canvas, area);
         };
-        let swaps = index != MIDDLE && self.windows.len() > 1 && !self.dragging;
-        if swaps && (over || focused.is_some()) {
+        if swaps {
             chip(false, Part::Swap(index), &|canvas, area| {
-                let size = CHIP_SIGN - 1.0;
-                let side = |part: f32| area.centered(size, size).moved(size * part, 0.0);
+                let side = |part: f32| area.centered(CHIP_SIGN, CHIP_SIGN).moved(CHIP_SIGN * part, 0.0);
                 parts::sign(canvas, Icon::Left, side(-0.243), desk.ink);
                 parts::sign(canvas, Icon::Right, side(0.243), desk.ink);
             });
         }
-        if self.undo_entry() == Some(index) {
+        if undoes {
             chip(true, Part::Undo, &|canvas, area| {
                 parts::sign(canvas, Icon::Undo, area.centered(CHIP_SIGN, CHIP_SIGN), desk.ink)
             });
@@ -96,76 +112,50 @@ impl Tidy {
 
     fn paint_row(&self, canvas: &mut Canvas, index: usize, view: &View) {
         let (desk, plan) = (view.desk, plan(view));
-        let (row, switch) = (plan.row(index), plan.switch(index));
+        let (row, switch, ground) = (plan.row(index), plan.switch(index), plan.touch(index));
         let mine = |part: Option<Part>| match index {
             0 => matches!(part, Some(Part::Pin | Part::Pins)),
             _ => part == Some(Part::Hide),
         };
-        let ground = row.inset(-ROW_TOUCH.0, ROW_TOUCH.1);
-        touch(canvas, ground, ROW_CORNER, mine(self.over), mine(self.pressed) && mine(self.over), view);
+        touch(canvas, ground, TILE_RADIUS, mine(self.over), mine(self.pressed) && mine(self.over), view);
         let ring = match self.focus {
             Some(Part::Pin) if index == 0 => Some((switch.inset(-3.0, -3.0), switch.h / 2.0 + 3.0)),
-            Some(Part::Pins) if index == 0 => Some((Rect { w: switch.x - ground.x - 6.0, ..ground }, ROW_CORNER)),
-            Some(Part::Hide) if index == 1 => Some((ground, ROW_CORNER)),
+            Some(Part::Pins) if index == 0 => Some((Rect { w: switch.x - ground.x - 5.0, ..ground }, TILE_RADIUS)),
+            Some(Part::Hide) if index == 1 => Some((ground, TILE_RADIUS)),
             _ => None,
         };
         if let Some((area, radius)) = ring {
             canvas.outline(area, radius, FOCUS, desk.accent);
         }
+        let style = parts::body(desk.theme.dark);
         let target = self.pin_target();
         let ink = if index == 0 && target.is_none() { desk.ink_faint } else { desk.ink };
         let icon = if index == 0 { Icon::Pin } else { Icon::Computer };
         parts::sign(canvas, icon, Rect::new(row.x, row.center().y - SIGN / 2.0, SIGN, SIGN), ink);
         let words = row.x + SIGN + SIGN_SPACE;
-        let line = Rect::new(words, row.y, switch.x - words - 8.0, row.h);
+        let line = Rect::new(words, row.y, switch.x - words - WORDS_SPACE, row.h);
         if index == 0 {
             let end = words::either("위에 고정", "on top");
             let name = target.map_or(words::either("창", "Window"), |window| word_for(view.state, window));
-            let more = self.over.is_some_and(|part| part == Part::Pins) || self.focus == Some(Part::Pins);
+            let more = self.over == Some(Part::Pins) || self.focus == Some(Part::Pins);
             // The name gives way, so that the rest can always be read.
-            let (space, sign) = (canvas.width(" ", NAME).max(3.6), if more { TONGUE_SIGN + 2.0 } else { 0.0 });
-            let rest = canvas.width(end, NAME);
-            let width = (canvas.width(name, NAME) + 0.5).min(line.w - rest - space - sign);
-            canvas.text(name, Rect { w: width, ..line }, NAME, ink);
+            let (space, sign) = (canvas.width(" ", style).max(3.3), if more { MORE_SIGN + 1.0 } else { 0.0 });
+            let rest = canvas.width(end, style);
+            let width = (canvas.width(name, style) + 0.5).min(line.w - rest - space - sign);
+            canvas.text(name, Rect { w: width, ..line }, style, ink);
             let after = Rect { x: line.x + width + space, w: rest + 1.0, ..line };
-            canvas.text(end, after, NAME, ink);
+            canvas.text(end, after, style, ink);
             if more {
-                parts::sign(
-                    canvas,
-                    Icon::Down,
-                    Rect::new(after.right() + 2.0, row.center().y - 6.0, TONGUE_SIGN, TONGUE_SIGN),
-                    desk.ink_soft,
-                );
+                let sign = Rect::new(after.right() + 1.0, row.center().y - MORE_SIGN / 2.0, MORE_SIGN, MORE_SIGN);
+                parts::sign(canvas, Icon::Down, sign, desk.ink_soft);
             }
         } else {
             let full = words::share();
             let short = words::either("화면 공유 모드", "Sharing mode");
-            let name = if canvas.width(full, NAME) > line.w { short } else { full };
-            canvas.text(name, line, NAME, ink);
+            let name = if canvas.width(full, style) > line.w { short } else { full };
+            canvas.text(name, line, style, ink);
         }
         canvas.round(switch, switch.h / 2.0, desk.fill_strong);
         canvas.outline(switch, switch.h / 2.0, 1.0, desk.line);
-    }
-
-    fn paint_tongue(&self, canvas: &mut Canvas, view: &View) {
-        let (desk, area) = (view.desk, plan(view).tongue());
-        let mut name = words::either("창 정리", "Tidy windows").to_owned();
-        if let Some(number) = self.other_monitor {
-            name = format!("{} {number}", words::either("창 정리 · 화면", "Tidy · Screen"));
-        }
-        let ink = if self.over == Some(Part::Fold) { desk.accent } else { desk.ink };
-        let width = canvas.width(&name, TONGUE_NAME);
-        let left = area.center().x - (width + 8.0 + TONGUE_SIGN) / 2.0;
-        canvas.text(&name, Rect::new(left, area.y, width + 1.0, area.h), TONGUE_NAME, ink);
-        let sign = Rect::new(left + width + 8.0, area.center().y - TONGUE_SIGN / 2.0, TONGUE_SIGN, TONGUE_SIGN);
-        parts::sign(canvas, if view.room.at_bottom { Icon::Down } else { Icon::Up }, sign, ink);
-        if self.focus == Some(Part::Fold) {
-            canvas.outline(
-                Rect::new(left - 8.0, area.y + 1.0, width + TONGUE_SIGN + 24.0, area.h - 3.0),
-                7.0,
-                FOCUS,
-                desk.accent,
-            );
-        }
     }
 }
