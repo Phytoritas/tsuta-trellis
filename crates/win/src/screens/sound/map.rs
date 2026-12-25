@@ -133,10 +133,11 @@ impl Map {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tsuta_ui::desk::BAR_HEIGHT;
 
     fn room(width: f32, height: f32, at_bottom: bool) -> Room {
         let screen = Rect::new(0.0, 0.0, width, height);
-        let bar = Rect::new(0.0, if at_bottom { height - 44.0 } else { 0.0 }, width, 44.0);
+        let bar = Rect::new(0.0, if at_bottom { height - BAR_HEIGHT } else { 0.0 }, width, BAR_HEIGHT);
         Room { screen, work: screen, bar, at_bottom, ..Room::default() }
     }
 

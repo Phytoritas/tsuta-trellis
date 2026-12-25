@@ -13,50 +13,49 @@ pub mod view {
     pub const OUTLINE: f32 = 7.0;
 }
 
-/// The panel with the landscapes. [WIDE], [SIDE], [TOP], [COVER], [BUTTON] and [ROW]
-/// carry its size, its height is the sum of its parts.
+/// The panel with the landscapes. [WIDE], [SIDE], [TOP], [COVER], [BUTTON] and [ROW] carry its size, its height is
+/// the sum of its parts. Glass, rim and corners are those of every pane.
 pub mod panel {
     use tsuta_ui::desk;
 
-    pub const WIDE: f32 = 392.0;
+    pub const WIDE: f32 = 388.0;
     pub const HIGH: f32 = ROWS + ROW * 2.0 + LAST;
     /// Between the panel and the edges of the screen.
-    pub const MARGIN: f32 = 36.0;
+    pub const MARGIN: f32 = 28.0;
     /// Between the edge of the panel and what is in it, at the sides, above and below.
-    pub const SIDE: f32 = 18.0;
-    pub const TOP: f32 = 15.0;
-    pub const LAST: f32 = 9.0;
+    pub const SIDE: f32 = 14.0;
+    pub const TOP: f32 = 13.0;
+    pub const LAST: f32 = 7.0;
 
     /// A small landscape with its name below it.
-    pub const COVER: f32 = 46.0;
-    pub const COVER_RADIUS: f32 = 7.0;
-    pub const COVER_NAME: (f32, f32) = (4.0, 19.0);
-    pub const COVER_TEXT: f32 = 13.0;
-    pub const GAP: f32 = 10.0;
+    pub const COVER: f32 = 38.0;
+    pub const COVER_RADIUS: f32 = 6.0;
+    pub const COVER_NAME: (f32, f32) = (4.0, 18.0);
+    pub const COVER_TEXT: f32 = 12.0;
+    pub const GAP: f32 = 7.0;
     /// Line around the chosen one, and the space between them.
-    pub const CHOSEN: (f32, f32) = (2.5, 2.0);
+    pub const CHOSEN: (f32, f32) = (2.0, 2.0);
 
     /// The round button, below the names of the landscapes.
-    pub const PLAY: f32 = TOP + COVER + COVER_NAME.0 + COVER_NAME.1 + 9.0;
-    pub const BUTTON: f32 = 46.0;
-    pub const SIGN: f32 = 22.0;
-    pub const BESIDE: f32 = 16.0;
+    pub const PLAY: f32 = TOP + COVER + COVER_NAME.0 + COVER_NAME.1 + 8.0;
+    pub const BUTTON: f32 = 38.0;
+    pub const SIGN: f32 = 18.0;
+    pub const BESIDE: f32 = 13.0;
 
     /// The slider takes the pointer in this height. Its name lies above it.
-    pub const SLIDER: f32 = 20.0;
+    pub const SLIDER: f32 = 18.0;
     pub const TRACK: f32 = 4.0;
     pub const KNOB: f32 = 7.0;
     pub const NUMBER: f32 = 60.0;
 
     /// The rows with a switch.
-    pub const ROWS: f32 = PLAY + BUTTON + 4.0;
-    pub const ROW: f32 = 32.0;
+    pub const ROWS: f32 = PLAY + BUTTON + 5.0;
+    pub const ROW: f32 = desk::ROW_HEIGHT;
     pub const ROW_RADIUS: f32 = desk::ROW_RADIUS;
-    pub const SWITCH: (f32, f32) = (34.0, 20.0);
+    pub const SWITCH: (f32, f32) = (32.0, 18.0);
     /// Between the edge of a switch and its knob.
     pub const SWITCH_EDGE: f32 = 3.0;
-    pub const BEFORE: f32 = 12.0;
-    pub const TEXT: f32 = 14.0;
+    pub const BEFORE: f32 = 10.0;
 }
 
 /// The sounds in the picture.

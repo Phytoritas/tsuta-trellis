@@ -1,4 +1,4 @@
-//! The four pictures of 풍경 소리 with the sounds that live in them.
+//! The pictures of 풍경 소리 with the sounds that live in them.
 
 use crate::words::either;
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,7 @@ pub enum Scene {
     Greenhouse,
     Crossing,
     Rooftop,
+    Alley,
 }
 
 /// Where a sound lives in its picture.
@@ -51,7 +52,7 @@ impl Place {
 const SMALLEST: f32 = 38.0;
 
 impl Scene {
-    pub const ALL: [Scene; 4] = [Scene::Hill, Scene::Greenhouse, Scene::Crossing, Scene::Rooftop];
+    pub const ALL: [Scene; 5] = [Scene::Hill, Scene::Greenhouse, Scene::Crossing, Scene::Rooftop, Scene::Alley];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -59,6 +60,7 @@ impl Scene {
             Scene::Greenhouse => either("비 오는 담쟁이 온실", "Ivy greenhouse in the rain"),
             Scene::Crossing => either("비 갠 뒤 건널목", "Crossing after the rain"),
             Scene::Rooftop => either("한낮의 옥상", "Rooftop at noon"),
+            Scene::Alley => either("해 질 녘 북문 골목", "North gate alley toward dusk"),
         }
     }
 
@@ -68,12 +70,13 @@ impl Scene {
             Scene::Greenhouse => either("온실", "Greenhouse"),
             Scene::Crossing => either("건널목", "Crossing"),
             Scene::Rooftop => either("옥상", "Rooftop"),
+            Scene::Alley => either("골목", "Alley"),
         }
     }
 
     /// The panel over a dark picture is dark, whatever the theme is.
     pub fn is_dark(self) -> bool {
-        matches!(self, Scene::Greenhouse | Scene::Crossing)
+        matches!(self, Scene::Greenhouse | Scene::Crossing | Scene::Alley)
     }
 
     pub fn places(self) -> Vec<Place> {
@@ -110,6 +113,11 @@ impl Scene {
                 place(Sound::Leaves, Icon::Wind, ("구름 바람", "Wind"), (1230.0, 226.0), 66, true, 108.0),
                 place(Sound::Birds, Icon::Bird, ("새", "Birds"), (802.0, 354.0), 32, true, 108.0),
                 place(Sound::City, Icon::City, ("먼 도시", "Distant city"), (883.0, 742.0), 44, true, 108.0),
+            ],
+            Scene::Alley => vec![
+                place(Sound::Birds, Icon::Bird, ("새", "Birds"), (740.0, 162.0), 36, true, 90.0),
+                place(Sound::Leaves, Icon::LeafLine, ("담쟁이 잎", "Ivy leaves"), (210.0, 420.0), 48, true, 104.0),
+                place(Sound::City, Icon::City, ("골목 소리", "Alley hum"), (910.0, 525.0), 44, true, 108.0),
             ],
         }
     }
@@ -207,5 +215,22 @@ mod tests {
         let scenery = serde_json::from_str::<Scenery>(broken).unwrap().mended();
         assert_eq!((scenery.scene, scenery.volume, scenery.spots().len()), (Scene::Crossing, 100, 3));
         assert_eq!(scenery.sounds()[0], (Sound::Tram, 0.5));
+    }
+
+    #[test]
+    fn settings_from_before_the_alley_keep_their_volumes() {
+        let mut own = Scenery { scene: Scene::Rooftop, volume: 35, sleep: false, duck: false, ..Scenery::default() };
+        for (number, spot) in own.spots.iter_mut().flatten().enumerate() {
+            *spot = Spot { volume: 5 + number as u8 * 3, on: number % 2 == 0 };
+        }
+        own.spots.truncate(4);
+        let file = serde_json::to_string(&own).unwrap();
+        let mut scenery = serde_json::from_str::<Scenery>(&file).unwrap().mended();
+        assert_eq!((scenery.scene, scenery.volume, scenery.sleep, scenery.duck), (Scene::Rooftop, 35, false, false));
+        assert_eq!(scenery.spots[..4], own.spots[..]);
+        scenery.scene = Scene::Alley;
+        let usual = [36, 48, 44].map(|volume| Spot { volume, on: true });
+        assert_eq!((scenery.spots.len(), scenery.spots()), (Scene::ALL.len(), &usual[..]));
+        assert_eq!(serde_json::to_string(&Scene::Alley).unwrap(), r#""alley""#);
     }
 }

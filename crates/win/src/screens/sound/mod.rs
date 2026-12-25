@@ -21,6 +21,7 @@ use map::Map;
 use pane::{Covers, Pane};
 use spots::Spots;
 use std::any::Any;
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use title::Title;
@@ -34,13 +35,17 @@ use walls::{Sharp, Walls};
 
 const OPENS: u64 = 240;
 const CLOSES: u64 = 180;
-/// The panel comes up by so much.
-const RISE: f32 = 16.0;
+/// The panel comes and goes like every pane.
+const PANE_COMES: Motion = Motion::new(180, Curve::SETTLE);
+const PANE_GOES: Motion = Motion::new(130, Curve::LEAVE);
+const HIGHER: Point = Point { x: 0.0, y: -10.0 };
 /// What a notch of the wheel, a press on an arrow and one on Page Up add to a volume.
 const NOTCH: f32 = 5.0;
 const LEAP: f32 = 20.0;
 /// The pointer has to go so far before a press on a ring becomes a drag.
 const STILL: f32 = 3.0;
+/// One panel becomes another one in other colours.
+const DRESSES: Motion = Motion::new(420, Curve::EVEN);
 const SETTLES: Motion = Motion::new(180, Curve::SETTLE);
 
 /// To whole pixels of the screen, where pictures are sharp.
@@ -88,7 +93,17 @@ struct Floors {
     scrim: Layer,
     spots: Layer,
     title: Layer,
+    /// The light behind the panel lies below it and moves with it.
     pane: Layer,
+    glass: Layer,
+}
+
+/// What still has to be made. One of them in a turn keeps every turn short.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Coming {
+    Sounds,
+    Title,
+    Pane,
 }
 
 #[derive(Default)]
@@ -104,6 +119,9 @@ pub struct Sound {
     /// The shade below the title, and how far it reaches.
     scrim: Option<(Layer, f32)>,
     pane: Option<Pane>,
+    coming: VecDeque<Coming>,
+    /// They take the place of others and fade in for themselves.
+    turned: bool,
     /// Layers on their way out, with the group they are in.
     going: Vec<(Layer, Layer, Instant)>,
     /// What the screen shows.
@@ -145,83 +163,111 @@ impl Sound {
 
     /// The scene of the state takes the place of the one that is shown.
     fn turn(&mut self, cx: &mut Cx) {
-        let scene = cx.state.scenery.scene;
+        let (scene, desk) = (cx.state.scenery.scene, desk_of(cx.state));
         self.map = Map::new(&cx.room, cx.area, scene);
         let small = self.small(scene);
-        self.walls.turn(&self.map, &small, cx);
-        (self.held, self.over) = (Held::Nothing, None);
+        self.walls.turn(&self.map, &small, desk, cx);
+        self.held = Held::Nothing;
+        // The sounds are others now, the panel stays below the pointer.
+        self.over = self.over.filter(|over| matches!(over, Stop::Pane(_)));
         let Some(floors) = &self.floors else { return };
-        let until = cx.now + title::CHANGES.time;
-        cx.orders.wake_at(until);
-        if let Some(old) = self.spots.take() {
-            old.layer.fade_to(0.0, title::CHANGES);
-            self.going.push((floors.spots.clone(), old.layer, until));
+        let old = [
+            self.spots.take().map(|spots| (floors.spots.clone(), spots.layer)),
+            self.title.take().map(|title| (floors.title.clone(), title.layer)),
+        ];
+        for (floor, layer) in old.into_iter().flatten() {
+            self.leave(floor, layer, title::CHANGES, cx);
         }
-        let spots = Spots::new(&self.map, scene.places(), desk_of(cx.state), cx);
-        floors.spots.add(&spots.layer);
-        come(&spots.layer);
-        spots.arrive();
-        self.spots = Some(spots);
-        if let Some(old) = self.title.take() {
-            old.layer.fade_to(0.0, title::CHANGES);
-            self.going.push((floors.title.clone(), old.layer, until));
-        }
-        let title = Title::new(&self.map, self.begun, cx);
-        floors.title.add(&title.layer);
-        come(&title.layer);
-        let reach = title.shade_width(cx.area);
-        if let Some((old, _)) = self.scrim.take_if(|scrim| scrim.1 != reach) {
-            old.fade_to(0.0, title::CHANGES);
-            self.going.push((floors.scrim.clone(), old, until));
-            let scrim = title::scrim(cx.stage, cx.area, reach);
-            floors.scrim.add(&scrim);
-            scrim.fade_to(0.0, Motion::AT_ONCE);
-            scrim.fade_to(1.0, title::CHANGES);
-            self.scrim = Some((scrim, reach));
-        }
-        self.title = Some(title);
         if matches!(self.focus, Some(Stop::Spot(_))) {
             self.point_out(None, cx);
         }
+        self.turned = true;
+        self.coming = [Coming::Sounds, Coming::Title].into();
+        if self.pane.as_ref().is_none_or(|pane| pane.desk != desk) {
+            self.coming.push_back(Coming::Pane);
+        }
+        cx.wake_in(Duration::ZERO);
     }
 
-    /// Puts the sounds, the title and the panel over the landscape. The landscape is seen a moment before them, so
-    /// that the first picture does not wait for letters.
+    /// Fades a layer out and takes it away afterwards.
+    fn leave(&mut self, floor: Layer, layer: Layer, motion: Motion, cx: &mut Cx) {
+        layer.fade_to(0.0, motion);
+        let until = cx.now + motion.time;
+        self.going.push((floor, layer, until));
+        cx.orders.wake_at(until);
+    }
+
+    /// Makes the next thing over the landscape. The landscape is seen a moment before them, so that the first picture
+    /// does not wait for letters.
     fn furnish(&mut self, cx: &mut Cx) {
-        let Some(floors) = self.floors.as_ref().filter(|_| self.spots.is_none()) else { return };
-        let desk = desk_of(cx.state);
-        let spots = Spots::new(&self.map, cx.state.scenery.scene.places(), desk, cx);
-        floors.spots.add(&spots.layer);
-        let title = Title::new(&self.map, self.begun, cx);
-        floors.title.add(&title.layer);
-        let reach = title.shade_width(cx.area);
-        let scrim = title::scrim(cx.stage, cx.area, reach);
-        floors.scrim.add(&scrim);
-        self.scrim = Some((scrim, reach));
-        let pane = Pane::new(&self.map, desk, &self.covers, cx);
-        floors.pane.add(&pane.layer);
-        (self.spots, self.title, self.pane) = (Some(spots), Some(title), Some(pane));
-        if self.focus.is_some() {
-            self.point_out(self.focus, cx);
+        let Some(floors) = &self.floors else { return };
+        let Some(next) = self.coming.pop_front() else { return };
+        match next {
+            Coming::Sounds => {
+                let spots = Spots::new(&self.map, cx.state.scenery.scene.places(), desk_of(cx.state), cx);
+                floors.spots.add(&spots.layer);
+                if self.turned {
+                    come(&spots.layer);
+                }
+                spots.arrive();
+                self.spots = Some(spots);
+            }
+            Coming::Title => {
+                let title = Title::new(&self.map, self.begun, cx);
+                floors.title.add(&title.layer);
+                if self.turned {
+                    come(&title.layer);
+                }
+                let reach = title.shade_width(cx.area);
+                self.title = Some(title);
+                if self.scrim.as_ref().is_none_or(|scrim| scrim.1 != reach) {
+                    let floor = floors.scrim.clone();
+                    let scrim = title::scrim(cx.stage, cx.area, reach);
+                    floor.add(&scrim);
+                    if let Some((old, _)) = self.scrim.replace((scrim.clone(), reach)) {
+                        scrim.fade_to(0.0, Motion::AT_ONCE);
+                        scrim.fade_to(1.0, title::CHANGES);
+                        self.leave(floor, old, title::CHANGES, cx);
+                    }
+                }
+            }
+            Coming::Pane => self.dress(cx),
+        }
+        if self.coming.is_empty() {
+            if self.focus.is_some() && self.outline.is_none() {
+                self.point_out(self.focus, cx);
+            }
+        } else {
+            cx.wake_in(Duration::ZERO);
         }
     }
 
-    /// Another panel in the colours that belong to the landscape fades in over the one before it.
+    /// A panel in the colours that belong to the landscape takes the place of the one before it.
     fn dress(&mut self, cx: &mut Cx) {
-        let desk = desk_of(cx.state);
-        let Some(floors) = self.floors.as_ref().filter(|_| self.pane.as_ref().is_none_or(|pane| pane.desk != desk)) else {
-            return;
-        };
-        let pane = Pane::new(&self.map, desk, &self.covers, cx);
-        floors.pane.add(&pane.layer);
-        let motion = Motion::new(420, Curve::EVEN);
-        pane.layer.fade_to(0.0, Motion::AT_ONCE);
-        pane.layer.fade_to(1.0, motion);
+        let Some(floor) = self.floors.as_ref().map(|floors| floors.pane.clone()) else { return };
+        let pane = Pane::new(&self.map, desk_of(cx.state), &self.covers, cx);
+        floor.add(&pane.layer);
         if let Some(old) = self.pane.replace(pane) {
-            let until = cx.now + motion.time;
-            self.going.push((floors.pane.clone(), old.layer, until));
+            if let Some(pane) = &self.pane {
+                pane.layer.fade_to(0.0, Motion::AT_ONCE);
+                pane.layer.fade_to(1.0, DRESSES);
+            }
+            self.leave(floor, old.layer, DRESSES, cx);
+        }
+        self.touch(self.over, false);
+    }
+
+    /// The user chose another theme while the landscape stays.
+    fn dress_again(&mut self, cx: &mut Cx) {
+        let small = self.small(cx.state.scenery.scene);
+        let old = self.walls.relight(&self.map, &small, desk_of(cx.state), DRESSES, cx);
+        if let (Some(old), Some(floors)) = (old, &self.floors) {
+            // It lies below the new one, so it stays bright until it is covered.
+            let until = cx.now + DRESSES.time;
+            self.going.push((floors.glass.clone(), old, until));
             cx.orders.wake_at(until);
         }
+        self.dress(cx);
     }
 
     /// Shows what the state says.
@@ -233,7 +279,6 @@ impl Sound {
         self.shown = cx.state.scenery.clone();
         if turns {
             self.turn(cx);
-            self.dress(cx);
         } else {
             if let Some(spots) = &mut self.spots {
                 spots.follow(&self.map, motion, cx);
@@ -390,7 +435,7 @@ impl Sound {
                 let area = self.pane.as_ref()?.area_of(part);
                 Some(match part {
                     pane::Part::Play => (area, area.w / 2.0),
-                    pane::Part::Scene(_) => (area.inset(-6.0, -4.0), layout::panel::COVER_RADIUS + 2.0),
+                    pane::Part::Scene(_) => (area.inset(1.0, 1.0), layout::panel::COVER_RADIUS + 2.0),
                     _ => (area.inset(-6.0, 0.0), layout::panel::ROW_RADIUS),
                 })
             }
@@ -432,12 +477,13 @@ impl Sound {
     }
 
     /// Everything except the bar is this much there.
-    fn fade(&self, opacity: f32, motion: Motion, cx: &Cx) {
+    fn fade(&self, opacity: f32, motion: Motion, pane: Motion, cx: &Cx) {
         self.walls.fade(opacity, motion);
         cx.stage.above.fade_to(opacity, motion);
         if let Some(floors) = &self.floors {
-            let all = [&floors.scrim, &floors.spots, &floors.title, &floors.pane];
+            let all = [&floors.scrim, &floors.spots, &floors.title];
             all.into_iter().for_each(|floor| floor.fade_to(opacity, motion));
+            floors.pane.fade_to(opacity, pane);
         }
     }
 }
@@ -468,18 +514,21 @@ impl Panel for Sound {
         self.begun |= self.shown.playing;
         self.map = Map::new(&cx.room, cx.area, scene);
         let small = self.small(scene);
-        self.walls.layers(&self.map, &small, cx);
-        let group = || {
-            let group = cx.stage.group();
-            cx.stage.below.add(&group);
-            group
-        };
-        self.floors = Some(Floors { scrim: group(), spots: group(), title: group(), pane: group() });
+        let stage = cx.stage;
+        let group = || stage.group();
+        let floors = Floors { scrim: group(), spots: group(), title: group(), pane: group(), glass: group() };
+        floors.pane.add(&floors.glass);
+        self.walls.layers(&self.map, &small, &floors.glass, desk_of(cx.state), cx);
+        [&floors.scrim, &floors.spots, &floors.title, &floors.pane].into_iter().for_each(|floor| stage.below.add(floor));
+        self.floors = Some(floors);
         (self.spots, self.title, self.pane, self.scrim, self.outline) = (None, None, None, None, None);
         self.going.clear();
+        self.turned = false;
+        self.coming = [Coming::Sounds, Coming::Title, Coming::Pane].into();
         if self.phase == Phase::Open {
-            self.furnish(cx);
-            cx.wake_in(Duration::ZERO);
+            while !self.coming.is_empty() {
+                self.furnish(cx);
+            }
         } else {
             self.phase = Phase::New;
         }
@@ -490,15 +539,15 @@ impl Panel for Sound {
             return;
         }
         if self.phase == Phase::New {
-            self.fade(0.0, Motion::AT_ONCE, cx);
+            self.fade(0.0, Motion::AT_ONCE, Motion::AT_ONCE, cx);
             if let Some(floors) = &self.floors {
-                floors.pane.move_to(Point { x: 0.0, y: RISE }, Motion::AT_ONCE);
+                floors.pane.move_to(HIGHER, Motion::AT_ONCE);
             }
         }
         self.phase = Phase::Open;
-        self.fade(1.0, Motion::new(OPENS, Curve::EVEN), cx);
+        self.fade(1.0, Motion::new(OPENS, Curve::EVEN), PANE_COMES, cx);
         if let Some(floors) = &self.floors {
-            floors.pane.move_to(Point::default(), Motion::new(OPENS + 80, Curve::SETTLE));
+            floors.pane.move_to(Point::default(), PANE_COMES);
         }
         if let Some(spots) = &self.spots {
             spots.arrive();
@@ -518,9 +567,9 @@ impl Panel for Sound {
     fn closing(&mut self, cx: &mut Cx) -> Duration {
         let motion = Motion::new(CLOSES, Curve::EVEN);
         self.phase = Phase::Leaving;
-        self.fade(0.0, motion, cx);
+        self.fade(0.0, motion, PANE_GOES, cx);
         if let Some(floors) = &self.floors {
-            floors.pane.move_to(Point { x: 0.0, y: RISE * 0.6 }, motion);
+            floors.pane.move_to(HIGHER, PANE_GOES);
         }
         self.point_out(None, cx);
         motion.time
@@ -602,7 +651,7 @@ impl Panel for Sound {
         match key {
             Key::Tab => self.step(if mods.shift { -1 } else { 1 }, cx),
             Key::Enter | Key::Space => self.use_stop(self.focus.unwrap_or(Stop::Pane(pane::Part::Play)), cx),
-            Key::Letter(digit @ '1'..='4') if mods.ctrl => {
+            Key::Letter(digit @ '1'..='9') if mods.ctrl && digit as usize - ('1' as usize) < Scene::ALL.len() => {
                 self.use_stop(Stop::Pane(pane::Part::Scene(digit as usize - '1' as usize)), cx);
             }
             Key::Left | Key::Right | Key::Up | Key::Down => {
@@ -626,7 +675,7 @@ impl Panel for Sound {
         match what {
             What::Scenery => self.follow(cx),
             What::Settings if self.pane.as_ref().is_some_and(|pane| pane.desk != desk_of(cx.state)) => {
-                self.dress(cx);
+                self.dress_again(cx);
             }
             What::Song => {
                 if let Some(title) = &mut self.title {
@@ -639,12 +688,7 @@ impl Panel for Sound {
 
     fn woke(&mut self, cx: &mut Cx) {
         let now = cx.now;
-        if self.spots.is_none() {
-            self.furnish(cx);
-            if let Some(spots) = &self.spots {
-                spots.arrive();
-            }
-        }
+        self.furnish(cx);
         self.walls.tidy(cx);
         self.going.retain(|(group, layer, until)| {
             if *until > now {
@@ -743,14 +787,21 @@ mod tests {
             let state = demo::state_of(Some(Screen::Sound), Part::Usual, false);
             let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
             let screen = Rect::new(0.0, 0.0, 1600.0, 900.0);
-            let room = Room { screen, work: screen, bar: Rect::new(0.0, 0.0, 1600.0, 44.0), ..Room::default() };
+            let room =
+                Room { screen, work: screen, bar: Rect::new(0.0, 0.0, 1600.0, tsuta_ui::desk::BAR_HEIGHT), ..Room::default() };
             let stage = Stage::without_window(&canvas.device, 1.0);
             let mut shown = Shown::new(Some(Screen::Sound), Box::new(Sound::default()), stage, room, 1.0, Part::Usual);
             shown.place(&state, &mut canvas);
             shown.layers(&state, &mut canvas);
             shown.ask(&state, &mut canvas, |panel, cx| panel.opened(cx));
-            shown.ask(&state, &mut canvas, |panel, cx| panel.woke(cx));
-            Trial { state, canvas, shown }
+            let mut trial = Trial { state, canvas, shown };
+            trial.wake();
+            trial
+        }
+
+        /// Lets the panel finish what it left for the next turns.
+        fn wake(&mut self) {
+            (0..4).for_each(|_| self.shown.ask(&self.state, &mut self.canvas, |panel, cx| panel.woke(cx)));
         }
 
         /// Carries out what the panel asked for, and tells what it was.
@@ -761,6 +812,7 @@ mod tests {
                     self.shown.ask(&self.state, &mut self.canvas, |panel, cx| panel.changed(what, cx));
                 }
             }
+            self.wake();
             commands.iter().map(|command| format!("{command:?}")).collect()
         }
 
@@ -795,11 +847,34 @@ mod tests {
         assert_eq!(trial.point(Pointer::Move(Point { x: 263.0, y: 528.0 })), ["SpotVolume(1, 0)"]);
         assert!(trial.point(Pointer::Up(Point { x: 263.0, y: 528.0 }, Button::Left)).is_empty());
         // Who presses a sound while all is silent wants to hear it.
-        trial.press(1213.0, 764.0);
+        trial.press(1217.0, 779.0);
         assert!(!trial.state.scenery.playing);
         assert_eq!(trial.press(1396.0, 418.0), ["SpotOn(3, true)", "PlayScenery(true)"]);
         // The sky belongs to nobody.
         assert!(trial.press(1000.0, 90.0).is_empty());
+    }
+
+    #[test]
+    fn the_last_landscape_is_reached_in_every_way() {
+        let mut trial = Trial::new();
+        let named = trial.shown.panel.names(&trial.shown.view(&trial.state));
+        let alley = named.iter().find(|named| named.name == Scene::Alley.name()).expect("a name for the reader");
+        assert_eq!(alley.role, Role::Entry(false));
+        let middle = alley.area.center();
+        assert_eq!(trial.press(middle.x, middle.y), ["Scene(Alley)"]);
+        let named = trial.shown.panel.names(&trial.shown.view(&trial.state));
+        assert!(named.iter().any(|named| named.name == Scene::Alley.name() && named.role == Role::Entry(true)));
+        // Its three sounds are there, and the way back brings the four of the hill.
+        assert_eq!(named.len(), 3 * 2 + pane::Part::ALL.len());
+        assert_eq!(trial.press(740.0, 162.0), ["SpotOn(0, false)"]);
+        let hill = named.iter().find(|named| named.name == Scene::Hill.name()).expect("a name for the reader").area.center();
+        assert_eq!(trial.press(hill.x, hill.y), ["Scene(Hill)"]);
+        assert_eq!(trial.shown.panel.names(&trial.shown.view(&trial.state)).len(), 4 * 2 + pane::Part::ALL.len());
+        // Past four sounds and four landscapes, then once back and forth with the arrows.
+        (0..9).for_each(|_| drop(trial.key(Key::Tab)));
+        trial.key(Key::Left);
+        trial.key(Key::Right);
+        assert_eq!(trial.key(Key::Enter), ["Scene(Alley)"]);
     }
 
     #[test]

@@ -41,6 +41,8 @@ fn file(scene: Scene, small: bool) -> &'static [u8] {
         (Scene::Crossing, true) => include_bytes!("../assets/crossing-small.jpg"),
         (Scene::Rooftop, false) => include_bytes!("../assets/rooftop.jpg"),
         (Scene::Rooftop, true) => include_bytes!("../assets/rooftop-small.jpg"),
+        (Scene::Alley, false) => include_bytes!("../assets/alley.jpg"),
+        (Scene::Alley, true) => include_bytes!("../assets/alley-small.jpg"),
     }
 }
 
@@ -114,9 +116,17 @@ mod tests {
     fn the_title_font_has_every_letter_of_the_titles() {
         let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
         canvas.use_title_font(TITLE_FONT).unwrap();
-        let letters: std::collections::BTreeSet<char> =
-            ["초여름 담쟁이 언덕", "비 오는 담쟁이 온실", "비 갠 뒤 건널목", "한낮의 옥상"].concat().chars().collect();
-        assert!(letters.into_iter().all(|letter| canvas.title_font_has(letter)));
+        let titles = [
+            ("초여름 담쟁이 언덕", "Ivy hill in early summer"),
+            ("비 오는 담쟁이 온실", "Ivy greenhouse in the rain"),
+            ("비 갠 뒤 건널목", "Crossing after the rain"),
+            ("한낮의 옥상", "Rooftop at noon"),
+            ("해 질 녘 북문 골목", "North gate alley toward dusk"),
+        ];
+        assert_eq!(titles.len(), Scene::ALL.len());
+        for letter in titles.iter().flat_map(|(korean, english)| korean.chars().chain(english.chars())) {
+            assert!(canvas.title_font_has(letter), "{letter}");
+        }
         assert!(!canvas.title_font_has('뷁'));
         let (own, usual) = (Style::new(40.0, Weight::Regular).titled(), Style::new(40.0, Weight::Regular));
         assert!((canvas.width("건널목", own) - canvas.width("건널목", usual)).abs() > 0.5);
