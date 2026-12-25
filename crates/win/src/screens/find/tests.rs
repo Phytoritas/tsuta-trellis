@@ -24,7 +24,7 @@ impl Desk {
         let canvas = Canvas::new(Device::quick().unwrap()).unwrap();
         let stage = Stage::without_window(&canvas.device, 1.0);
         let screen = Rect::new(0.0, 0.0, 1600.0, 900.0);
-        let room = Room { screen, work: screen, bar: Rect::new(0.0, 0.0, 1600.0, 44.0), ..Room::default() };
+        let room = Room { screen, work: screen, bar: Rect::new(0.0, 0.0, 1600.0, tsuta_ui::desk::BAR_HEIGHT), ..Room::default() };
         let shown = Shown::new(None, Box::new(Find::default()), stage, room, 1.0, Part::Usual);
         let (state, demo) = (demo::state(false), Demo::new(None));
         let mut desk = Desk { shown, canvas, state, demo, done: Vec::new(), closed: false };
@@ -178,6 +178,28 @@ fn only_visible_rows_have_a_picture() {
     assert_eq!(find.list.rows.len(), 5001);
     for place in [0.0, 1000.0, 200_000.0, f32::MAX] {
         find.scroll_to(place, Motion::AT_ONCE, &mut cx);
-        assert!((6..=9).contains(&find.layers.as_ref().unwrap().rows.len()));
+        assert!((9..=11).contains(&find.layers.as_ref().unwrap().rows.len()));
+    }
+}
+
+#[test]
+fn the_chosen_row_never_rests_in_a_soft_end() {
+    let _turn = words::speak(Language::Korean);
+    let mut desk = Desk::open();
+    desk.letters("사진");
+    desk.settle();
+    let (mut find, mut orders) = (Find { sent: "사진".to_owned(), limit: MOST, ..Find::default() }, Orders::default());
+    let view = desk.shown.view(&desk.state);
+    let mut cx = Cx { view, stage: &desk.shown.stage, canvas: &mut desk.canvas, orders: &mut orders };
+    find.layers(&mut cx);
+    find.take(desk.state.find.answer.clone().unwrap(), &mut cx);
+    find.demo("many:200", &mut cx);
+    let (room, furthest) = (Places::of(cx.area).list.h, find.furthest(&Places::of(cx.area)));
+    for by in [1, 1, 8, 8, 1, -1, 8, -8, -8, -1, 150, -1, 60, -300] {
+        find.step(by, &mut cx);
+        let (top, height) = find.list.span(find.at);
+        let (above, below) = (top - find.scroll, room - (top + height - find.scroll));
+        assert!(above >= EDGE - 0.5 || find.scroll == 0.0 && above >= 0.0, "{by} {above}");
+        assert!(below >= EDGE - 0.5 || find.scroll == furthest && below >= 0.0, "{by} {below}");
     }
 }

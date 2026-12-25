@@ -324,6 +324,9 @@ impl Reader<'_> {
             Line::new(Reading::Sum(sum), whole(What::Sum)).or(names())
         } else if let Some(converted) = units::read(text) {
             Line::new(Reading::Units(converted), whole(What::Units)).or(names())
+        } else if let Some(date) = self.asked_day(&tokens) {
+            let days = date.days() - self.now.date.days();
+            Line::new(Reading::Day(Counted { date, days }), whole(What::Day(date))).or(names())
         } else if sure {
             Line::new(Reading::Command, whole(What::Command)).or(self.files(&tokens, plain))
         } else {
@@ -336,6 +339,37 @@ impl Reader<'_> {
         };
         line.commands = commands;
         line
+    }
+
+    /// The day in "1월 1일까지 며칠", "9월 1일부터 며칠 지났어" or "how many days until jan 1".
+    fn asked_day(&self, tokens: &[Token]) -> Option<Date> {
+        let today = self.now.date;
+        let ends = |end: &str| tokens.iter().any(|token| token.text.ends_with(end));
+        let over = tokens
+            .iter()
+            .any(|token| token.text == "since" || token.text.starts_with("지났"));
+        let toward = if over || ends("부터") && !ends("까지") {
+            Toward::Past
+        } else {
+            Toward::Future
+        };
+        let day = |text: &str| {
+            let text = ["까지", "부터"]
+                .iter()
+                .find_map(|end| text.strip_suffix(end))
+                .unwrap_or(text);
+            let known = match text {
+                "크리스마스" | "성탄절" | "christmas" => "12월25일",
+                "새해" | "newyear" => "1월1일",
+                text => text,
+            };
+            when::days(known, today, toward).map(|days| days.exact.unwrap_or(days.from))
+        };
+        (0..tokens.len()).find_map(|at| {
+            let (date, length) = longest(tokens, at, day)?;
+            let others: Vec<&Token> = tokens[..at].iter().chain(&tokens[at + length..]).collect();
+            asks_for_days(&others).then_some(date)
+        })
     }
 
     /// Reads a day, an hour and a title. Tells as well whether nothing else is likely.
@@ -670,6 +704,62 @@ fn topic(token: &Token) -> Option<Topic> {
 
 fn is_filler(text: &str) -> bool {
     matches!(text, "파일" | "파일들" | "file" | "files")
+}
+
+/// Whether words ask how many days there are, and nothing else.
+fn asks_for_days(tokens: &[&Token]) -> bool {
+    const ASKING: [&str; 6] = ["며칠", "몇일", "몇", "남은", "디데이", "d-day"];
+    const BESIDE: [&str; 11] = [
+        "남았",
+        "남아",
+        "남지",
+        "지났",
+        "일이",
+        "일남",
+        "얼마나",
+        "날",
+        "더",
+        "오늘부터",
+        "지금부터",
+    ];
+    const ENGLISH: [&str; 16] = [
+        "how",
+        "many",
+        "until",
+        "till",
+        "to",
+        "left",
+        "since",
+        "is",
+        "it",
+        "are",
+        "there",
+        "from",
+        "now",
+        "more",
+        "remaining",
+        "the",
+    ];
+    let mut asked = false;
+    let fits = tokens.iter().all(|token| {
+        let fits = |text: &str| {
+            let text = text.trim_end_matches(['?', '!', '.']);
+            let asks = ASKING.iter().any(|word| text.starts_with(word)) || text == "days";
+            (
+                asks,
+                asks || text == "일"
+                    || BESIDE.iter().any(|word| text.starts_with(word))
+                    || ENGLISH.contains(&text),
+            )
+        };
+        let (asks, fits) = match (fits(&token.text), &token.other) {
+            ((_, false), Some(other)) => fits(other),
+            (found, _) => found,
+        };
+        asked |= asks;
+        fits && !token.quoted
+    });
+    asked && fits
 }
 
 /// Whether a line counts days, as in "3일 전", and does not name one, as in "어제".
@@ -1097,6 +1187,41 @@ mod tests {
         assert_eq!(days("다음 주 월요일"), Some((12, 28, 4)));
         assert_eq!(days("어제"), None);
         assert_eq!(days("3일 전 사진"), None);
+        for text in [
+            "1월 1일까지 며칠",
+            "1월 1일까지 며칠 남았어?",
+            "1월 1일 며칠 남았지",
+            "1/1까지 몇 일",
+            "새해까지 며칠",
+        ] {
+            assert_eq!(days(text), Some((1, 1, 8)), "{text}");
+        }
+        for text in [
+            "how many days until jan 1",
+            "days to january 1",
+            "1월 1일까지 남은 날",
+        ] {
+            assert_eq!(days(text), Some((1, 1, 8)), "{text}");
+        }
+        assert_eq!(days("금요일까지 며칠"), Some((12, 25, 1)));
+        assert_eq!(days("크리스마스까지 며칠"), Some((12, 25, 1)));
+        assert_eq!(days("오늘까지 며칠"), Some((12, 24, 0)));
+        assert_eq!(days("9월 1일부터 며칠"), Some((9, 1, -114)));
+        assert_eq!(days("9월 1일부터 며칠 지났어"), Some((9, 1, -114)));
+        assert_eq!(
+            chips("1월 1일까지 며칠"),
+            ["1월 1일까지 며칠=1월 1일 금요일"]
+        );
+        for text in [
+            "며칠",
+            "며칠 전 사진",
+            "1월 1일까지 사진",
+            "1월 1일까지",
+            "days",
+            "how many days",
+        ] {
+            assert_eq!(days(text), None, "{text}");
+        }
     }
 
     #[test]

@@ -1,24 +1,26 @@
 //! 한 줄 찾기. One line that finds files, folders and programs while it is written, counts, makes appointments and
 //! carries out what the program can do.
 //!
-//! The panes are painted once and lie below. Every visible row is a small picture of its own in a band that Windows
+//! The pane is painted once and lies below. Every visible row is a small picture of its own in a band that Windows
 //! moves, so scrolling paints only the rows that come into sight. The line, the side and the examples are painted
 //! into the window.
 
+mod band;
+mod foot;
 mod icons;
 mod line;
 mod rows;
 mod side;
 
 use crate::panel::*;
-use crate::parts::bold;
 use crate::state::{Command, State, What};
 use crate::words::{self, either};
 use crate::{deeds, parts};
+use band::{Band, EDGE};
 use icons::Icons;
 use rows::{Face, List, Row, Sign};
 use std::any::Any;
-use std::collections::BTreeMap;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -26,59 +28,50 @@ use trellis_files::api::ThumbnailKey;
 use tsuta_index::{Answer, Hit, Kind, Reading};
 use tsuta_shell::windows::Thumbnail;
 use tsuta_ui::canvas::{Align, Canvas, Keep, Style, Weight};
-use tsuta_ui::desk::Ground;
+use tsuta_ui::desk::{BUTTON_HEIGHT, BUTTON_RADIUS, ROW_RADIUS, STEM_WIDTH};
 use tsuta_ui::emblems::{Emblem, Tone};
 use tsuta_ui::geometry::{Color, Point, Rect};
 use tsuta_ui::icons::Icon;
-use tsuta_ui::layers::{Layer, Motion};
+use tsuta_ui::layers::Motion;
 use tsuta_ui::motion::Curve;
 use tsuta_ui::text_field::TextField;
-use tsuta_ui::theme::Desk;
 use windows::Win32::UI::Input::Ime::{CPS_COMPLETE, ImmGetContext, ImmNotifyIME, ImmReleaseContext, NI_COMPOSITIONSTR};
 
-/// Every size, distance, radius and strength of the screen, in device independent pixels. The whole screen gets
-/// tighter by changing only this. Rows lower than 48 show their two texts beside each other.
+/// Every size, distance and radius of the screen, in device independent pixels. The whole screen gets tighter or wider
+/// by changing only this. The glass, the rim and the usual sizes come from [tsuta_ui::desk] and [parts].
 struct Layout {
-    /// The most the pane takes, and the part of the free height above it.
+    /// The most the pane takes, the room that stays free beside it, and the part of the free height above it.
     pane: (f32, f32),
+    beside: f32,
     lift: f32,
-    pane_radius: f32,
-    /// The bright line around the panes, and how far down the light on it reaches.
-    rim: f32,
-    rim_reach: f32,
-    /// The examples below the pane.
-    tip: f32,
-    tip_gap: f32,
-    tip_pad: f32,
-    tip_icon: f32,
-    tip_text: f32,
-    /// The line. Its height reaches from the upper edge of the pane.
-    line: f32,
+    /// Left end of the texts in the pane.
+    left: f32,
+    /// Upper end and height of the line, which is also the height of the marks behind the words.
+    line: (f32, f32),
     line_left: f32,
     line_right: f32,
     line_icon: f32,
     letters: f32,
     /// Added to every space between words.
     words_apart: f32,
-    /// The marks behind the words that were read, 0 leaves out their ground.
-    word: f32,
     word_side: f32,
+    /// More room behind the last word, for the caret.
+    word_end: f32,
     word_radius: f32,
-    word_ground: f32,
     /// The chips below, with their distance from the upper edge of the pane.
     chips: f32,
     chip_left: f32,
     chip: f32,
     chip_radius: f32,
+    chip_apart: f32,
     chip_pad: f32,
     chip_icon: f32,
-    chip_text: f32,
+    chip_folder: f32,
     chip_cut: f32,
-    chip_ground: f32,
-    /// The green stems between words and chips, and their width when there are many.
+    chip_close: f32,
+    /// The green stems between words and chips, and the room above and below their lanes when there are many.
     stem: f32,
     stem_crowded: f32,
-    stem_flare: f32,
     stem_turn: f32,
     /// Upper end of the list and the side.
     low: f32,
@@ -87,15 +80,14 @@ struct Layout {
     /// Free room below the last row.
     list_end: f32,
     row: f32,
+    row_apart: f32,
     row_radius: f32,
     row_pad: f32,
     row_gap: f32,
-    row_title: f32,
-    row_small: f32,
+    row_end: f32,
     /// A heading, and the room above one that is not the first.
     head: f32,
     head_apart: f32,
-    head_text: f32,
     /// Two lines for finding nothing.
     nothing: f32,
     photo: (f32, f32),
@@ -103,20 +95,27 @@ struct Layout {
     row_folder: f32,
     row_icon: f32,
     row_sign: f32,
-    /// The side, measured from the left, right and lower edge of the pane.
+    /// The side, measured from the left and right edge of the pane, and its distance from the upper end of the list.
     side_left: f32,
     side_right: f32,
-    side_bottom: f32,
+    side_top: f32,
     see_radius: f32,
     see_icon: f32,
+    see_sign: f32,
+    /// Letters of a name, the room above it, and the heights of the name and the facts.
     name: f32,
-    fact: f32,
+    name_above: f32,
+    name_line: f32,
+    fact_line: f32,
     button: f32,
     button_above: f32,
     button_radius: f32,
+    button_pad: f32,
     button_text: f32,
-    /// How strongly the boxes inside the pane are filled, 0 leaves only what is in them.
-    grounds: f32,
+    /// The examples at the lower end of the pane with the line above them.
+    foot: f32,
+    tip: f32,
+    tip_icon: f32,
     /// The largest digits of a result, and the day of an appointment with the height of its hours.
     result: f32,
     day: f32,
@@ -126,74 +125,72 @@ struct Layout {
 }
 
 const L: Layout = Layout {
-    pane: (1060.0, 640.0),
-    lift: 0.447,
-    pane_radius: 10.0,
-    rim: 1.0,
-    rim_reach: 10.0,
-    tip: 48.0,
-    tip_gap: 16.0,
-    tip_pad: 18.0,
-    tip_icon: 21.0,
-    tip_text: 15.5,
-    line: 100.0,
-    line_left: 87.0,
-    line_right: 34.0,
-    line_icon: 33.0,
-    letters: 36.0,
-    words_apart: 15.0,
-    word: 54.0,
-    word_side: 9.0,
+    pane: (820.0, 465.0),
+    beside: 16.0,
+    lift: 0.142,
+    left: 18.0,
+    line: (14.0, 36.0),
+    line_left: 60.0,
+    line_right: 26.0,
+    line_icon: 25.0,
+    letters: 23.0,
+    words_apart: 14.0,
+    word_side: 8.0,
+    word_end: 4.0,
     word_radius: 8.0,
-    word_ground: 1.0,
-    chips: 120.0,
-    chip_left: 77.0,
-    chip: 40.0,
-    chip_radius: 9.0,
-    chip_pad: 14.0,
-    chip_icon: 16.0,
-    chip_text: 15.5,
-    chip_cut: 28.0,
-    chip_ground: 1.0,
-    stem: 10.0,
-    stem_crowded: 6.0,
-    stem_flare: 6.0,
-    stem_turn: 8.0,
-    low: 180.0,
-    list_left: 20.0,
-    list: 362.0,
-    list_end: 28.0,
-    row: 66.0,
-    row_radius: 9.0,
-    row_pad: 12.0,
-    row_gap: 15.0,
-    row_title: 16.0,
-    row_small: 13.5,
-    head: 28.0,
-    head_apart: 12.0,
-    head_text: 14.0,
-    nothing: 112.0,
-    photo: (72.0, 50.0),
+    chips: 76.0,
+    chip_left: 52.0,
+    chip: 30.0,
+    chip_radius: 8.0,
+    chip_apart: 8.0,
+    chip_pad: 10.5,
+    chip_icon: 15.0,
+    chip_folder: 19.0,
+    chip_cut: 22.0,
+    chip_close: 13.0,
+    stem: STEM_WIDTH,
+    stem_crowded: 4.5,
+    stem_turn: 5.75,
+    low: 118.0,
+    list_left: 10.0,
+    list: 330.0,
+    list_end: 4.0,
+    row: 32.0,
+    row_apart: 2.0,
+    row_radius: ROW_RADIUS,
+    row_pad: 8.0,
+    row_gap: 10.0,
+    row_end: 12.0,
+    head: 26.0,
+    head_apart: 6.0,
+    nothing: 74.0,
+    photo: (36.0, 26.0),
     photo_radius: 5.0,
-    row_folder: 38.0,
-    row_icon: 32.0,
-    row_sign: 23.0,
-    side_left: 406.0,
-    side_right: 24.0,
-    side_bottom: 22.0,
+    row_folder: 24.0,
+    row_icon: 21.0,
+    row_sign: 17.0,
+    side_left: 358.0,
+    side_right: 14.0,
+    side_top: 2.0,
     see_radius: 9.0,
-    see_icon: 96.0,
-    name: 25.0,
-    fact: 14.5,
-    button: 44.0,
-    button_above: 15.0,
-    button_radius: 9.0,
-    button_text: 15.0,
-    grounds: 1.0,
-    result: 128.0,
-    day: 118.0,
-    hour: 62.0,
-    hour_left: 84.0,
+    see_icon: 80.0,
+    see_sign: 52.0,
+    name: 17.0,
+    name_above: 9.0,
+    name_line: 24.0,
+    fact_line: 20.0,
+    button: BUTTON_HEIGHT,
+    button_above: 9.0,
+    button_radius: BUTTON_RADIUS,
+    button_pad: 13.0,
+    button_text: 13.0,
+    foot: 36.0,
+    tip: 28.0,
+    tip_icon: 15.0,
+    result: 76.0,
+    day: 60.0,
+    hour: 40.0,
+    hour_left: 66.0,
 };
 
 /// Hits of the first answer, and the most that are ever listed.
@@ -205,7 +202,7 @@ const TOGETHER: Duration = Duration::from_millis(8);
 const CALM: Duration = Duration::from_millis(60);
 const AGAIN: Duration = Duration::from_millis(400);
 /// The colour of every folder on this screen.
-const FOLDER: Emblem = Emblem::Folder(Tone::Rain);
+const FOLDER: Emblem = Emblem::Folder(Tone::Jade);
 
 /// Something that can be pressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -230,36 +227,26 @@ enum Act {
 /// Where everything is.
 struct Places {
     pane: Rect,
-    tips: [Rect; 3],
     /// The part of the list that can be seen.
     list: Rect,
     side: Rect,
+    foot: Rect,
 }
 
 impl Places {
     fn of(area: Rect) -> Places {
-        let all = parts::inner(area);
-        let pane = Rect { h: all.h - L.tip - L.tip_gap, ..all };
-        let width = (pane.w - 24.0) / 3.0;
-        let tip = |index: usize| Rect::new(pane.x + index as f32 * (width + 12.0), pane.bottom() + L.tip_gap, width, L.tip);
-        let list = Rect::new(pane.x + L.list_left, pane.y + L.low, L.list, pane.h - L.low - L.rim);
-        let left = pane.x + L.side_left;
-        let side = Rect::new(left, pane.y + L.low, pane.right() - L.side_right - left, pane.h - L.low - L.side_bottom);
-        Places { pane, tips: [tip(0), tip(1), tip(2)], list, side }
+        let pane = parts::inner(area);
+        let foot = Rect::new(pane.x + L.left, pane.bottom() - L.foot, pane.w - 2.0 * L.left, L.foot);
+        let low = pane.y + L.low;
+        let list = Rect::new(pane.x + L.list_left, low, L.list, (foot.y - 5.0 - low).max(0.0));
+        let (left, top) = (pane.x + L.side_left, low + L.side_top);
+        let side = Rect::new(left, top, pane.right() - L.side_right - left, (foot.y - 12.0 - top).max(0.0));
+        Places { pane, list, side, foot }
     }
 
     fn line(&self) -> Rect {
-        Rect { h: L.low - 4.0, ..self.pane }
+        Rect { h: L.low - 4.0, ..self.pane }.inset(4.0, 4.0)
     }
-}
-
-struct Layers {
-    /// Cuts off what is above or below the list.
-    band: Layer,
-    chosen: Layer,
-    over: Layer,
-    bar: Layer,
-    rows: BTreeMap<usize, (Layer, Face)>,
 }
 
 /// Times at which something has to be done.
@@ -280,6 +267,7 @@ pub struct Find {
     answer: Option<Arc<Answer>>,
     limit: usize,
     known: usize,
+    reading: bool,
     list: List,
     at: usize,
     /// The user went to a row, so it stays when the list grows.
@@ -297,23 +285,25 @@ pub struct Find {
     held: Option<f32>,
     cuts: Vec<Rect>,
     buttons: Vec<(Act, Rect)>,
+    tips: Vec<Rect>,
     icons: Icons,
     thumbnails: Vec<ThumbnailKey>,
     /// The file whose content is shown.
     preview: Option<PathBuf>,
+    /// What the side was painted with.
+    seen: side::Content,
     /// The chosen window as it is right now, drawn by Windows.
     live: Option<Thumbnail>,
-    layers: Option<Layers>,
+    layers: Option<Band>,
     later: Later,
-    leaves_until: Option<Instant>,
     clicks: u32,
-    /// The pane and the examples, for the question what lies where.
+    /// The pane, for the question what lies where.
     reach: Option<Rect>,
 }
 
-/// A text of the drawn screen, with its own distance between the letters.
-fn set(size: f32, weight: Weight, tracking: f32) -> Style {
-    Style::new(size, weight).tracked(tracking).tabular()
+/// The texts of this screen are names and sentences, in which every digit looks best in its own width.
+fn flat(style: Style) -> Style {
+    Style { tabular: false, ..style }
 }
 
 fn overlap(one: Rect, other: Rect) -> bool {
@@ -337,7 +327,7 @@ impl Find {
         self.answer.is_some() && self.answered == self.sent && self.field.text() == self.sent
     }
 
-    /// The examples under the pane.
+    /// The examples at the lower end.
     fn tips(dark: bool) -> [(Icon, &'static str, &'static str); 3] {
         let theme = if dark {
             (Icon::Sunny, either("밝은 테마로", "light theme"))
@@ -366,6 +356,18 @@ impl Find {
 
     fn take(&mut self, answer: Arc<Answer>, cx: &mut Cx) {
         let same = self.answer.is_some() && self.answered == self.sent;
+        let says = |known: &Answer| {
+            (known.total, known.kinds) == (answer.total, answer.kinds) && known.line == answer.line && known.hits == answer.hits
+        };
+        let reading = std::mem::replace(&mut self.reading, cx.state.find.reading);
+        if same && self.answer.as_deref().is_some_and(says) {
+            // Nothing new, as usual when the screen is opened again. Only the number of files may be another one.
+            (self.answer, self.known) = (Some(answer), cx.state.find.known);
+            if reading || self.reading {
+                cx.orders.repaint();
+            }
+            return self.go_on(cx);
+        }
         let path = self.hit().map(|hit| hit.path.clone());
         let row = self.row().cloned();
         (self.answer, self.answered, self.known) = (Some(answer), self.sent.clone(), cx.state.find.known);
@@ -400,7 +402,7 @@ impl Find {
     fn settle_list(&mut self, cx: &mut Cx) {
         self.scroll_to(self.scroll, Motion::AT_ONCE, cx);
         self.show_chosen(Motion::AT_ONCE, cx);
-        self.point_at_row(None);
+        self.point_at_row(None, cx.now);
         self.look_at_chosen(cx);
     }
 
@@ -428,17 +430,14 @@ impl Find {
         let furthest = self.furthest(&places);
         self.scroll = cx.canvas.snap(to.clamp(0.0, furthest));
         if let Some(layers) = &self.layers {
-            let now = -layers.band.place(cx.now).y;
+            let now = layers.at(cx.now);
             // A long way would paint everything that passes. The last screen of it is enough to see where it goes.
             let near = now.clamp(self.scroll - places.list.h, self.scroll + places.list.h);
             if (now - near).abs() > 1.0 && !motion.time.is_zero() {
-                layers.band.move_to(Point { x: 0.0, y: -near }, Motion::AT_ONCE);
+                layers.scroll_to(near, furthest, Motion::AT_ONCE);
             }
-            layers.band.move_to(Point { x: 0.0, y: -self.scroll }, motion);
-            let bar = Self::bar(&places, self.list.height(), self.scroll);
-            layers.bar.size_to(3.0, bar.h, Motion::AT_ONCE);
-            layers.bar.move_to(Point { x: bar.x, y: bar.y }, motion);
-            layers.bar.fade_to(f32::from(furthest > 0.0), Motion::AT_ONCE);
+            layers.scroll_to(self.scroll, furthest, motion);
+            layers.show_bar(Self::bar(&places, self.list.height(), self.scroll), furthest > 0.0, motion);
         }
         if !motion.time.is_zero() {
             let time = cx.now + motion.time + Duration::from_millis(40);
@@ -477,55 +476,18 @@ impl Find {
         face
     }
 
-    /// Paints the rows that came into sight or changed, and lets go of the others.
     fn show_rows(&mut self, cx: &mut Cx) {
         let Some(mut layers) = self.layers.take() else { return };
-        let (view, stage) = (cx.view, cx.stage);
-        let height = Places::of(cx.area).list.h;
-        let now = -layers.band.place(cx.now).y;
-        let seen = self.list.between(now.min(self.scroll), now.max(self.scroll) + height);
-        layers.rows.retain(|index, (layer, _)| {
-            let stays = seen.contains(index);
-            if !stays {
-                layers.band.remove(layer);
-            }
-            stays
-        });
-        for index in seen {
-            let face = self.face(index, &view);
-            let top = cx.canvas.snap(self.list.span(index).0);
-            let place = Point { x: 0.0, y: top };
-            let known = layers.rows.get(&index).map(|(_, before)| before.height);
-            match known {
-                Some(height) if height == face.height => {
-                    let Some((layer, before)) = layers.rows.get_mut(&index) else { continue };
-                    if *before != face {
-                        stage.paint_again(layer, cx.canvas, |canvas| paint_row(canvas, &face, &view));
-                        *before = face;
-                    }
-                    layer.move_to(place, Motion::AT_ONCE);
-                }
-                known => {
-                    if known.is_some()
-                        && let Some((layer, _)) = layers.rows.remove(&index)
-                    {
-                        layers.band.remove(&layer);
-                    }
-                    let layer = stage.painted(cx.canvas, L.list, face.height, |canvas| paint_row(canvas, &face, &view));
-                    layer.move_to(place, Motion::AT_ONCE);
-                    layers.band.add(&layer);
-                    layers.rows.insert(index, (layer, face));
-                }
-            }
-        }
+        let (view, height, now) = (cx.view, Places::of(cx.area).list.h, layers.at(cx.now));
+        let way = (now.min(self.scroll), now.max(self.scroll));
+        layers.show(&self.list, height, way, |index| self.face(index, &view), cx);
         self.layers = Some(layers);
-        self.ask_for_signs(cx);
+        self.ask_for_signs(self.list.between(way.0, way.1 + height), cx);
     }
 
-    /// Thumbnails and icons of the rows that can be seen.
-    fn ask_for_signs(&mut self, cx: &mut Cx) {
+    /// Thumbnails and icons of the rows that can be seen, also of those on their way out.
+    fn ask_for_signs(&mut self, range: Range<usize>, cx: &mut Cx) {
         let Some(answer) = self.answer.clone() else { return };
-        let range = self.list.between(self.scroll, self.scroll + Places::of(cx.area).list.h);
         let hits = || {
             self.list.rows[range.clone()].iter().filter_map(|row| match row {
                 Row::Hit(index) => answer.hits.get(*index),
@@ -536,7 +498,7 @@ impl Find {
             hits().filter(|hit| rows::has_photo(hit)).map(|hit| rows::photo_key(hit, cx.scale)).collect();
         let others: Vec<&Hit> = hits().filter(|hit| !rows::has_photo(hit) || self.lacks_photo(hit, cx)).collect();
         let missing = self.icons.missing(others.into_iter());
-        if photos != self.thumbnails {
+        if photos.iter().any(|photo| !self.thumbnails.contains(photo)) {
             self.thumbnails = photos.clone();
             cx.send(Command::Thumbnails(photos));
         }
@@ -553,9 +515,7 @@ impl Find {
     fn show_chosen(&mut self, motion: Motion, cx: &mut Cx) {
         let is_entry = self.row().is_some() && self.list.first(self.at) == Some(self.at);
         if let Some(layers) = &self.layers {
-            let top = cx.canvas.snap(self.list.span(self.at).0);
-            layers.chosen.move_to(Point { x: 0.0, y: top }, motion);
-            layers.chosen.fade_to(f32::from(is_entry), Motion::AT_ONCE);
+            layers.choose(cx.canvas.snap(self.list.span(self.at).0), is_entry, motion, cx.now);
         }
     }
 
@@ -569,9 +529,9 @@ impl Find {
         let (top, height) = self.list.span(index);
         let room = Places::of(cx.area).list.h;
         // The heading above the first entry belongs to it.
-        let top = if self.list.first(0) == Some(index) { 0.0 } else { top };
-        let lowest = self.list.span(index).0 + height + L.list_end.min(room / 8.0) - room;
-        let to = self.scroll.max(lowest).min(top);
+        let highest = if self.list.first(0) == Some(index) { 0.0 } else { top - EDGE };
+        let lowest = top + height + EDGE - room;
+        let to = self.scroll.max(lowest).min(highest).clamp(0.0, self.furthest(&Places::of(cx.area)));
         if to == self.scroll {
             self.show_rows(cx);
         } else {
@@ -741,37 +701,34 @@ impl Find {
     // Pointing.
 
     /// Everything beside the rows that can be pressed, in the order of the tab key.
-    fn spots(&self, places: &Places) -> Vec<(Spot, Rect)> {
+    fn spots(&self) -> Vec<(Spot, Rect)> {
         let cuts = self.cuts.iter().enumerate().map(|(index, area)| (Spot::Cut(index), *area));
         let acts = self.buttons.iter().map(|(act, area)| (Spot::Act(*act), *area));
-        let tips = places.tips.iter().enumerate().map(|(index, area)| (Spot::Tip(index), *area));
+        let tips = self.tips.iter().enumerate().map(|(index, area)| (Spot::Tip(index), *area));
         cuts.chain(acts).chain(tips).collect()
     }
 
     fn spot_at(&self, at: Point, cx: &Cx) -> Option<Spot> {
         let places = Places::of(cx.area);
         if places.list.contains(at) {
-            let y = at.y - places.list.y - self.layers.as_ref().map_or(0.0, |layers| layers.band.place(cx.now).y);
+            let y = at.y - places.list.y + self.layers.as_ref().map_or(0.0, |layers| layers.at(cx.now));
             return self.list.at(y).map(Spot::Row);
         }
         let beside = Rect::new(places.list.right(), places.list.y, 14.0, places.list.h);
         if beside.contains(at) && self.furthest(&places) > 0.0 {
             return Some(Spot::Bar);
         }
-        self.spots(&places).into_iter().find(|(_, area)| area.contains(at)).map(|(spot, _)| spot)
+        self.spots().into_iter().find(|(_, area)| area.contains(at)).map(|(spot, _)| spot)
     }
 
-    fn area_of(&self, spot: Spot, cx: &Cx) -> Option<Rect> {
-        self.spots(&Places::of(cx.area)).into_iter().find(|(known, _)| *known == spot).map(|(_, area)| area)
+    fn area_of(&self, spot: Spot) -> Option<Rect> {
+        self.spots().into_iter().find(|(known, _)| *known == spot).map(|(_, area)| area)
     }
 
-    fn point_at_row(&self, row: Option<usize>) {
+    fn point_at_row(&self, row: Option<usize>, now: Instant) {
         let Some(layers) = &self.layers else { return };
-        if let Some(index) = row {
-            layers.over.move_to(Point { x: 0.0, y: self.list.span(index).0 }, Motion::AT_ONCE);
-        }
         let strength = f32::from(row.is_some_and(|row| row != self.at));
-        layers.over.fade_to(strength, Motion::new(70, Curve::EVEN));
+        layers.point_at(row.map(|index| self.list.span(index).0), strength, now);
     }
 
     /// Paints both the one that was marked and the one that is.
@@ -780,15 +737,13 @@ impl Find {
         (self.over, self.focus) = (spot, focus);
         for spot in before.into_iter().chain([spot, focus]).flatten() {
             if before != [self.over, self.focus]
-                && let Some(area) = self.area_of(spot, cx)
+                && let Some(area) = self.area_of(spot)
             {
                 cx.orders.repaint_area(area.inset(-5.0, -5.0));
             }
         }
-        self.point_at_row(match spot {
-            Some(Spot::Row(index)) => Some(index),
-            _ => None,
-        });
+        let row = spot.and_then(|spot| if let Spot::Row(index) = spot { Some(index) } else { None });
+        self.point_at_row(row, cx.now);
     }
 
     fn drag_bar(&mut self, y: f32, cx: &mut Cx) {
@@ -802,7 +757,7 @@ impl Find {
 
     /// The next one with the tab key, and after the last one the line again.
     fn go_round(&mut self, back: bool, cx: &mut Cx) {
-        let spots = self.spots(&Places::of(cx.area));
+        let spots = self.spots();
         let place = self.focus.and_then(|focus| spots.iter().position(|(spot, _)| *spot == focus));
         let next = match (place, back) {
             (None, false) => Some(0),
@@ -826,103 +781,69 @@ fn finish_letter(cx: &Cx) {
     }
 }
 
-/// A pane in the measures of this screen.
-fn paint_pane(canvas: &mut Canvas, area: Rect, desk: &Desk, ground: Ground) {
-    desk.shades.into_iter().for_each(|shade| canvas.shade(area, L.pane_radius, shade));
-    canvas.outline(area.inset(-1.0, -1.0), L.pane_radius + 1.0, 1.0, desk.rim);
-    canvas.pane_ground(area, L.pane_radius, desk, ground);
-    let (from, to) = (Point { x: 0.0, y: area.y }, Point { x: 0.0, y: area.y + L.rim_reach });
-    canvas.clipped(Rect { h: L.rim_reach.min(area.h), ..area }, |canvas| {
-        let light = [(0.0, desk.edge), (0.45, desk.edge.fade(0.25)), (1.0, desk.edge.alpha(0.0))];
-        canvas.blend_outline(area, L.pane_radius, L.rim, from, to, &light);
-    });
-}
-
 fn paint_row(canvas: &mut Canvas, face: &Face, view: &View) {
-    let desk = view.desk;
+    let (desk, dark) = (view.desk, view.desk.theme.dark);
     let area = Rect::new(0.0, 0.0, L.list, face.height);
     if face.sign == Sign::None {
-        let inside = Rect::new(L.row_pad + 2.0, area.h - L.head, L.list - 2.0 * L.row_pad - 4.0, L.head_text * 1.43);
+        let inside = Rect::new(L.row_pad, 0.0, L.list - L.row_pad - L.row_end, 24.0);
         if face.small.is_empty() {
-            canvas.text(&face.title, inside, bold(L.head_text), desk.ink_soft);
+            let line = Rect { y: area.h - L.head, ..inside };
+            canvas.text(&face.title, line, flat(Style { size: 12.5, ..parts::strong() }), desk.ink_soft);
         } else {
-            let (large, small) = (L.head_text * 1.43, L.head_text * 1.07);
-            let title = Rect { y: area.h * 0.34, h: large * 1.5, ..inside };
-            canvas.text(&face.title, title, set(large, Weight::Semibold, -0.03), desk.ink);
-            canvas.paragraph(&face.small, Rect { y: title.bottom() + 2.0, h: 44.0, ..inside }, parts::text(small), desk.ink_soft);
+            canvas.text(&face.title, Rect { y: 6.0, ..inside }, Style { size: L.name, ..parts::strong() }, desk.ink);
+            canvas.paragraph(&face.small, Rect { y: 34.0, h: 36.0, ..inside }, parts::fact(dark), desk.ink_soft);
         }
         return;
     }
-    let (ink, soft) = if face.chosen { (desk.chosen_ink, desk.chosen_ink.fade(0.84)) } else { (desk.ink, desk.ink_soft) };
+    let (ink, soft) = if face.chosen { (desk.chosen_ink, desk.chosen_ink.fade(0.94)) } else { (desk.ink, desk.ink_soft) };
     let place = Rect::new(L.row_pad, (area.h - L.photo.1) / 2.0, L.photo.0, L.photo.1);
     match &face.sign {
         Sign::None => {}
         Sign::Line(icon) => parts::sign(canvas, *icon, place.centered(L.row_sign, L.row_sign), ink),
         Sign::Folder => canvas.emblem(FOLDER, place.centered(L.row_folder, L.row_folder), 1.0),
         Sign::Icon(icon) => canvas.picture(icon, place.centered(L.row_icon, L.row_icon), 0.0, 1.0),
-        Sign::Photo(Some(photo)) => canvas.picture(photo, place, L.photo_radius, 1.0),
+        Sign::Photo(Some(photo)) => {
+            canvas.picture(photo, place, L.photo_radius, 1.0);
+            canvas.outline(place, L.photo_radius, 0.5, ink.alpha(0.18));
+        }
         Sign::Photo(None) => canvas.round(place, L.photo_radius, desk.fill_strong),
     }
     let left = place.right() + L.row_gap;
-    let line = Rect::new(left, 0.0, L.list - left - L.row_pad, area.h);
-    let (title, small) = (set(L.row_title, Weight::Semibold, -0.02).keeping(Keep::Ends), parts::text(L.row_small));
+    let line = Rect::new(left, 0.0, L.list - left - L.row_end, area.h);
+    let title = flat(if face.chosen { parts::strong() } else { parts::body(dark) }).keeping(Keep::Ends);
     if face.small.is_empty() {
         canvas.text(&face.title, line, title, ink);
-    } else if area.h < 48.0 {
-        // The name needs its room more than what is said about it.
-        let name = canvas.width(&face.title, title).ceil() + 1.0;
-        let width = (canvas.width(&face.small, small).ceil() + 1.0).min((line.w - name - 10.0).max(line.w * 0.36));
-        let end = Rect { x: line.right() - width, w: width, ..line };
-        canvas.text(&face.small, end, small.aligned(Align::Right), soft);
-        canvas.text(&face.title, Rect { w: line.w - width - 10.0, ..line }, title, ink);
-    } else {
-        let (above, below) = (L.row_title * 1.44, L.row_small * 1.48);
-        let top = (area.h - above - below - 1.0) / 2.0;
-        canvas.text(&face.title, Rect { y: top, h: above, ..line }, title, ink);
-        canvas.text(&face.small, Rect { y: top + above + 1.0, h: below, ..line }, small, soft);
+        return;
     }
+    // The name needs its room more than what is said about it.
+    let small = flat(parts::small(dark));
+    let name = canvas.width(&face.title, title).ceil() + 1.0;
+    let width = (canvas.width(&face.small, small).ceil() + 1.0).min((line.w - name - 10.0).max(line.w * 0.36));
+    let end = Rect { x: line.right() - width, w: width, ..line };
+    canvas.text(&face.small, end, small.aligned(Align::Right), soft);
+    canvas.text(&face.title, Rect { w: line.w - width - 10.0, ..line }, title, ink);
 }
 
 impl Panel for Find {
     fn place(&mut self, room: &Room, _: &State, _: &mut Canvas) -> Rect {
         let free = room.free();
-        let below = L.tip + L.tip_gap;
-        let width = L.pane.0.min(free.w - 40.0);
-        let height = L.pane.1.min(free.h - 40.0 - below) + below;
-        let top = ((free.h - height) * L.lift).max(20.0);
-        let pane = Rect::new(free.x + (free.w - width) / 2.0, free.y + top, width, height);
-        let all = parts::around(pane);
-        self.reach = Some(pane.moved(-all.x, -all.y));
+        let width = L.pane.0.min(free.w - 2.0 * L.beside);
+        let height = L.pane.1.min(free.h - 2.0 * L.beside);
+        let (left, top) = ((free.w - width) / 2.0, (free.h - height) * L.lift);
+        let all = parts::around(Rect::new(free.x + left, free.y + top, width, height));
+        self.reach = Some(parts::inner(Rect { x: 0.0, y: 0.0, ..all }));
         all
     }
 
     fn backdrop(&self, view: &View) -> Backdrop {
-        let places = Places::of(view.area);
-        let tips = places.tips.into_iter();
-        Backdrop::Rounds(std::iter::once(places.pane).chain(tips).map(|area| (area, L.pane_radius)).collect())
+        parts::pane_backdrop(view)
     }
 
     fn layers(&mut self, cx: &mut Cx) {
         let (view, stage, places) = (cx.view, cx.stage, Places::of(cx.area));
-        let ground = stage.painted(cx.canvas, cx.view.area.w, cx.view.area.h, |canvas| {
-            paint_pane(canvas, places.pane, view.desk, view.state.ground);
-            places.tips.iter().for_each(|tip| paint_pane(canvas, *tip, view.desk, view.state.ground));
-        });
+        let ground = stage.painted(cx.canvas, view.area.w, view.area.h, |canvas| parts::floating(canvas, &view));
         stage.below.add(&ground);
-        let frame = stage.plate(places.list.w, places.list.h, 0.0, Color::rgb(0).alpha(0.0));
-        frame.move_to(Point { x: places.list.x, y: places.list.y }, Motion::AT_ONCE);
-        frame.cut_to([0.0; 4], Motion::AT_ONCE);
-        let band = stage.group();
-        let over = stage.plate(L.list, L.row, L.row_radius, view.desk.fill);
-        over.fade_to(0.0, Motion::AT_ONCE);
-        let chosen = stage.plate(L.list, L.row, L.row_radius, view.desk.chosen);
-        let bar = stage.plate(3.0, 28.0, 1.5, view.desk.ink_faint.fade(0.6));
-        band.add(&over);
-        band.add(&chosen);
-        frame.add(&band);
-        stage.above.add(&frame);
-        stage.above.add(&bar);
-        self.layers = Some(Layers { band, chosen, over, bar, rows: BTreeMap::new() });
+        self.layers = Some(Band::new(places.list, cx));
         self.scroll_to(self.scroll, Motion::AT_ONCE, cx);
         self.show_chosen(Motion::AT_ONCE, cx);
     }
@@ -930,29 +851,19 @@ impl Panel for Find {
     fn opened(&mut self, cx: &mut Cx) {
         let known = self.answer.take().filter(|_| self.answered.is_empty());
         let (icons, layers, reach) = (std::mem::take(&mut self.icons), self.layers.take(), self.reach);
-        let leaving = self.leaves_until.is_some_and(|until| cx.now < until);
         *self = Find { answer: known, icons, layers, reach, limit: FIRST, ..Find::default() };
         self.make_list(cx);
         self.at = self.list.first(0).unwrap_or(0);
         self.settle_list(cx);
         self.ask(cx);
-        if !leaving {
-            cx.stage.all.fade_to(0.0, Motion::AT_ONCE);
-            cx.stage.all.move_to(Point { x: 0.0, y: -10.0 }, Motion::AT_ONCE);
-        }
-        cx.stage.all.fade_to(1.0, Motion::new(130, Curve::EVEN));
-        cx.stage.all.move_to(Point::default(), Motion::new(240, Curve::SETTLE));
+        parts::appear(cx.stage);
         cx.orders.repaint();
     }
 
     fn closing(&mut self, cx: &mut Cx) -> Duration {
-        const TIME: u64 = 110;
         // Windows does not fade the living picture with ours.
         self.live = None;
-        self.leaves_until = Some(cx.now + Duration::from_millis(TIME));
-        cx.stage.all.fade_to(0.0, Motion::new(TIME, Curve::EVEN));
-        cx.stage.all.move_to(Point { x: 0.0, y: -6.0 }, Motion::new(TIME, Curve::LEAVE));
-        Duration::from_millis(TIME)
+        parts::vanish(cx.stage)
     }
 
     fn paint(&mut self, canvas: &mut Canvas, area: Rect, view: &View) {
@@ -963,23 +874,8 @@ impl Panel for Find {
         if overlap(area, places.side.inset(-4.0, -4.0)) {
             self.paint_side(canvas, &places, view);
         }
-        for (index, ((icon, words, about), tip)) in Self::tips(view.state.dark).into_iter().zip(places.tips).enumerate() {
-            if !overlap(area, tip.inset(-5.0, -5.0)) {
-                continue;
-            }
-            if self.over == Some(Spot::Tip(index)) {
-                canvas.round(tip, L.pane_radius, view.desk.band);
-            }
-            let sign = Rect::new(tip.x + L.tip_pad, tip.y, L.tip_icon, tip.h).centered(L.tip_icon, L.tip_icon);
-            parts::sign(canvas, icon, sign, view.desk.accent);
-            let style = set(L.tip_text, Weight::Semibold, -0.025);
-            let small = set(L.tip_text * 0.9, Weight::Regular, -0.025).aligned(Align::Right);
-            let end = canvas.width(about, small) + 2.0;
-            let place = Rect::new(tip.right() - L.tip_pad - end, tip.y, end, tip.h);
-            canvas.text(about, place, small, view.desk.ink_soft);
-            let left = sign.right() + 13.0;
-            canvas.text(words, Rect::new(left, tip.y, place.x - 12.0 - left, tip.h), style, view.desk.ink);
-            self.paint_focus(canvas, Spot::Tip(index), tip, L.pane_radius, view);
+        if overlap(area, places.foot.inset(-L.left, 0.0)) {
+            self.paint_foot(canvas, &places, view);
         }
     }
 
@@ -1024,8 +920,8 @@ impl Panel for Find {
             Pointer::Wheel(_, notches) => {
                 // A wheel comes in steps that want to be smoothed, a touch pad is smooth already.
                 let motion = if notches.abs() < 0.9 { Motion::new(60, Curve::STEADY) } else { Motion::new(170, Curve::SETTLE) };
-                self.scroll_to(self.scroll - notches * L.row * 2.0, motion, cx);
-                self.point_at_row(None);
+                self.scroll_to(self.scroll - notches * (L.row + L.row_apart) * 2.0, motion, cx);
+                self.point_at_row(None, cx.now);
                 self.over = None;
             }
             Pointer::Leave => self.mark(None, self.focus, cx),
@@ -1034,7 +930,7 @@ impl Panel for Find {
     }
 
     fn key(&mut self, key: Key, mods: Mods, cx: &mut Cx) -> bool {
-        let page = (Places::of(cx.area).list.h / L.row).floor().max(1.0) as isize;
+        let page = (Places::of(cx.area).list.h / (L.row + L.row_apart)).floor().max(1.0) as isize;
         match key {
             Key::Enter => match self.focus.filter(|_| !mods.ctrl) {
                 Some(spot) => self.press(spot, 1, cx),
@@ -1099,7 +995,9 @@ impl Panel for Find {
             }
             What::Files => {
                 self.show_rows(cx);
-                cx.orders.repaint_area(Places::of(cx.area).side);
+                if self.content(cx.state, cx.scale) != self.seen {
+                    cx.orders.repaint_area(Places::of(cx.area).side);
+                }
             }
             What::Icons => {
                 self.show_rows(cx);
@@ -1169,8 +1067,8 @@ impl Panel for Find {
         for ((_, name, _), (_, area)) in self.acts().into_iter().zip(&self.buttons) {
             names.push(named(*area, name, Role::Button));
         }
-        for ((_, words, about), area) in Self::tips(view.state.dark).into_iter().zip(places.tips) {
-            names.push(named(area, &format!("{about} {words}"), Role::Button));
+        for ((_, words, about), area) in Self::tips(view.state.dark).into_iter().zip(&self.tips) {
+            names.push(named(*area, &format!("{about} {words}"), Role::Button));
         }
         names
     }
