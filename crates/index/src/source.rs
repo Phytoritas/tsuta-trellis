@@ -5,7 +5,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Condvar, Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::SyncSender,
     },
     time::{Duration, Instant},
@@ -110,6 +110,35 @@ pub(crate) enum Message {
 
 type Bell = Box<dyn Fn() + Send>;
 
+/// Opening and drawing can nest, and a Finder may start in the middle of either.
+static HOLDS: AtomicUsize = AtomicUsize::new(0);
+static GATE: Mutex<()> = Mutex::new(());
+static CONTINUE: Condvar = Condvar::new();
+
+/// While this is held, the first pass will not start another piece of work.
+/// Does not wait for a directory already being read or block a search.
+#[must_use]
+pub struct BuildHold(());
+
+pub fn hold_first_build() -> BuildHold {
+    HOLDS.fetch_add(1, Ordering::AcqRel);
+    BuildHold(())
+}
+
+impl Drop for BuildHold {
+    fn drop(&mut self) {
+        if HOLDS.fetch_sub(1, Ordering::AcqRel) == 1 {
+            wake_scanners();
+        }
+    }
+}
+
+fn wake_scanners() {
+    // Pair with the last check under GATE, so no wake can be lost.
+    let _guard = GATE.lock().unwrap_or_else(PoisonError::into_inner);
+    CONTINUE.notify_all();
+}
+
 /// Tells sources about the end of the finder and about wishes to look again.
 #[derive(Default)]
 pub(crate) struct Signals {
@@ -127,6 +156,7 @@ impl Signals {
         self.closed.store(true, Ordering::Release);
         *self.quiet.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.resume.notify_all();
+        wake_scanners();
         self.ring();
     }
 
@@ -137,21 +167,30 @@ impl Signals {
     }
 
     pub fn yield_to_input(&self) -> bool {
-        let mut quiet = self.quiet.lock().unwrap_or_else(PoisonError::into_inner);
-        while !self.closed()
-            && let Some(until) = *quiet
-        {
-            let Some(left) = until.checked_duration_since(Instant::now()) else {
-                *quiet = None;
-                break;
-            };
-            quiet = self
-                .resume
-                .wait_timeout(quiet, left)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
+        loop {
+            let mut quiet = self.quiet.lock().unwrap_or_else(PoisonError::into_inner);
+            while !self.closed()
+                && let Some(until) = *quiet
+            {
+                let Some(left) = until.checked_duration_since(Instant::now()) else {
+                    *quiet = None;
+                    break;
+                };
+                quiet = self
+                    .resume
+                    .wait_timeout(quiet, left)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
+            drop(quiet);
+            if HOLDS.load(Ordering::Acquire) == 0 || self.closed() {
+                return !self.closed();
+            }
+            let mut gate = GATE.lock().unwrap_or_else(PoisonError::into_inner);
+            while HOLDS.load(Ordering::Acquire) != 0 && !self.closed() {
+                gate = CONTINUE.wait(gate).unwrap_or_else(PoisonError::into_inner);
+            }
         }
-        !self.closed()
     }
 
     pub fn ring(&self) {

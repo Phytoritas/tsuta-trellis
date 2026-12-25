@@ -160,6 +160,9 @@ impl Follower {
         }
         self.recent.push_back((Instant::now(), marks));
         for root in 0..self.plan.roots.len() {
+            if !self.desk.can_scan() {
+                return;
+            }
             self.begin(root);
         }
         self.begun = true;
@@ -297,7 +300,7 @@ impl Follower {
         self.unwatch(number);
         let mut below = Vec::new();
         let mut skipped = false;
-        let read = disk::read_folder(&root, &mut Buffer::new(), |seen| {
+        let read = disk::read_folder(&self.desk, &root, &mut Buffer::new(), |seen| {
             if !seen.details.folder || seen.away {
                 return;
             }

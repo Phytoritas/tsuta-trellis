@@ -6,7 +6,7 @@ use crate::{
     kind::Kind,
     recent::Recent,
     saved::{self, Loaded, Place},
-    source::{App, Delivery, Details, Listing},
+    source::{App, Delivery, Details, Listing, Signals},
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -85,6 +85,9 @@ struct Pass {
 
 pub(crate) struct Keeper<'a> {
     pub shelf: &'a Shelf,
+    pub building: Option<&'a Signals>,
+    /// A failed checkpoint should not turn every directory into a disk write.
+    next_checkpoint: u64,
     pub file: PathBuf,
     pub recent: Recent,
     passes: HashMap<usize, Pass>,
@@ -123,6 +126,8 @@ impl<'a> Keeper<'a> {
         let altered = shelf.read(|index| index.altered);
         let mut keeper = Keeper {
             shelf,
+            building: None,
+            next_checkpoint: 0,
             file,
             recent: loaded.recent,
             passes: HashMap::new(),
@@ -190,6 +195,9 @@ impl<'a> Keeper<'a> {
             }
             Delivery::Folder(path, listing) => {
                 self.folder(source, &wide(&path), &listing, false);
+                if self.building.is_some() && !self.complete.contains(&source) {
+                    self.checkpoint(source);
+                }
                 false
             }
             Delivery::Look(path, listing) => {
@@ -214,7 +222,21 @@ impl<'a> Keeper<'a> {
             }
             Delivery::End => {
                 self.complete.insert(source);
+                let partial = self
+                    .bookmark(source)
+                    .is_some_and(|mark| mark.starts_with(crate::journal::PARTIAL));
+                if partial {
+                    self.bookmarks
+                        .retain(|(number, _)| *number as usize != source);
+                    self.tail_changed = true;
+                }
                 self.end(source);
+                if partial {
+                    self.save_if_changed();
+                    if self.passes.is_empty() && self.shelf.read(|index| index.memory().names > 0) {
+                        self.reopen();
+                    }
+                }
                 true
             }
             Delivery::Put(path, details) => {
@@ -311,6 +333,9 @@ impl<'a> Keeper<'a> {
             if !more {
                 break;
             }
+            if let Some(signals) = self.building {
+                signals.yield_to_input();
+            }
         }
     }
 
@@ -341,6 +366,11 @@ impl<'a> Keeper<'a> {
             let mut sides = vec![Side::Outside; index.len()];
             let mut missing = Vec::new();
             for id in 0..index.len() as u32 {
+                if id % 16_384 == 0
+                    && let Some(signals) = self.building
+                {
+                    signals.yield_to_input();
+                }
                 let parent = index.parent[id as usize];
                 let around = if parent == NONE {
                     Side::Outside
@@ -371,6 +401,30 @@ impl<'a> Keeper<'a> {
         }
     }
 
+    /// The live pass refers to entries by number. A tight index maps back to
+    /// exactly the same numbers. Never remap a compacted copy in this pass.
+    fn checkpoint(&mut self, source: usize) {
+        let ready = self.shelf.read(|index| {
+            index.altered >= self.next_checkpoint && index.is_tight() && {
+                let memory = index.memory();
+                memory.names + memory.rest >= 8 << 20
+            }
+        });
+        if !ready || !self.passes.contains_key(&source) {
+            return;
+        }
+        // Until the scanner vouches for a completed root, a crash must lead
+        // to a full walk. A previous valid partial journal can still be used.
+        if self.bookmark(source).is_none() {
+            self.bookmarks
+                .push((source as u32, crate::journal::PARTIAL.to_vec()));
+            self.tail_changed = true;
+        }
+        self.next_checkpoint = self.altered().saturating_add(32_768);
+        self.save_if_changed();
+        self.reopen();
+    }
+
     /// Has the file take the place of the index in memory when much of it has changed.
     pub fn lean_on_file(&mut self) {
         let private = |index: &Index| index.memory().names + index.memory().rest;
@@ -379,6 +433,10 @@ impl<'a> Keeper<'a> {
             return;
         }
         self.save_if_changed();
+        self.reopen();
+    }
+
+    fn reopen(&mut self) {
         let Some((place, altered)) = &self.saved else {
             return;
         };
@@ -559,8 +617,13 @@ impl<'a> Keeper<'a> {
         let result = self.shelf.read(|index| {
             // The file never has gaps, and a copy for it is short-lived.
             let copy = (!index.is_tight()).then(|| index.compact());
-            saved::save(&self.file, copy.as_ref().unwrap_or(index), &tail)
-                .map(|place| (place, index.altered))
+            saved::save(
+                &self.file,
+                copy.as_ref().unwrap_or(index),
+                &tail,
+                self.building,
+            )
+            .map(|place| (place, index.altered))
         });
         // A full or missing disk costs a slower start next time, nothing else.
         if let Ok(saved) = result {

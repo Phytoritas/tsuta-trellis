@@ -2,7 +2,7 @@
 
 use crate::{
     index::Wide,
-    source::{Details, Listing},
+    source::{Desk, Details, Listing},
 };
 use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
 use windows::{
@@ -122,6 +122,7 @@ pub(crate) fn open_folder(
 
 /// Shows every entry of a folder.
 pub(crate) fn read_folder(
+    desk: &Desk,
     path: &[u16],
     buffer: &mut Buffer,
     mut show: impl FnMut(Seen),
@@ -130,6 +131,9 @@ pub(crate) fn read_folder(
     const NAME: usize = std::mem::offset_of!(FILE_FULL_DIR_INFO, FileName);
     let size = buffer.0.len() * 8;
     loop {
+        // Even one directory can fill hundreds of buffers. Finish a read
+        // already in flight, then pause before asking Windows for the next.
+        desk.can_scan();
         let read = unsafe {
             GetFileInformationByHandleEx(
                 folder.0,
@@ -271,6 +275,7 @@ pub(crate) enum Contents {
 /// The entries of a folder that are worth finding, and the folders to go on with. Folders that are
 /// kept elsewhere are left out.
 pub(crate) fn list(
+    desk: &Desk,
     path: &[u16],
     rules: &Rules,
     elsewhere: impl Fn(&[u16]) -> bool,
@@ -279,7 +284,7 @@ pub(crate) fn list(
     let mut listing = Listing::default();
     let mut below = Vec::new();
     let mut marked = false;
-    read_folder(path, buffer, |seen| {
+    read_folder(desk, path, buffer, |seen| {
         marked |= MARKS
             .iter()
             .any(|mark| seen.name.iter().copied().eq(mark.encode_utf16()));
