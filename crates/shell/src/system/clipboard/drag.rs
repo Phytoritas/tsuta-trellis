@@ -1,13 +1,27 @@
 //! A copy-only OLE exchange. The source is queried and decoded on a worker.
-use super::{Content, Found, MOST_PICTURE, MOST_TEXT, formats, open::Formats};
-use std::{path::PathBuf, sync::Arc};
+use super::{Content, Destination, Found, MOST_PICTURE, MOST_TEXT, formats, open::Formats};
+use crate::pump::lock;
+use std::{
+    cell::Cell,
+    io::Write,
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 use windows::{
     Win32::{
         Foundation::*,
         System::{
-            Com::*, DataExchange::RegisterClipboardFormatW, Memory::*, Ole::*, SystemServices::*,
+            Com::*,
+            DataExchange::RegisterClipboardFormatW,
+            Memory::*,
+            Ole::*,
+            SystemServices::*,
+            Threading::{GetCurrentThreadId, SetEvent, WaitForSingleObject},
         },
-        UI::{Shell::SHCreateStdEnumFmtEtc, WindowsAndMessaging::GetForegroundWindow},
+        UI::{Input::KeyboardAndMouse::*, Shell::SHCreateStdEnumFmtEtc, WindowsAndMessaging::*},
     },
     core::*,
 };
@@ -38,6 +52,7 @@ struct Target {
     /// Told when something that can be taken comes over the window and when it goes again.
     over: Box<dyn Fn(bool) + Send + Sync>,
     receive: Receive,
+    origin: Mutex<Destination>,
 }
 
 pub fn register(
@@ -48,6 +63,7 @@ pub fn register(
     let target: IDropTarget = Target {
         over: Box::new(over),
         receive: Arc::new(receive),
+        origin: Mutex::default(),
     }
     .into();
     unsafe { RegisterDragDrop(window, &target)? }
@@ -77,6 +93,9 @@ impl IDropTarget_Impl for Target_Impl {
         _: &POINTL,
         out: *mut DROPEFFECT,
     ) -> Result<()> {
+        // On release the foreground can already be the drawer. Remember
+        // the previous app while it is still carrying the selection.
+        *lock(&self.origin) = Destination::remember(unsafe { GetForegroundWindow() });
         if effect(out)? {
             (self.over)(true);
         }
@@ -102,7 +121,7 @@ impl IDropTarget_Impl for Target_Impl {
         }
         unsafe { out.write(DROPEFFECT_NONE) }
         let object = AgileReference::new(obj.as_ref().ok_or(E_POINTER)?)?;
-        let from = crate::WindowId::from(unsafe { GetForegroundWindow() });
+        let from = std::mem::take(&mut *lock(&self.origin));
         let receive = self.receive.clone();
         std::thread::Builder::new()
             .name("drawer drop".into())
@@ -111,7 +130,13 @@ impl IDropTarget_Impl for Target_Impl {
                     let _ole = Apartment::enter().ok()?;
                     let object = object.resolve().ok()?;
                     let content = read_content(&object)?;
-                    let source = crate::windows::Program::of(from.handle()).short_name();
+                    let source = match content {
+                        Content::Files(_) => String::new(),
+                        _ => from
+                            .window()
+                            .map(|w| crate::windows::Program::of(w).short_name())
+                            .unwrap_or_default(),
+                    };
                     Some((content, source))
                 };
                 receive(read());
@@ -198,15 +223,32 @@ fn read_content(object: &IDataObject) -> Option<Content> {
     (!text.trim().is_empty()).then(|| Content::of_text(&text, html.as_deref()))
 }
 
+/// Optional diagnostics for a hosted desktop. No content or window names.
+pub fn trace(event: impl std::fmt::Display) {
+    if let Some(path) = std::env::var_os("TSUTA_DRAG_TRACE")
+        && let Ok(mut file) = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)
+    {
+        let _ = writeln!(file, "{event}");
+    }
+}
+
 #[implement(IDropSource)]
-struct Source;
+struct Source(AtomicBool);
 impl IDropSource_Impl for Source_Impl {
     fn QueryContinueDrag(&self, escape: BOOL, keys: MODIFIERKEYS_FLAGS) -> HRESULT {
-        if escape.as_bool() || keys.contains(MK_RBUTTON) {
+        if !self.0.swap(true, Ordering::Relaxed) {
+            trace(format_args!("first keys={}", keys.0));
+        }
+        if escape.as_bool() || keys.contains(MK_RBUTTON) || CANCELLED.get() {
+            trace("cancel");
             DRAGDROP_S_CANCEL
         } else if keys.contains(MK_LBUTTON) {
             S_OK
         } else {
+            trace("release");
             DRAGDROP_S_DROP
         }
     }
@@ -235,6 +277,7 @@ impl IDataObject_Impl for Offered_Impl {
     fn GetData(&self, asked: *const FORMATETC) -> Result<STGMEDIUM> {
         let bytes = self.get(asked).ok_or(DV_E_FORMATETC)?;
         unsafe {
+            trace(format_args!("get format={}", (*asked).cfFormat));
             let memory = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
             let ptr = GlobalLock(memory);
             if ptr.is_null() {
@@ -284,10 +327,12 @@ impl IDataObject_Impl for Offered_Impl {
     }
 }
 
-/// Runs on an OLE worker, until the mouse button is released.
-pub fn carry(paths: &[PathBuf], text: Option<&str>, png: Option<Vec<u8>>) -> Result<()> {
-    let _ole = Apartment::enter()?;
-    let mut data = vec![(CF_HDROP.0, formats::file_list(paths))];
+/// Prepare bytes on a worker. The COM objects and the drag loop belong to
+/// the window thread that received the original button press.
+pub struct Offer(Vec<(u16, Vec<u8>)>);
+
+pub fn prepare(paths: &[PathBuf], text: Option<&str>, png: Option<Vec<u8>>) -> Offer {
+    let mut data = Vec::new();
     if let Some(text) = text {
         let wide: Vec<_> = text
             .encode_utf16()
@@ -303,27 +348,215 @@ pub fn carry(paths: &[PathBuf], text: Option<&str>, png: Option<Vec<u8>>) -> Res
         data.push((CF_UNICODETEXT.0, wide));
     }
     if let Some(file) = png {
+        let _ole = Apartment::enter().ok();
         if let Ok(picture) = crate::Picture::decode(&file, u32::MAX) {
             data.push((CF_DIB.0, formats::plain_bitmap(&picture)));
         }
         data.push((Formats::new().png as u16, file));
     }
-    let object: IDataObject = Offered(data).into();
-    let mut effect = DROPEFFECT_NONE;
+    // Prefer native text in editors. Explorer can still copy its backing file.
+    if !paths.is_empty() {
+        data.push((CF_HDROP.0, formats::file_list(paths)));
+    }
+    Offer(data)
+}
+
+thread_local! {
+    static WATCH: Cell<Option<(usize, Option<HANDLE>)>> = const { Cell::new(None) };
+    static CANCELLED: Cell<bool> = const { Cell::new(false) };
+}
+
+fn held() -> bool {
     unsafe {
-        DoDragDrop(
-            &object,
-            &IDropSource::from(Source),
-            DROPEFFECT_COPY,
-            &mut effect,
+        let button = if GetSystemMetrics(SM_SWAPBUTTON) == 0 {
+            VK_LBUTTON
+        } else {
+            VK_RBUTTON
+        };
+        GetAsyncKeyState(button.0.into()) < 0
+    }
+}
+
+/// Wake only the current OLE loop, without sending input to any window.
+fn motion(buttons: u32) -> Result<()> {
+    unsafe {
+        PostThreadMessageW(
+            GetCurrentThreadId(),
+            WM_MOUSEMOVE,
+            WPARAM(buttons as usize),
+            LPARAM(0),
         )
-        .ok()
+    }
+}
+
+pub fn cancel() {
+    if WATCH.get().is_some() {
+        CANCELLED.set(true);
+        let _ = motion(0);
+    }
+}
+
+// OLE runs a nested message loop. The outer loop cannot see the shutdown
+// event until this one ends. Leave the auto-reset event set for its owner.
+unsafe extern "system" fn check(_: HWND, _: u32, timer: usize, _: u32) {
+    if let Some((active, quit)) = WATCH.get()
+        && timer == active
+    {
+        if let Some(event) = quit
+            && unsafe { WaitForSingleObject(event, 0) } == WAIT_OBJECT_0
+        {
+            let _ = unsafe { SetEvent(event) };
+            cancel();
+        } else if !held() {
+            // A lost button-up (e.g. session switch) must not leave OLE waiting.
+            cancel();
+        }
+    }
+}
+
+impl Offer {
+    pub fn carry(self, quit: Option<HANDLE>) -> Result<()> {
+        if !held() {
+            trace("released before ole");
+            return Ok(());
+        }
+        self.run(quit).map(|_| ())
+    }
+
+    fn run(self, quit: Option<HANDLE>) -> Result<(HRESULT, DROPEFFECT)> {
+        let _ole = Apartment::enter()?;
+        let object: IDataObject = Offered(self.0).into();
+        let mut effect = DROPEFFECT_NONE;
+        // OLE can spin before its first source callback when entered from
+        // a worker completion with no mouse message. Seed the current queue
+        // even if the pointer is stationary over its destination.
+        motion(MK_LBUTTON.0)?;
+        let timer = unsafe { SetTimer(None, 0, 200, Some(check)) };
+        if timer == 0 {
+            return Err(Error::from_thread());
+        }
+        WATCH.set(Some((timer, quit)));
+        CANCELLED.set(false);
+        trace("ole start");
+        let result = unsafe {
+            DoDragDrop(
+                &object,
+                &IDropSource::from(Source(AtomicBool::new(false))),
+                DROPEFFECT_COPY,
+                &mut effect,
+            )
+        };
+        WATCH.set(None);
+        let _ = unsafe { KillTimer(None, timer) };
+        trace(format_args!(
+            "ole end result={result:?} effect={}",
+            effect.0
+        ));
+        result.ok().map(|_| (result, effect))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "Real OLE modal loops on an unswitched private test desktop only"]
+    fn the_drag_loop_ends_on_refusal_escape_lost_input_and_quit() {
+        use windows::Win32::System::Threading::CreateEventW;
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetThreadDesktop(thread: u32) -> isize;
+            fn GetUserObjectInformationW(
+                handle: isize,
+                item: i32,
+                name: *mut u16,
+                size: u32,
+                needed: *mut u32,
+            ) -> i32;
+        }
+        let expected = std::env::var("TSUTA_LIVE_DESKTOP").unwrap();
+        assert!(expected.starts_with("TsutaLive-"));
+        let mut actual = [0u16; 256];
+        unsafe {
+            let desk = GetThreadDesktop(GetCurrentThreadId());
+            assert_ne!(
+                GetUserObjectInformationW(desk, 2, actual.as_mut_ptr(), 512, std::ptr::null_mut()),
+                0
+            );
+        }
+        assert_eq!(crate::text::until_end(&actual), expected);
+        let _ole = Apartment::enter().unwrap();
+        let item = || prepare(&[], Some("test"), None);
+        assert!(!held());
+        item().carry(None).unwrap(); // button released during preparation
+        let event = unsafe { CreateEventW(None, false, true, None) }.unwrap();
+        for (msg, quit, outcome) in [
+            // Start on an empty queue, with nothing else to wake OLE.
+            (0, None, DRAGDROP_S_CANCEL),
+            (0, Some(event), DRAGDROP_S_CANCEL),
+            (WM_LBUTTONUP, None, DRAGDROP_S_DROP),
+            (WM_KEYDOWN, None, DRAGDROP_S_CANCEL),
+        ] {
+            // Simulate only this queue's state. No input on the user's desktop.
+            let mut state = [0; 256];
+            state[VK_LBUTTON.0 as usize] = 128;
+            unsafe { SetKeyboardState(&state) }.unwrap();
+            if msg != 0 {
+                let key = if msg == WM_KEYDOWN {
+                    VK_ESCAPE.0 as usize
+                } else {
+                    0
+                };
+                unsafe { PostThreadMessageW(GetCurrentThreadId(), msg, WPARAM(key), LPARAM(0)) }
+                    .unwrap();
+            }
+            let (result, effect) = item().run(quit).unwrap();
+            assert_eq!(result, outcome);
+            assert_eq!(effect, DROPEFFECT_NONE);
+            assert!(WATCH.get().is_none());
+        }
+        unsafe {
+            assert_eq!(WaitForSingleObject(event, 0), WAIT_OBJECT_0);
+            CloseHandle(event).unwrap();
+        }
+    }
+
+    #[test]
+    fn editors_get_unicode_and_the_shell_gets_a_copyable_file_list() {
+        use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+        let _ole = Apartment::enter().unwrap();
+        let path = PathBuf::from(r"C:\온실\leaf.txt");
+        let on_worker = path.clone();
+        let offer = std::thread::spawn(move || prepare(&[on_worker], Some("leaf 온실"), None))
+            .join()
+            .unwrap();
+        let object: IDataObject = Offered(offer.0).into();
+        unsafe {
+            let list = object.EnumFormatEtc(DATADIR_GET.0 as u32).unwrap();
+            let mut first = [FORMATETC::default()];
+            list.Next(&mut first, None).ok().unwrap();
+            assert_eq!(first[0].cfFormat, CF_UNICODETEXT.0);
+            object.QueryGetData(&format(CF_UNICODETEXT.0)).ok().unwrap();
+            let value = block(&object, CF_UNICODETEXT.0, 128).unwrap();
+            let expected: Vec<_> = "leaf 온실\0"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            assert!(value.starts_with(&expected));
+            object.QueryGetData(&format(CF_HDROP.0)).ok().unwrap();
+            let files = Medium(object.GetData(&format(CF_HDROP.0)).unwrap());
+            let drop = HDROP(files.0.u.hGlobal.0);
+            assert_eq!(DragQueryFileW(drop, u32::MAX, None), 1);
+            let mut name = [0u16; 80];
+            let count = DragQueryFileW(drop, 0, Some(&mut name));
+            assert_eq!(
+                String::from_utf16(&name[..count as usize]).unwrap(),
+                path.to_string_lossy()
+            );
+        }
+    }
+
     #[test]
     fn drops_read_unicode_links_and_files_without_a_clipboard() {
         let _ole = Apartment::enter().unwrap();

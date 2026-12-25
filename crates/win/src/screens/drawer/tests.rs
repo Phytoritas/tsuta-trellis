@@ -179,3 +179,30 @@ fn reorder_inside_and_export_once_on_leaving() {
     send(Pointer::Up(below, Button::Left));
     assert!(matches!(shown.orders.commands.as_slice(),[Command::OrderThing(1,1),Command::DragThings(ids)] if ids==&[1]));
 }
+
+#[test]
+#[ignore = "Offscreen mouse paths only. No system input, OLE or clipboard."]
+fn a_file_and_text_leave_once_and_the_drawer_stops_at_release_or_cancel() {
+    let (mut shown, mut state, mut canvas) = open();
+    state.drawer.retain(|item| matches!(item.kind, Kind::File | Kind::Text));
+    shown.ask(&state, &mut canvas, |p, cx| p.changed(What::Drawer, cx));
+    for (kind, dx, dy) in [(Kind::File, -1190.0, 186.0), (Kind::Text, -1408.0, -73.0)] {
+        let (index, item) = state.drawer.iter().enumerate().find(|(_, t)| t.kind == kind).unwrap();
+        let names = shown.panel.names(&shown.view(&state));
+        let at = names.iter().filter(|n| matches!(n.role, Role::Entry(_))).nth(index).unwrap().area.center();
+        shown.orders = Orders::default();
+        shown.pointer(&state, &mut canvas, Pointer::Down(at, Button::Left, 1), Mods::default());
+        for i in 1..=40 {
+            let t = i as f32 / 40.0;
+            let point = Point { x: at.x + dx * t, y: at.y + dy * t };
+            shown.pointer(&state, &mut canvas, Pointer::Move(point), Mods::default());
+        }
+        assert!(matches!(shown.orders.commands.as_slice(), [Command::DragThings(ids)] if ids == &[item.id]));
+        assert!(shown.orders.wake.is_none());
+        shown.orders = Orders::default();
+        // Capture is lost to OLE. The source window need not receive button-up.
+        shown.pointer(&state, &mut canvas, Pointer::Leave, Mods::default());
+        shown.ask(&state, &mut canvas, |p, cx| p.woke(cx));
+        assert!(shown.orders.commands.is_empty() && shown.orders.paint.is_none() && shown.orders.wake.is_none());
+    }
+}
