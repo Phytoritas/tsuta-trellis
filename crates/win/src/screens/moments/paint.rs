@@ -224,7 +224,7 @@ impl Moments {
                     let badge = Rect::new(row.x, row.y + 8., 28., 28.);
                     canvas.round(badge, 7., d.band);
                     parts::sign(canvas, icon, badge.centered(16., 16.), d.ink);
-                    let line = Rect::new(row.x + 37., row.y + 3., row.w - 120., 20.);
+                    let line = layout::title_line(row);
                     canvas.text(&title, line, parts::strong(), d.ink);
                     canvas.text(&fact, line.moved(0., 18.), parts::small(dark).keeping(Keep::Ends), d.ink_soft);
                 }

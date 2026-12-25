@@ -171,6 +171,42 @@ fn undo_uses_the_owner_and_is_not_repeated() {
 }
 
 #[test]
+fn every_action_title_fits_the_actual_history_row_in_both_languages() {
+    use trellis_words::Language;
+    use tsuta_shell::workspace::link::DeedKind::*;
+    let mut d = DemoPane::new(Some(Moment::Deeds));
+    d.state.moments.deeds.truncate(1);
+    d.state.open.push(Screen::Drawer);
+    d.shown.room = room(1280., 720.);
+    for &language in Language::ALL {
+        let words = language.words();
+        for n in [1, 3, 10_000, u64::MAX] {
+            for (kind, title) in [
+                (Move, (words.moved)(n)),
+                (Copy, (words.copied)(n)),
+                (Rename, (words.renamed_many)(n)),
+                (Recycle, (words.recycled)(n)),
+                (Pack, if language == Language::Korean { format!("ZIP으로 묶음 ({n})") } else { format!("Created ZIP ({n})") }),
+                (NewFolder, words.new_folder.into()),
+            ] {
+                let deed = &mut d.state.moments.deeds[0].1;
+                deed.kind = Some(kind);
+                deed.title = title.clone();
+                d.shown.place(&d.state, &mut d.canvas);
+                let pane = parts::inner(d.shown.inside());
+                let line = layout::title_line(layout::row(pane, 0));
+                assert!(line.w > 0. && d.shown.area.right() - parts::SHADOW <= 1280. - 344.);
+                d.canvas
+                    .picture_of((640, 160), 1., |canvas| {
+                        assert!(!canvas.text(&title, line, parts::strong(), d.state.desk().ink), "{title}");
+                    })
+                    .unwrap();
+            }
+        }
+    }
+}
+
+#[test]
 fn quiet_hours_allow_explicit_undo_and_view_of_a_missed_download() {
     use tsuta_shell::system::quiet::Quiet;
     for quiet in [Quiet::Priority, Quiet::Alarms] {

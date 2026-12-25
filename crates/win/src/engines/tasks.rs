@@ -413,6 +413,18 @@ impl Engines {
         }
     }
 
+    // The taskbar's active window may still be one mailbox batch behind. Check the foreground
+    // at completion, including additional Trellis windows but not the folder chooser.
+    fn trellis_in_front(&self) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow};
+        if self.shell.windows().is_none() {
+            return false;
+        }
+        let mut name = [0; 32];
+        let n = unsafe { GetClassNameW(GetForegroundWindow(), &mut name) }.max(0) as usize;
+        ["TsutaTrellisWindow", "TsutaTrellisExtra"].iter().any(|class| class.encode_utf16().eq(name[..n].iter().copied()))
+    }
+
     pub(super) fn trellis_news(&mut self, change: TrellisChange, state: &mut State, reply: &mut Reply) {
         let moments = &mut state.moments;
         match change {
@@ -424,9 +436,11 @@ impl Engines {
                 if work.state == WorkState::Failed {
                     reply.say(words::move_failed())
                 }
-                moments.update(Id::Trellis(work.id), work);
+                let id = Id::Trellis(work.id);
+                let offer = moments.work(id).is_none() && !self.trellis_in_front();
+                moments.report(id, work, offer);
             }
-            TrellisChange::Said(FromTrellis::Done(deed)) => moments.trellis_deed(deed),
+            TrellisChange::Said(FromTrellis::Done(deed)) => moments.trellis_deed(deed, self.trellis_in_front()),
             TrellisChange::Said(FromTrellis::Undone { deed, worked }) => {
                 moments.deeds.retain(|(id, _)| *id != Id::Trellis(deed));
                 moments.close_empty_history();
