@@ -1,7 +1,9 @@
 //! Measures the bar and the screens with real windows that lie outside of every monitor. Nothing is put into this PC,
 //! the pointer moves are given to the program directly. Usage, with TSUTA_HOME set to an empty folder
 //!     bench_win [demo|real] [size=2560x1600] [dpi=144] [rest=20] [repeat=1] [rounds=30] [parts=rest,sweep,changes,screens]
-//! With only=sheet,find just these screens are opened. With parts=first it opens the sheet once and ends, so that many starts give a middle. The load at rest is the
+//! With parts=first, only=resume opens just Resume. Without only this opens the sheet.
+//! parts=sections measures Ctrl+2 through Ctrl+7 then Ctrl+1. start=10 is the initial rest in seconds.
+//! only=sheet,find limits parts=screens to those two. The load at rest is the
 //! middle of the repeated rests, and a table tells which thread it came from and what had happened on the PC.
 //! With demo the contents are those of the pictures and no engine runs. With real the engines of this PC run, and
 //! only numbers are written.
@@ -14,7 +16,7 @@ use tsuta_win::demo::{self, Demo};
 use tsuta_win::engine::Reply;
 use tsuta_win::engines::Engines;
 use tsuta_win::host::{Host, Options, Stand};
-use tsuta_win::panel::{Mods, Pointer};
+use tsuta_win::panel::{Key, Mods, Pointer};
 use tsuta_win::screens::Screen;
 use tsuta_win::settings;
 use tsuta_win::state::{Command, Part, What};
@@ -29,6 +31,23 @@ use windows::core::{HSTRING, PCWSTR};
 
 const SCREENS: [Screen; 7] =
     [Screen::Sheet, Screen::Sound, Screen::Find, Screen::Tidy, Screen::Resume, Screen::Drawer, Screen::Moments];
+
+#[test]
+fn benchmark_uses_the_shipping_heap() {
+    use windows::Win32::UI::WindowsAndMessaging::RT_MANIFEST;
+    // The application manifest has resource ID 1. Check what Windows loads
+    // so a build script that only links the main binary cannot pass.
+    unsafe {
+        let id = PCWSTR(1u16 as _);
+        let resource = FindResourceW(None, id, RT_MANIFEST);
+        assert!(!resource.0.is_null());
+        let length = SizeofResource(None, resource);
+        let data = LockResource(LoadResource(None, resource).unwrap());
+        assert!(!data.is_null() && length > 0);
+        let bytes = std::slice::from_raw_parts(data.cast::<u8>(), length as usize);
+        assert!(std::str::from_utf8(bytes).unwrap().contains(">SegmentHeap</heapType>"));
+    }
+}
 
 fn main() {
     if trellis_files::serve_pages() || tsuta_shell::windows::serve_looks() {
@@ -69,15 +88,27 @@ fn main() {
     println!("start to the first picture of the bar  {}", ms(started.elapsed()));
 
     let mut bench = Bench { host, speed };
-    bench.run(Duration::from_secs(10));
-    println!("private memory 10 s after the start    {}", memory());
-    if does("first") {
+    let start = number("start", 10);
+    bench.run(Duration::from_secs(start));
+    println!("private memory {start} s after the start    {}", memory());
+    println!("idle drawing completed                 {}", u8::from(bench.host.is_prepared()));
+    if does("first") || does("sections") {
+        let screen = if does("sections") {
+            Screen::Sheet
+        } else {
+            let name = option("only").unwrap_or("sheet");
+            SCREENS.into_iter().find(|screen| screen.name() == name).expect("one screen for parts=first")
+        };
+        bench.fill(screen);
         let (start, cycles, own) = (Instant::now(), process_cycles(), own_cycles());
-        bench.open(Screen::Sheet);
+        bench.open(screen);
         let (time, own, all) = (start.elapsed(), own_cycles() - own, process_cycles() - cycles);
-        println!("the sheet, the first time              {}", ms(time));
+        println!("{:<39}{}", format!("the {}, the first time", screen.name()), ms(time));
         println!("  processor of this thread, of all     {:.2} ms, {:.2} ms", bench.milliseconds(own), bench.milliseconds(all));
         bench.run(Duration::from_secs(1));
+        if does("sections") {
+            bench.sections(rounds);
+        }
     }
     if does("rest") {
         bench.rests(rest, repeat);
@@ -252,16 +283,49 @@ impl Bench {
         start.elapsed()
     }
 
-    /// From the command to the moment Windows has the first picture. The first round has to make the window.
-    fn opening(&mut self, screen: Screen, rounds: u64) {
+    fn sections(&mut self, rounds: u64) {
+        let number = self.host.program.borrow().screen(Screen::Sheet).expect("open sheet").number;
+        let (mut first, mut later) = (Vec::new(), Vec::new());
+        for round in 0..rounds {
+            for digit in "2345671".chars() {
+                self.run(Duration::from_millis(150));
+                let start = Instant::now();
+                {
+                    let mut program = self.host.program.borrow_mut();
+                    program.key(number, Key::Letter(digit), Mods { ctrl: true, ..Mods::default() });
+                    program.paint();
+                }
+                while self.waits(Screen::Sheet) {
+                    turn(&mut self.host, 1);
+                }
+                let elapsed = start.elapsed();
+                if round == 0 && digit != '1' {
+                    first.push(elapsed);
+                    println!("  section {digit}                            {}", ms(elapsed));
+                } else {
+                    later.push(elapsed);
+                }
+            }
+        }
+        print_times("  first visit", &mut first);
+        print_times("  later visits", &mut later);
+    }
+
+    fn fill(&mut self, screen: Screen) {
         // These two are empty until the user does something.
         match screen {
             Screen::Drawer => demo::drawer(&mut self.host.program.borrow_mut().state),
             Screen::Moments => demo::moments(&mut self.host.program.borrow_mut().state),
             _ => {}
         }
+    }
+
+    /// From the command to the moment Windows has the first picture. The first round has to make the window.
+    fn opening(&mut self, screen: Screen, rounds: u64) {
+        self.fill(screen);
         let mut times = Vec::new();
         let mut moving = 0.0;
+        let mut costs = Vec::new();
         for _ in 0..rounds {
             let (start, cycles) = (Instant::now(), process_cycles());
             self.open(screen);
@@ -269,7 +333,9 @@ impl Bench {
             self.run(Duration::from_millis(900));
             self.host.program.borrow_mut().command(Command::Close(screen));
             self.run(Duration::from_millis(600));
-            moving += (process_cycles() - cycles) as f64 / self.speed * 1000.0;
+            let spent = (process_cycles() - cycles) as f64 / self.speed * 1000.0;
+            costs.push(spent);
+            moving += spent;
         }
         let first = times.remove(0);
         println!("{}, the first time {}", screen.name(), ms(first));
@@ -278,6 +344,16 @@ impl Bench {
         }
         print_times("  open again", &mut times);
         println!("  processor for opening and closing    {:.1} ms", moving / rounds as f64);
+        if costs.len() > 1 {
+            let first = costs.remove(0);
+            costs.sort_by(f64::total_cmp);
+            println!(
+                "  processor first, later middle, worst {:.1} ms, {:.1} ms, {:.1} ms",
+                first,
+                costs[costs.len() / 2],
+                costs.last().unwrap()
+            );
+        }
         println!("  private memory afterwards            {}", memory());
         // The window goes after its rest, and the next opening starts anew.
         self.run(Duration::from_secs(8));
@@ -306,6 +382,9 @@ fn ms(time: Duration) -> String {
 }
 
 fn print_times(name: &str, times: &mut [Duration]) {
+    if times.is_empty() {
+        return;
+    }
     times.sort();
     let part = |part: usize| ms(times[(times.len() * part / 100).min(times.len() - 1)]);
     println!("{name:<38} middle {}, p95 {}, worst {}", part(50), part(95), part(100));
@@ -363,7 +442,14 @@ fn threads_now() -> BTreeMap<u32, (String, u64)> {
 /// The name a thread was given, or the library it began in.
 unsafe fn name_of(thread: HANDLE) -> String {
     unsafe {
-        let name = GetThreadDescription(thread).ok().and_then(|name| name.to_string().ok()).unwrap_or_default();
+        let name = GetThreadDescription(thread)
+            .ok()
+            .and_then(|name| {
+                let text = name.to_string().ok();
+                let _ = windows::Win32::Foundation::LocalFree(Some(windows::Win32::Foundation::HLOCAL(name.0.cast())));
+                text
+            })
+            .unwrap_or_default();
         if !name.is_empty() {
             return name;
         }

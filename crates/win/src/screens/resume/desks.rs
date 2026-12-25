@@ -250,7 +250,7 @@ impl Desks {
         (self.push, common.focus) = (0.0, None);
         common.show_focus(cx);
         // The windows may have moved since the last time.
-        common.pictures.forget(|subject| subject == Subject::Present);
+        common.pictures.revisit(|| present(cx.state));
         self.renew(common, cx);
     }
 
@@ -880,7 +880,10 @@ impl Half for Desks {
         if matches!(self.writing, Writing::Nothing) {
             self.push = 0.0;
         }
-        common.pictures.forget(|subject| subject == Subject::Present);
+        self.settle(cx.state);
+        if self.subject() == Subject::Present {
+            common.pictures.revisit(|| present(cx.state));
+        }
         self.renew(common, cx);
     }
 
@@ -1326,7 +1329,7 @@ impl Half for Desks {
                 self.renew(common, cx);
             }
             What::Windows if self.subject() == Subject::Present => {
-                common.pictures.forget(|subject| subject == Subject::Present);
+                common.pictures.revisit(|| present(cx.state));
                 self.renew(common, cx);
             }
             What::Windows => {

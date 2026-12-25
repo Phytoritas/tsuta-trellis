@@ -7,6 +7,7 @@ use crate::glass::{self, Answers, Clicks, Frame, Glass, Heard, Made, WM_NEWS};
 use crate::panel::*;
 use crate::program::{Program, Site};
 use crate::screens::Screen;
+use crate::shown::Shown;
 use crate::state::{Command, Part, State};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -18,13 +19,15 @@ use std::time::{Duration, Instant};
 use tsuta_index::local_now;
 use tsuta_shell::bars::BarChange;
 use tsuta_shell::{Monitor, Rect as Pixels, leave_out, monitors};
-use tsuta_ui::desk::BAR_HEIGHT;
+use tsuta_ui::canvas::Canvas;
+use tsuta_ui::desk::{BAR_HEIGHT, PANE_RADIUS};
 use tsuta_ui::geometry::{Point, Rect};
 use tsuta_ui::graphics::Device;
+use tsuta_ui::layers::Stage;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
-use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::System::SystemInformation::{GetLocalTime, GetTickCount};
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -57,7 +60,92 @@ const CALM: Duration = Duration::from_millis(250);
 
 type Shared = Rc<RefCell<Program<Glass>>>;
 
+/// A change of theme or DPI repeats only the mask steps. The decoder and the
+/// dry run of the sheet are needed once. No window or engine sees the dry run.
+#[derive(Default)]
+struct Preparation {
+    at: Option<Instant>,
+    look: Option<(f32, bool)>,
+    decoder_started: bool,
+    shade: usize,
+    draft: Option<(Shown, Canvas)>,
+    drawn: bool,
+}
+
+impl Preparation {
+    fn advance(&mut self, program: &mut Program<Glass>) {
+        let Some(&site) = program.sites.get(program.home) else {
+            self.at = None;
+            self.draft = None;
+            return;
+        };
+        let look = (site.scale, program.state.dark);
+        if self.look != Some(look) {
+            self.look = Some(look);
+            self.shade = 0;
+            self.draft = None;
+            self.at = None;
+        }
+        let shades = program.state.desk().shades;
+        if !self.drawn && program.screen(Screen::Sheet).is_some() {
+            // An early opening did the work already.
+            self.draft = None;
+            self.drawn = true;
+        }
+        if self.shade == shades.len() && self.drawn {
+            self.at = None;
+            return;
+        }
+        // The edge handle stays visible even when no screen is open.
+        if !program.can_prepare() {
+            self.draft = None;
+            self.at = None;
+            return;
+        }
+        let now = Instant::now();
+        let due = self.at.get_or_insert(now + Duration::from_millis(2200));
+        if *due > now {
+            return;
+        }
+        let mut input = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, ..Default::default() };
+        if !unsafe { GetLastInputInfo(&mut input) }.as_bool() || unsafe { GetTickCount() }.wrapping_sub(input.dwTime) < 300 {
+            self.draft = None;
+            *due = now + Duration::from_secs(1);
+            return;
+        }
+        if !self.decoder_started {
+            // Load WIC away from the message loop. The smallest bundled JPEG is enough.
+            let _ = std::thread::Builder::new().name("picture decoder".into()).spawn(|| {
+                let _ = crate::assets::small(crate::scenery::Scene::Rooftop);
+            });
+            self.decoder_started = true;
+        } else if self.shade < shades.len() {
+            program.canvas.prepare_shade(site.scale, PANE_RADIUS, shades[self.shade]);
+            self.shade += 1;
+        } else if let Some((mut sheet, mut canvas)) = self.draft.take() {
+            let area = sheet.inside();
+            let stage = Stage::without_window(&canvas.device, site.scale);
+            stage.painted(&mut canvas, area.w, area.h, |canvas| sheet.paint(&program.state, canvas, area));
+            // Drop the layers, layouts, pictures and unsent orders before trimming.
+            drop((sheet, canvas));
+            program.canvas.device.trim();
+            self.drawn = true;
+        } else {
+            let mut canvas = program.canvas.draft();
+            let screen = Screen::Sheet;
+            let stage = Stage::without_window(&canvas.device, site.scale);
+            let mut sheet = Shown::new(Some(screen), screen.panel(), stage, site.room, site.scale, Part::Usual);
+            sheet.place(&program.state, &mut canvas);
+            sheet.layers(&program.state, &mut canvas);
+            sheet.ask(&program.state, &mut canvas, |panel, cx| panel.opened(cx));
+            self.draft = Some((sheet, canvas));
+        }
+        self.at = (self.shade < shades.len() || !self.drawn).then(|| Instant::now() + Duration::from_millis(40));
+    }
+}
+
 pub struct Host {
+    preparation: Preparation,
     pub program: Shared,
     options: Options,
     listener: HWND,
@@ -122,7 +210,14 @@ impl Answers for Direct {
 }
 
 impl Host {
+    /// Whether a real opening can rely on the idle drawing having finished.
+    pub fn is_prepared(&self) -> bool {
+        self.preparation.drawn && self.preparation.shade == self.program.borrow().state.desk().shades.len()
+    }
+
     /// Shows the bars. The engine is made with the window its news go to.
+    /// A caller starting two hosts on the same thread must keep its OLE apartment
+    /// alive across both. The compositor and dispatcher belong to that thread.
     pub fn start(
         options: Options,
         make: impl FnOnce(HWND) -> std::io::Result<(Box<dyn Engine>, State)>,
@@ -137,6 +232,7 @@ impl Host {
         let pages = Rc::new(Pages { program: program.clone(), known: RefCell::default() });
         glass::answer_with(Some(Box::new(Direct(pages.clone()))));
         let mut host = Host {
+            preparation: Preparation::default(),
             program,
             options,
             listener,
@@ -187,10 +283,12 @@ impl Host {
             self.pages.write(&program);
             if program.trouble {
                 self.mend(&mut program);
+                self.preparation.look = None;
             }
             if program.ended {
                 return false;
             }
+            self.preparation.advance(&mut program);
         }
         self.sleep(until, quit)
     }
@@ -363,7 +461,7 @@ impl Host {
         let looked_at = program.is_looked_at();
         let engine = program.engine.next_wake().filter(|_| looked_at);
         let minute = looked_at.then_some(self.minute_at);
-        let times = [until, program.next_wake(), engine, self.monitors_at, minute];
+        let times = [until, program.next_wake(), engine, self.monitors_at, minute, self.preparation.at];
         let next = times.into_iter().flatten().min();
         let time = next.map_or(INFINITE, |next| {
             // Rounded up, so that the time has really come afterwards.

@@ -67,6 +67,35 @@ impl Sight {
         Sight { faces, drawn, boards, scene, then, looked: false, seen: Vec::new(), icons: Vec::new(), version: 0 }
     }
 
+    /// Present is inspected again on a worker, even if there was no window event.
+    /// Windows can move or change stacking order while this pane is hidden.
+    fn still_shows(&self, look: &Look, scene: Scene, then: Moment) -> bool {
+        let same_face = |(index, (before, after)): (usize, (&Face, &Face))| {
+            // Only a file-backed icon with the same key can stand in for an absent app icon.
+            let same_icon =
+                before.icon == after.icon || (after.icon.is_none() && self.icons.get(index).is_some_and(Option::is_some));
+            same_icon
+                && before.window == after.window
+                && before.app == after.app
+                && before.name == after.name
+                && before.kind == after.kind
+                && before.path == after.path
+                && before.program == after.program
+                && before.frame == after.frame
+                && before.board == after.board
+                && before.minimized == after.minimized
+        };
+        self.looked
+            && self.scene == scene
+            && self.then == then
+            && self.boards == look.boards
+            && self.drawn == look.drawn
+            && self.icons == look.icons
+            && self.seen == look.seen
+            && self.faces.len() == look.faces.len()
+            && self.faces.iter().zip(&look.faces).enumerate().all(same_face)
+    }
+
     pub fn is_missing(&self, face: usize) -> bool {
         self.seen.get(face).is_some_and(|seen| seen.missing)
     }
@@ -92,6 +121,8 @@ pub struct Pictures {
     bar: Bar,
     scale: f32,
     busy: bool,
+    /// A newer request replaces one that has not started yet.
+    check: Option<Sight>,
     /// Pictures are not drawn before.
     patient: Option<Instant>,
     asked: HashSet<ThumbnailKey>,
@@ -100,7 +131,7 @@ pub struct Pictures {
 }
 
 enum Outcome {
-    Looked(u64, Vec<(Subject, Look)>),
+    Looked(u64, Vec<(Subject, Look)>, Option<(Scene, Moment)>),
     Drawn(u64, Vec<(Subject, Size, Drawn)>),
 }
 
@@ -121,6 +152,7 @@ impl Pictures {
         self.wanted.clear();
         self.ready.clear();
         self.busy = false;
+        self.check = None;
         self.round += 1;
     }
 
@@ -138,6 +170,13 @@ impl Pictures {
 
     pub fn know(&mut self, subject: Subject, make: impl FnOnce() -> Sight) {
         self.sights.entry(subject).or_insert_with(make);
+    }
+
+    /// A new pane has already queued its first look. Recheck a retained pane on every opening.
+    pub fn revisit(&mut self, make: impl FnOnce() -> Sight) {
+        if self.sights.get(&Subject::Present).is_some_and(|sight| sight.looked || self.busy) {
+            self.check = Some(make());
+        }
     }
 
     /// These are not needed any more.
@@ -167,15 +206,20 @@ impl Pictures {
             return;
         }
         let round = self.round;
-        let new: Vec<Unseen> = self
+        let mut new: Vec<Unseen> = self
             .sights
             .iter()
             .filter(|(_, sight)| !sight.looked)
             .map(|(subject, sight)| (*subject, sight.faces.clone(), sight.drawn.clone(), sight.boards.clone()))
             .collect();
+        let current = self.check.take().map(|sight| {
+            new.retain(|(subject, ..)| *subject != Subject::Present);
+            new.push((Subject::Present, sight.faces, sight.drawn, sight.boards));
+            (sight.scene, sight.then)
+        });
         if !new.is_empty() {
             self.busy = true;
-            cx.orders.work(move || Outcome::Looked(round, new.into_iter().map(look).collect()));
+            cx.orders.work(move || Outcome::Looked(round, new.into_iter().map(look).collect(), current));
             return;
         }
         let is_old = |(subject, size): &&(Subject, Size)| {
@@ -235,15 +279,29 @@ impl Pictures {
     pub fn take(&mut self, result: Box<dyn Any + Send>, cx: &mut Cx) -> bool {
         let Ok(outcome) = result.downcast::<Outcome>() else { return false };
         match *outcome {
-            Outcome::Looked(round, looks) if round == self.round => {
+            Outcome::Looked(round, looks, current) if round == self.round => {
                 self.busy = false;
+                let mut changed = false;
                 for (subject, look) in looks {
                     let Some(sight) = self.sights.get_mut(&subject) else { continue };
+                    if subject == Subject::Present
+                        && let Some((scene, then)) = current
+                    {
+                        if self.check.is_some() || sight.still_shows(&look, scene, then) {
+                            continue;
+                        }
+                        (sight.scene, sight.then) = (scene, then);
+                        sight.version += 1;
+                    }
+                    changed = true;
                     (sight.faces, sight.drawn, sight.boards) = (look.faces, look.drawn, look.boards);
                     (sight.seen, sight.icons, sight.looked) = (look.seen, look.icons, true);
                     for (face, seen) in sight.faces.iter_mut().zip(&sight.seen) {
                         face.inside = seen.inside.clone();
                     }
+                }
+                if !changed {
+                    return false;
                 }
                 self.ask(cx);
                 self.fill(cx.state);
@@ -349,4 +407,51 @@ fn look((subject, mut faces, mut drawn, mut boards): Unseen) -> (Subject, Look) 
     };
     let (seen, icons) = (faces.iter().enumerate().map(seen).collect(), faces.iter().map(icon).collect());
     (subject, Look { faces, drawn, boards, seen, icons })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_matches_only_the_same_view_of_the_same_windows() {
+        let when = Moment { date: tsuta_index::Date::new(2026, 4, 2).unwrap(), minute: 500 };
+        let windows = vec![Face { window: 1, ..Face::default() }, Face { window: 2, ..Face::default() }];
+        let mut sight = Sight::new(windows, vec![0, 1], vec![Board::default()], Scene::Hill, when);
+        sight.seen = vec![Seen::default(); 2];
+        sight.icons = vec![None; 2];
+        sight.looked = true;
+        let mut current = Look {
+            faces: sight.faces.clone(),
+            boards: sight.boards.clone(),
+            drawn: sight.drawn.clone(),
+            seen: sight.seen.clone(),
+            icons: sight.icons.clone(),
+        };
+        let same = |look: &Look| sight.still_shows(look, Scene::Hill, when);
+        assert!(same(&current));
+        assert!(!sight.still_shows(&current, Scene::Crossing, when));
+        assert!(!sight.still_shows(&current, Scene::Hill, Moment { minute: 501, ..when }));
+        current.boards[0].area.x = 10.0;
+        assert!(!same(&current));
+        current.boards[0].area.x = 0.0;
+        current.drawn.swap(0, 1);
+        assert!(!same(&current));
+        current.drawn.swap(0, 1);
+        current.faces[0].frame.w = 10.0;
+        assert!(!same(&current));
+        current.faces[0].frame.w = 0.0;
+        current.faces[0].window = 3;
+        assert!(!same(&current));
+        current.faces[0].window = 1;
+        current.faces[0].minimized = true;
+        assert!(!same(&current));
+        current.faces[0].minimized = false;
+        assert!(same(&current));
+        current.faces[0].icon = Some(Arc::new(Picture { width: 1, height: 1, pixels: vec![0; 4] }));
+        assert!(!same(&current));
+        current.faces[0].icon = None;
+        current.faces[0].name.push('x');
+        assert!(!same(&current));
+    }
 }

@@ -99,7 +99,7 @@ pub struct Board {
 }
 
 /// What the disk says about a file.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Seen {
     pub missing: bool,
     pub inside: Inside,

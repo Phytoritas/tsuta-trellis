@@ -6,7 +6,7 @@ use crate::parts;
 use crate::weather::Sky;
 use std::sync::Arc;
 use trellis_files::api::Picture;
-use tsuta_ui::canvas::{Align, Canvas, Keep, Style, Weight};
+use tsuta_ui::canvas::{Align, Canvas, Style, Weight};
 use tsuta_ui::desk::{BUTTON_HEIGHT, BUTTON_RADIUS};
 use tsuta_ui::geometry::{Color, Point, Rect};
 use tsuta_ui::icons::Icon;
@@ -76,22 +76,9 @@ pub fn sign(canvas: &mut Canvas, icon: Icon, center: Point, side: f32, color: Co
     canvas.icon(icon, area, if icon == Icon::Pause { side * 0.125 } else { (side * 0.078).max(1.2) }, color);
 }
 
-/// Canvas::width shapes an unconstrained line. Draw that layout again at the measured position
-/// wherever it fits, even when the same words appear in columns of different widths.
+/// Shares the measured line between columns of different widths.
 pub fn label(canvas: &mut Canvas, words: &str, area: Rect, style: Style, ink: Color) -> f32 {
-    const MEASURED: f32 = 100_000.0;
-    let width = canvas.width(words, style);
-    if width > area.w {
-        canvas.text(words, area, style, ink);
-    } else {
-        let x = match style.align {
-            Align::Left => area.x,
-            Align::Right => area.right() - width,
-            Align::Center => area.center().x - width / 2.0,
-        };
-        canvas.text(words, Rect { x, w: MEASURED, ..area }, style.aligned(Align::Left).keeping(Keep::Start), ink);
-    }
-    width
+    canvas.label(words, area, style, ink)
 }
 
 /// A text that ends at the right side of the area. Gives its width.

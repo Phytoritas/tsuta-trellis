@@ -122,6 +122,8 @@ pub struct Sheet {
     glided: Option<Instant>,
     /// It was opened before, so its choices are worth keeping while it closes.
     was_open: bool,
+    prepared: usize,
+    next_column: Option<Instant>,
 }
 
 impl Sheet {
@@ -377,6 +379,42 @@ impl Sheet {
         (self.editing, self.misread, self.loaded) = (false, false, None);
     }
 
+    /// After the opening animation, let DirectWrite shape one column between
+    /// turns. The ordinary layout cache lasts until the sheet cools. A scratch
+    /// sheet has no layers or orders and cannot change selection or load files.
+    fn prepare_column(&mut self, cx: &mut Cx) {
+        let Some(at) = self.next_column else { return };
+        if cx.now < at {
+            cx.orders.wake_at(at);
+            return;
+        }
+        self.next_column = None;
+        if cx.state.power.as_ref().is_some_and(|power| power.saving) {
+            return;
+        }
+        let columns = [Zone::Branches, Zone::List, Zone::Details];
+        let sections = &Section::ALL[1..];
+        if !self.vine.is_moving() && self.grab.is_none() {
+            let section = sections[self.prepared / columns.len()];
+            if section != self.section {
+                let zone = columns[self.prepared % columns.len()];
+                let mut draft = Sheet { section, frame: self.frame, ..Default::default() };
+                draft.gather(&cx.view);
+                draft.lay_columns(cx.canvas, &cx.view);
+                let stage = layers::Stage::without_window(&cx.canvas.device, cx.scale);
+                stage.painted(cx.canvas, 1.0, 1.0, |canvas| {
+                    draft.paint_zone(zone, canvas, &cx.view, cx.view.area);
+                });
+            }
+            self.prepared += 1;
+        }
+        if self.prepared < sections.len() * columns.len() {
+            let at = cx.now + Duration::from_millis(30);
+            self.next_column = Some(at);
+            cx.orders.wake_at(at);
+        }
+    }
+
     /// Asks workers for what the shown part needs.
     fn fetch(&mut self, cx: &mut Cx) {
         match self.section {
@@ -458,6 +496,11 @@ impl Panel for Sheet {
         } else {
             self.open(section, cx);
         }
+        if new {
+            let at = cx.now + Duration::from_millis(250);
+            self.next_column = Some(at);
+            cx.orders.wake_at(at);
+        }
         self.was_open = true;
         if cx.view.part == Part::Notes {
             (self.focus, self.by_keys) = (Some(Spot::Line(Line::NewTodo)), false);
@@ -474,6 +517,7 @@ impl Panel for Sheet {
 
     fn closing(&mut self, cx: &mut Cx) -> Duration {
         self.keep_todo(cx);
+        self.next_column = None;
         self.grab = None;
         parts::vanish(cx.stage)
     }
@@ -552,6 +596,7 @@ impl Panel for Sheet {
 
     fn woke(&mut self, cx: &mut Cx) {
         self.keep_time(cx);
+        self.prepare_column(cx);
     }
 
     fn done(&mut self, result: Box<dyn Any + Send>, cx: &mut Cx) {

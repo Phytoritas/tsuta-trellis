@@ -133,6 +133,7 @@ struct Held {
 }
 
 /// A drawing that was made once and is copied from then on.
+#[derive(Clone)]
 struct Stamp {
     bitmap: ID2D1Bitmap1,
     used: u64,
@@ -183,9 +184,9 @@ pub struct Canvas {
     language: trellis_words::Language,
     family: HSTRING,
     fixed_family: HSTRING,
-    title: Option<Fonts>,
+    title: Option<Rc<Fonts>>,
     /// Stands in for the font of Korean screens where that is not installed.
-    brought: Option<Fonts>,
+    brought: Option<Rc<Fonts>>,
     formats: HashMap<(u32, Weight, bool, bool), Rc<Format>>,
     layouts: HashMap<u64, Rc<Layout>>,
     advances: HashMap<Letter, f32>,
@@ -263,6 +264,34 @@ impl Canvas {
                 softened: HashMap::new(),
                 aside: None,
             })
+        }
+    }
+
+    /// A short-lived drawing on the same device can share the shadow masks.
+    /// Its other images and text layouts go away with the drawing.
+    pub fn draft(&self) -> Canvas {
+        Canvas {
+            device: self.device.clone(),
+            context: self.context.clone(),
+            brush: self.brush.clone(),
+            round_ends: self.round_ends.clone(),
+            figures: self.figures.clone(),
+            scale: self.scale,
+            frame: self.frame,
+            language: self.language,
+            family: self.family.clone(),
+            fixed_family: self.fixed_family.clone(),
+            title: self.title.clone(),
+            brought: self.brought.clone(),
+            formats: self.formats.clone(),
+            layouts: HashMap::new(),
+            advances: HashMap::new(),
+            icons: HashMap::new(),
+            pictures: HashMap::new(),
+            grain: self.grain.clone(),
+            emblems: HashMap::new(),
+            softened: self.softened.clone(),
+            aside: None,
         }
     }
 
@@ -774,7 +803,7 @@ const PIXELS: D2D1_PIXEL_FORMAT =
 impl Canvas {
     /// The font for texts in a [Style::titled] style. It stays in memory and nothing is installed.
     pub fn use_title_font(&mut self, bytes: &'static [u8]) -> Result<()> {
-        self.title = Some(Fonts::new(&self.device.dwrite, &[FontFile::Plain(bytes)])?);
+        self.title = Some(Rc::new(Fonts::new(&self.device.dwrite, &[FontFile::Plain(bytes)])?));
         self.forget_text();
         Ok(())
     }
@@ -792,7 +821,7 @@ impl Canvas {
     /// Writes Korean screens in a font that came with the program. Meant for a PC without
     /// [Canvas::has_korean_font]. Letters it lacks come from the fonts of Windows, one by one.
     pub fn use_korean_font(&mut self, files: &[FontFile]) -> Result<()> {
-        self.brought = Some(Fonts::new(&self.device.dwrite, files)?);
+        self.brought = Some(Rc::new(Fonts::new(&self.device.dwrite, files)?));
         self.forget_text();
         Ok(())
     }
@@ -1030,12 +1059,7 @@ impl Canvas {
             return;
         }
         let (soft, density) = Softened::new(source, (radius + shade.grow).max(0.0), shade.blur, self.scale);
-        if !self.softened.contains_key(&soft) {
-            let Ok(bitmap) = self.soften(soft) else {
-                return;
-            };
-            self.softened.insert(soft, Stamp { bitmap, used: 0 });
-        }
+        self.prepare_mask(soft);
         let Some(stamp) = self.softened.get_mut(&soft) else {
             return;
         };
@@ -1085,6 +1109,28 @@ impl Canvas {
                 let corner = Rect::new(x, y, side, side);
                 self.masked(corner, 1.0, None, Some(hole.clone()), |canvas| draw(canvas, corner));
             }
+        }
+    }
+
+    /// Build the reusable mask for a large pane without drawing it or making a window.
+    pub fn prepare_shade(&mut self, scale: f32, radius: f32, shade: Shade) {
+        if shade.color.a > 0.0 {
+            // Softened caps both axes as soon as the middle can be stretched.
+            let large = Rect::new(0.0, 0.0, UNLIMITED, UNLIMITED);
+            let (soft, _) = Softened::new(large, (radius + shade.grow).max(0.0), shade.blur, scale);
+            let had_context = self.aside.is_some();
+            self.prepare_mask(soft);
+            if !had_context {
+                self.aside = None;
+            }
+        }
+    }
+
+    fn prepare_mask(&mut self, soft: Softened) {
+        if !self.softened.contains_key(&soft)
+            && let Ok(bitmap) = self.soften(soft)
+        {
+            self.softened.insert(soft, Stamp { bitmap, used: self.frame });
         }
     }
 
@@ -1391,6 +1437,28 @@ impl Canvas {
         layout.cut
     }
 
+    /// A single measured line, shared across widths whenever it fits. Returns its uncut width.
+    pub fn label(&mut self, text: &str, area: Rect, style: Style, value: Color) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        let Some(line) = self.layout(text, style.measured(), UNLIMITED, false) else {
+            return 0.0;
+        };
+        if line.width > area.w {
+            self.text(text, area, style, value);
+        } else {
+            let x = match style.align {
+                Align::Left => area.x,
+                Align::Right => area.right() - line.width,
+                Align::Center => area.center().x - line.width / 2.0,
+            };
+            let y = area.y + (area.h - style.line_height()) / 2.0;
+            self.draw_layout(&line, Point { x, y }, value);
+        }
+        line.width
+    }
+
     /// Several lines from the top of the area. Returns their height.
     pub fn paragraph(&mut self, text: &str, area: Rect, style: Style, value: Color) -> f32 {
         let Some(layout) = self.layout(text, style, area.w, true) else {
@@ -1602,13 +1670,13 @@ impl Canvas {
     }
 
     fn format(&mut self, style: Style) -> Result<Rc<Format>> {
-        let title = self.title.as_ref().filter(|_| style.titled);
+        let title = self.title.as_deref().filter(|_| style.titled);
         let key = (style.size.to_bits(), style.weight, style.fixed, title.is_some());
         if let Some(format) = self.formats.get(&key) {
             return Ok(format.clone());
         }
         let korean = self.language == trellis_words::Language::Korean;
-        let brought = title.or(self.brought.as_ref().filter(|_| korean && !style.fixed));
+        let brought = title.or(self.brought.as_deref().filter(|_| korean && !style.fixed));
         let family = match brought {
             Some(fonts) => fonts.family(),
             None if style.fixed => &self.fixed_family,
