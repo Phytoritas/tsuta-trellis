@@ -31,4 +31,32 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- --deny warnings
-      - run: cargo test --workspace --locked --no-fail-fast
+      - name: Test the workspace
+        run: |
+          # Win draws offscreen with WARP. The card meter also tests the case without a GPU.
+          # Only omit tests whose Windows service or desktop is missing in this session.
+          $filters = @()
+          function Skip-Test([string] $Test, [string] $Reason) {
+            Write-Host "Skipping $Test because $Reason."
+            $script:filters += '--skip', $Test
+          }
+          $session = (Get-Process -Id $PID).SessionId
+          if (!(Get-Process -Name explorer -ErrorAction Ignore | Where-Object SessionId -eq $session)) {
+            Skip-Test a_flash_is_a_call_for_attention 'the desktop has no taskbar for FlashWindowEx'
+            Skip-Test the_lists_of_open_things_can_be_read 'the desktop has no Explorer shell windows'
+            Skip-Test services_start_and_stop_one_by_one 'the listeners need the interactive Windows shell'
+          }
+          if (!(Get-Process -Name dwm -ErrorAction Ignore | Where-Object SessionId -eq $session)) {
+            Skip-Test a_small_picture_of_a_window_knows_its_size 'DWM thumbnails need a composed desktop'
+            Skip-Test our_windows_leave_recordings_in_sharing_mode 'display affinity requires DWM'
+          }
+          if ((Get-Service AudioEndpointBuilder -ErrorAction Ignore).Status -ne 'Running') {
+            Skip-Test the_state_of_the_sound_is_told_at_the_start 'endpoint notifications need Windows audio services'
+            if ($filters -notcontains 'services_start_and_stop_one_by_one') {
+              Skip-Test services_start_and_stop_one_by_one 'the sound listener needs Windows audio services'
+            }
+          }
+          if (!(Test-Path -LiteralPath 'Registry::HKEY_CLASSES_ROOT\CLSID\{870af99c-171d-4f9e-af0d-e63df40c2bc9}')) {
+            Skip-Test windows_still_knows_the_function_that_chooses_an_output 'the Windows audio policy class is absent'
+          }
+          cargo test --workspace --locked --no-fail-fast -- @filters

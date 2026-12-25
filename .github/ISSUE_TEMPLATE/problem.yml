@@ -1,20 +1,31 @@
 name: Something goes wrong
-description: Tsuta Trellis does something it should not, or fails to do something it should.
+description: Report a problem with Tsuta Win or Tsuta Trellis.
 labels: [bug]
 body:
+  - type: dropdown
+    id: program
+    attributes:
+      label: Where did it happen?
+      options:
+        - Tsuta Win
+        - Tsuta Trellis
+        - Both programs
+        - Setup or removal
+    validations:
+      required: true
   - type: textarea
     id: what
     attributes:
       label: What happens, and what did you expect?
-      description: The steps that lead there help most. A picture is welcome.
+      description: Please include the steps and the screen name. Hide private information in any pictures.
     validations:
       required: true
   - type: input
     id: version
     attributes:
-      label: Version of Tsuta Trellis
-      description: It stands at the bottom of the settings.
-      placeholder: "0.1.0"
+      label: Version of the program
+      description: Look under Properties → Details on the executable file.
+      placeholder: "0.2.0"
     validations:
       required: true
   - type: input
@@ -27,5 +38,5 @@ body:
     id: log
     attributes:
       label: Crash log
-      description: After a crash, the file %APPDATA%\Tsuta Trellis\crash.txt describes it. Please remove private paths before you paste it.
+      description: After a Trellis crash, the file %APPDATA%\Tsuta Trellis\crash.txt describes it. Please remove private paths before you paste it.
       render: text
