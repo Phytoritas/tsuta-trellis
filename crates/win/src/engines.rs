@@ -862,7 +862,7 @@ impl Engines {
                     let known = |pin: &Pin| pin.name == name || pin.target.key().ends_with("tsuta-trellis.exe");
                     if !pins.iter().any(known) {
                         let target = Target::File(program.clone());
-                        pins.insert(0, Pin { name, target, arguments: String::new(), folder: None });
+                        pins.insert(0, Pin { name, target, window_id: None, arguments: String::new(), folder: None });
                     }
                 }
                 self.pins = pins.clone();

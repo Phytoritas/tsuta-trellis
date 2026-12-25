@@ -7,6 +7,9 @@
 //! change many times per second, so refresh those on attention and program changes.
 
 mod pictures;
+mod trace;
+
+use trace::trace;
 
 use crate::counts::{Woke, woke};
 use crate::pump::{Ear, Listener, Pump, lock};
@@ -22,7 +25,7 @@ use windows::Win32::System::Ole::{
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{Interface, Result, w};
+use windows::core::{BOOL, Interface, Result, w};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TrayState {
@@ -100,7 +103,11 @@ impl Tray {
     pub(crate) fn start(sink: Sink, trouble: Trouble) -> std::io::Result<Tray> {
         let check = Check::default();
         let shared = check.clone();
-        let make = move |window| Keeper::new(window, sink, shared);
+        let make = move |window| {
+            trace(format_args!("starting"));
+            Keeper::new(window, sink, shared)
+                .inspect_err(|e| trace(format_args!("start failed {:?}", e.code())))
+        };
         Pump::start("tray", Ear::Broadcasts, make, trouble).map(|pump| Tray(pump, check))
     }
 
@@ -115,6 +122,9 @@ impl Tray {
 /// Icons of programs, and those of Windows itself with the arrow among them.
 const ICON: &str = "NotifyItemIcon";
 const OWN: &str = "SystemTrayIcon";
+const CHEVRON: &str = "SystemTray.ChevronIconView";
+const NOTIFY: &str = "SystemTray.NotifyIconView";
+const VIEW: &str = "SystemTray.IconView";
 
 /// A program needs a moment to answer a press with another picture.
 const ANSWER: Duration = Duration::from_millis(400);
@@ -139,6 +149,8 @@ struct Keeper {
     told: Option<TrayState>,
     read_at: Option<Instant>,
     between: Duration,
+    retries: u8,
+    pressed: bool,
 }
 
 struct Known {
@@ -154,8 +166,10 @@ impl Keeper {
             let automation: IUIAutomation =
                 CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
             let request = automation.CreateCacheRequest()?;
+            request.SetTreeFilter(&automation.RawViewCondition()?)?;
             for property in [
                 UIA_NamePropertyId,
+                UIA_ClassNamePropertyId,
                 UIA_AutomationIdPropertyId,
                 UIA_BoundingRectanglePropertyId,
             ] {
@@ -164,7 +178,16 @@ impl Keeper {
             let id = |id: &str| {
                 automation.CreatePropertyCondition(UIA_AutomationIdPropertyId, &id.into())
             };
-            let either = automation.CreateOrCondition(&id(ICON)?, &id(OWN)?)?;
+            let class = |name: &str| {
+                automation.CreatePropertyCondition(UIA_ClassNamePropertyId, &name.into())
+            };
+            let either = automation.CreateOrConditionFromNativeArray(&[
+                Some(id(ICON)?),
+                Some(id(OWN)?),
+                Some(class(CHEVRON)?),
+                Some(class(NOTIFY)?),
+                Some(class(VIEW)?),
+            ])?;
             (automation, request, either)
         };
         let mut keeper = Keeper {
@@ -182,6 +205,8 @@ impl Keeper {
             told: None,
             read_at: None,
             between: BETWEEN.0,
+            retries: 0,
+            pressed: false,
         };
         keeper.begin();
         Ok(keeper)
@@ -190,6 +215,7 @@ impl Keeper {
     fn begin(&mut self) {
         self.taskbar = unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.unwrap_or_default();
         self.home = None;
+        self.retries = 3;
         self.read_after(ANSWER);
     }
 
@@ -209,7 +235,10 @@ impl Keeper {
         self.read_at = Some(Instant::now());
         let old: Vec<_> = self.known.iter().map(|known| known.print).collect();
         // While the Explorer starts there is nothing to read. It tells when it is done.
-        let found = self.find().is_ok();
+        let found = self
+            .find()
+            .inspect_err(|e| trace(format_args!("find failed {:?}", e.code())))
+            .is_ok();
         if !found {
             (self.known, self.arrow) = (Vec::new(), None);
             self.home = None;
@@ -227,6 +256,27 @@ impl Keeper {
             icons: self.known.iter().map(|known| known.icon.clone()).collect(),
             hidden: self.arrow.is_some(),
         };
+        trace(format_args!(
+            "visible={} icons={} pictures={} arrow={} retries={}",
+            unsafe { IsWindowVisible(self.taskbar) }.as_bool(),
+            state.icons.len(),
+            state.icons.iter().filter(|i| i.picture.is_some()).count(),
+            state.hidden,
+            self.retries
+        ));
+        if self.pressed || matches!(self.retries, 1 | 3) {
+            self.pressed = false;
+            trace::inventory(&self.automation, self.taskbar);
+        }
+        // TaskbarCreated can precede the XAML island and the return of tray clients.
+        if state.icons.is_empty() && !state.hidden && self.retries != 0 {
+            self.retries -= 1;
+            self.home = None;
+            self.taskbar = unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.unwrap_or_default();
+            self.read_after(Duration::from_millis(1200));
+        } else {
+            self.retries = 0;
+        }
         if self.told.as_ref() != Some(&state) {
             self.told = Some(state.clone());
             (self.sink)(Event::Tray(state));
@@ -243,48 +293,76 @@ impl Keeper {
         {
             return Ok(found);
         }
-        unsafe {
-            let found = below(&self.automation.ElementFromHandle(self.taskbar)?)?;
-            let walker = self.automation.RawViewWalker()?;
-            let home = found
-                .GetElement(0)
-                .and_then(|first| walker.GetParentElement(&first));
-            self.home = home.ok();
-            Ok(found)
+        // A hidden native parent may omit its XAML children from the UIA tree.
+        // Ask their own providers directly before concluding that the tray is empty.
+        let mut result = Err(windows::core::Error::from(E_FAIL));
+        for root in std::iter::once(self.taskbar).chain(islands(self.taskbar)) {
+            let part = unsafe { self.automation.ElementFromHandle(root) };
+            result = part.as_ref().map_err(Clone::clone).and_then(below);
+            let count = result
+                .as_ref()
+                .map(|found| unsafe { found.Length() }.unwrap_or_default());
+            trace(format_args!(
+                "parent={} buttons={:?}",
+                root == self.taskbar,
+                count.map_err(|e| e.code())
+            ));
+            if count.unwrap_or_default() > 0 {
+                // Keep the whole island. The arrow and promoted icons can have different parents.
+                self.home = part.ok();
+                break;
+            }
         }
+        result
     }
 
     fn find(&mut self) -> Result<()> {
         let mut icons: Vec<(IUIAutomationElement, Rect)> = Vec::new();
-        let mut own: Vec<(IUIAutomationElement, Rect)> = Vec::new();
+        let mut own = Vec::new();
         let found = self.search()?;
+        let mut arrow = None;
+        let mut empty = 0;
         unsafe {
             for index in 0..found.Length()? {
-                let button = found.GetElement(index)?;
-                let area = Rect::from(button.CachedBoundingRectangle()?);
-                if !area.is_empty() {
-                    let is_icon = button.CachedAutomationId()? == ICON;
-                    if is_icon { &mut icons } else { &mut own }.push((button, area));
+                let Ok(button) = found.GetElement(index) else {
+                    continue;
+                };
+                let area = Rect::from(button.CachedBoundingRectangle().unwrap_or_default());
+                empty += usize::from(area.is_empty());
+                let id = String::from_utf16_lossy(&button.CachedAutomationId().unwrap_or_default());
+                let class = String::from_utf16_lossy(&button.CachedClassName().unwrap_or_default());
+                let name = String::from_utf16_lossy(&button.CachedName().unwrap_or_default());
+                match role(&id, &class, &name) {
+                    Role::Icon => icons.push((button, area)),
+                    Role::Arrow => arrow = Some(button),
+                    Role::System if !area.is_empty() => own.push((button, area)),
+                    Role::System => {}
                 }
             }
         }
-        icons.sort_by_key(|(_, area)| area.left);
-        own.sort_by_key(|(_, area)| area.left);
-        // The arrow stands before all icons. The next one of Windows comes behind them.
-        let first = icons.first().map(|(_, area)| area.left);
-        self.arrow = own
-            .into_iter()
-            .next()
-            .filter(|(button, area)| match first {
-                Some(first) => area.left < first,
-                None => is_arrow(button),
-            })
-            .map(|(button, _)| button);
+        trace(format_args!("empty rectangles={empty}"));
+        // Hidden buttons can still be invoked. With no coordinates keep provider order
+        // and use a generic icon (or the last picture) until Explorer draws them.
+        if icons.iter().all(|(_, area)| !area.is_empty()) {
+            icons.sort_by_key(|(_, area)| area.left);
+        }
+        self.arrow = arrow.or_else(|| {
+            let first = icons
+                .iter()
+                .filter(|(_, area)| !area.is_empty())
+                .map(|(_, area)| area.left)
+                .min()?;
+            own.into_iter()
+                .min_by_key(|(_, area)| area.left)
+                .filter(|(_, area)| area.left < first)
+                .map(|(button, _)| button)
+        });
         let print = self.print(&icons);
         let old = std::mem::take(&mut self.known);
         for (index, (button, area)) in icons.iter().enumerate() {
             let id = unsafe { id_of(button) }.unwrap_or_default();
-            let name = String::from_utf16_lossy(&unsafe { button.CachedName() }?);
+            let name =
+                String::from_utf16_lossy(&unsafe { button.CachedName() }.unwrap_or_default());
             // The buttons overlap a little.
             let next = icons
                 .get(index + 1)
@@ -325,6 +403,9 @@ impl Keeper {
     /// What the taskbar draws around the icons. None while the pointer is over them, because then one of them has a
     /// light behind it.
     fn print(&self, icons: &[(IUIAutomationElement, Rect)]) -> Option<Print> {
+        if icons.iter().any(|(_, area)| area.is_empty()) {
+            return None;
+        }
         let (first, last) = (icons.first()?.1, icons.last()?.1);
         let whole = Rect {
             right: last.right,
@@ -348,8 +429,24 @@ impl Keeper {
             known.map(|known| known.button.clone())
         };
         let press = |button: &IUIAutomationElement| unsafe {
-            let pattern = button.GetCurrentPattern(UIA_InvokePatternId)?;
-            pattern.cast::<IUIAutomationInvokePattern>()?.Invoke()
+            if let Ok(pattern) = button.GetCurrentPattern(UIA_InvokePatternId)
+                && let Ok(invoke) = pattern.cast::<IUIAutomationInvokePattern>()
+            {
+                return invoke.Invoke();
+            }
+            if let Ok(pattern) = button.GetCurrentPattern(UIA_ExpandCollapsePatternId)
+                && let Ok(expand) = pattern.cast::<IUIAutomationExpandCollapsePattern>()
+            {
+                return if expand.CurrentExpandCollapseState()? == ExpandCollapseState_Expanded {
+                    expand.Collapse()
+                } else {
+                    expand.Expand()
+                };
+            }
+            button
+                .GetCurrentPattern(UIA_LegacyIAccessiblePatternId)?
+                .cast::<IUIAutomationLegacyIAccessiblePattern>()?
+                .DoDefaultAction()
         };
         match wish {
             TrayWish::Check => {
@@ -376,6 +473,12 @@ impl Keeper {
             TrayWish::Hidden => self.arrow.as_ref().map(press),
             TrayWish::Look | TrayWish::Check => unreachable!(),
         };
+        trace(format_args!(
+            "arrow press={} result={:?}",
+            *wish == TrayWish::Hidden,
+            done.as_ref().map(|r| r.as_ref().err().map(|e| e.code()))
+        ));
+        self.pressed = true;
         match done {
             Some(Ok(())) => self.read_after(ANSWER),
             // It is gone, or the taskbar was built anew.
@@ -398,11 +501,64 @@ impl Listener for Keeper {
     }
 }
 
-/// The arrow has no mark of its own, only its name.
-fn is_arrow(button: &IUIAutomationElement) -> bool {
-    let name = unsafe { button.CachedName() }.unwrap_or_default();
-    let name = String::from_utf16_lossy(&name);
-    name.contains("숨겨진") || name.to_lowercase().contains("hidden")
+fn class_of(window: HWND) -> String {
+    let mut letters = [0; 256];
+    let len = unsafe { GetClassNameW(window, &mut letters) };
+    String::from_utf16_lossy(&letters[..len as usize])
+}
+
+fn children(taskbar: HWND) -> Vec<HWND> {
+    unsafe extern "system" fn collect(child: HWND, out: LPARAM) -> BOOL {
+        unsafe { &mut *(out.0 as *mut Vec<HWND>) }.push(child);
+        BOOL(1)
+    }
+    let mut roots = Vec::new();
+    if !taskbar.is_invalid() {
+        let _ = unsafe {
+            EnumChildWindows(
+                Some(taskbar),
+                Some(collect),
+                LPARAM((&raw mut roots) as isize),
+            )
+        };
+    }
+    roots
+}
+
+fn islands(taskbar: HWND) -> impl Iterator<Item = HWND> {
+    children(taskbar).into_iter().filter(|child| {
+        matches!(
+            class_of(*child).as_str(),
+            "TrayNotifyWnd"
+                | "Windows.UI.Composition.DesktopWindowContentBridge"
+                | "Windows.UI.Input.InputSite.WindowClass"
+                | "Windows.UI.Core.CoreWindow"
+        )
+    })
+}
+
+#[derive(Debug, PartialEq)]
+enum Role {
+    Icon,
+    Arrow,
+    System,
+}
+
+fn role(id: &str, class: &str, name: &str) -> Role {
+    if class == CHEVRON {
+        Role::Arrow
+    } else if id == ICON || class == NOTIFY {
+        Role::Icon
+    } else if name.contains("숨겨진")
+        || name.to_lowercase().contains("hidden icons")
+        || name.to_lowercase().contains("overflow")
+    {
+        Role::Arrow
+    } else if class == VIEW && id.is_empty() && !name.is_empty() {
+        Role::Icon
+    } else {
+        Role::System
+    }
 }
 
 unsafe fn id_of(button: &IUIAutomationElement) -> Result<String> {
@@ -424,6 +580,17 @@ unsafe fn id_of(button: &IUIAutomationElement) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn promoted_icons_and_the_arrow_are_known_without_screen_coordinates() {
+        assert_eq!(role(ICON, VIEW, "hidden icons"), Role::Icon);
+        assert_eq!(role("", NOTIFY, "Probe"), Role::Icon);
+        assert_eq!(role("", VIEW, "Probe"), Role::Icon);
+        assert_eq!(role("", CHEVRON, ""), Role::Arrow);
+        assert_eq!(role(OWN, VIEW, "Show hidden icons"), Role::Arrow);
+        assert_eq!(role(OWN, VIEW, "숨겨진 아이콘 표시"), Role::Arrow);
+        assert_eq!(role(OWN, VIEW, "Network"), Role::System);
+    }
 
     #[test]
     fn check_only_on_a_changed_tray_or_a_failed_read() {

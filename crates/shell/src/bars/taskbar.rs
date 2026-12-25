@@ -1,6 +1,7 @@
 //! Hides the taskbar of Windows while ours takes its place, and brings it back whatever happens. Explorer
 //! keeps running all the time.
 
+use super::Mode;
 use crate::store;
 use crate::windows::Process;
 use serde::{Deserialize, Serialize};
@@ -104,9 +105,20 @@ pub(super) fn hide(home: &Path) -> io::Result<()> {
         .arg(home);
     watcher.creation_flags(CREATE_NO_WINDOW.0).spawn()?;
     bring_back_after_panic(home);
-    set_state(ABS_AUTOHIDE | ABS_ALWAYSONTOP);
-    show(&windows_of_taskbar(), false);
+    replace(Mode::Instead);
     Ok(())
+}
+
+/// A new Explorer has its own work area. Keep the original recovery note and watcher.
+pub(super) fn replace(mode: Mode) {
+    prepare(mode, set_state, || show(&windows_of_taskbar(), false));
+}
+
+fn prepare(mode: Mode, apply: impl FnOnce(u32), hide: impl FnOnce()) {
+    if mode == Mode::Instead {
+        apply(ABS_AUTOHIDE | ABS_ALWAYSONTOP);
+        hide();
+    }
 }
 
 /// Shows the taskbar again if it was hidden by us. Harmless when there is nothing to do.
@@ -192,6 +204,28 @@ mod tests {
     use super::*;
     use crate::store::TestFolder;
     use crate::windows::tests::TestWindow;
+
+    #[test]
+    fn a_fresh_explorer_releases_the_work_area_before_hiding() {
+        use std::cell::Cell;
+        let state = Cell::new(ABS_ALWAYSONTOP);
+        let hidden = Cell::new(false);
+        let apply = |mode| {
+            prepare(
+                mode,
+                |flags| state.set(flags),
+                || {
+                    assert_ne!(state.get() & ABS_AUTOHIDE, 0);
+                    hidden.set(true);
+                },
+            )
+        };
+        apply(Mode::Beside);
+        assert_eq!(state.get(), ABS_ALWAYSONTOP);
+        assert!(!hidden.get());
+        apply(Mode::Instead);
+        assert!(hidden.get());
+    }
 
     #[test]
     fn the_watcher_understands_its_task() {

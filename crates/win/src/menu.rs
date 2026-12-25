@@ -60,6 +60,7 @@ pub struct Popup {
     pressed: bool,
     scroll: f32,
     whole: f32,
+    pane: Rect,
 }
 
 impl Popup {
@@ -134,14 +135,17 @@ impl Panel for Popup {
         let area = match room.anchor.filter(|anchor| !bar.contains(anchor.center())) {
             // Below what was pressed in a screen, or above it when there is no room.
             Some(anchor) => {
+                let free = room.free();
                 let below = anchor.bottom() + 4.0;
-                let y = if below + height > room.work.bottom() - 8.0 { anchor.y - 4.0 - height } else { below };
+                let y = if below + height > free.bottom() - 8.0 { anchor.y - 4.0 - height } else { below };
                 let x = anchor.x.min(room.work.right() - width - 8.0).max(room.work.x + 8.0);
-                Rect::new(x, y.max(room.work.y + 8.0), width, height)
+                Rect::new(x, y.max(free.y + 8.0), width, height)
             }
             None => room.beside_bar(width, height, 6.0),
         };
-        parts::around(area)
+        let window = parts::around(area);
+        self.pane = area.moved(-window.x, -window.y);
+        window
     }
 
     fn manners(&self) -> Manners {
@@ -217,8 +221,9 @@ impl Panel for Popup {
         }
     }
 
-    fn holds(&self, _: Point) -> bool {
-        true
+    fn holds(&self, at: Point) -> bool {
+        // The shadow can span the entire bar when it is at the bottom.
+        self.pane.contains(at)
     }
 
     fn key(&mut self, key: Key, _: Mods, cx: &mut Cx) -> bool {
@@ -239,5 +244,24 @@ impl Panel for Popup {
             role: if item.command.is_some() { Role::Entry(item.ticked) } else { Role::Text },
         })
         .collect()
+    }
+}
+
+#[test]
+fn the_shadow_of_a_menu_passes_clicks_to_either_bar() {
+    let _turn = crate::words::speak(trellis_words::Language::Korean);
+    let mut state = crate::demo::state(false);
+    state.menu.items = vec![Item::note("Menu")];
+    let mut canvas = Canvas::new(tsuta_ui::graphics::Device::quick().unwrap()).unwrap();
+    let screen = Rect::new(0.0, 0.0, 1600.0, 900.0);
+    for at_bottom in [false, true] {
+        let bar = Rect::new(0.0, if at_bottom { 860.0 } else { 0.0 }, screen.w, 40.0);
+        let room = Room { screen, work: screen, bar, at_bottom, ..Room::default() };
+        let mut menu = Popup::default();
+        let window = menu.place(&room, &state, &mut canvas);
+        let at = Point { x: 800.0, y: if at_bottom { 880.0 } else { 35.0 } };
+        assert!(window.contains(at) && bar.contains(at));
+        assert!(!menu.holds(Point { x: at.x - window.x, y: at.y - window.y }));
+        assert!(menu.holds(menu.pane.center()));
     }
 }

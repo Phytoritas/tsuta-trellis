@@ -116,6 +116,14 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
 fn receive(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
     const DONE: Option<LRESULT> = Some(LRESULT(0));
     let heard = match message {
+        WM_WINDOWPOSCHANGING => {
+            let bar = HWND(unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } as *mut _);
+            if is_ours(bar) {
+                // Windows supplies a writable WINDOWPOS for the duration of this message.
+                keep_under(unsafe { &mut *(lparam.0 as *mut WINDOWPOS) }, bar);
+            }
+            return None;
+        }
         WM_NCHITTEST => {
             let mut at = halves(lparam);
             let _ = unsafe { ScreenToClient(window, &mut at) };
@@ -217,6 +225,27 @@ fn button(message: u32) -> Button {
         WM_MBUTTONDOWN | WM_MBUTTONUP => Button::Middle,
         _ => Button::Left,
     }
+}
+
+// Giving the keyboard to a panel can raise it again after show(). Keep its ground
+// behind the bar even when the user activates it a second time with the mouse.
+fn keep_under(move_to: &mut WINDOWPOS, bar: HWND) {
+    if !move_to.flags.contains(SWP_NOZORDER) && matches!(move_to.hwndInsertAfter, HWND_TOP | HWND_TOPMOST) {
+        move_to.hwndInsertAfter = bar;
+    }
+}
+
+#[test]
+fn activating_a_panel_keeps_the_bar_above_it() {
+    let bar = HWND(9 as *mut _);
+    for requested in [HWND_TOP, HWND_TOPMOST] {
+        let mut change = WINDOWPOS { hwndInsertAfter: requested, ..Default::default() };
+        keep_under(&mut change, bar);
+        assert_eq!(change.hwndInsertAfter, bar);
+    }
+    let mut position_only = WINDOWPOS { flags: SWP_NOZORDER, hwndInsertAfter: HWND_TOP, ..Default::default() };
+    keep_under(&mut position_only, bar);
+    assert_eq!(position_only.hwndInsertAfter, HWND_TOP);
 }
 
 fn is_ours(window: HWND) -> bool {
@@ -458,6 +487,7 @@ impl Frames for Glass {
 
     fn show(&mut self, frame: &mut Frame, _: Manners, under: Option<&Frame>) {
         let place = under.map_or(HWND_TOPMOST, |under| under.window);
+        unsafe { SetWindowLongPtrW(frame.window, GWLP_USERDATA, under.map_or(0, |bar| bar.window.0 as isize)) };
         let how = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
         let _ = unsafe { SetWindowPos(frame.window, Some(place), 0, 0, 0, 0, how) };
     }
@@ -482,6 +512,11 @@ impl Frames for Glass {
                 self.before = Destination::remember(front);
             }
             let _ = SetForegroundWindow(frame.window);
+            // Foreground promotion can bypass WM_WINDOWPOSCHANGING.
+            let bar = HWND(GetWindowLongPtrW(frame.window, GWLP_USERDATA) as *mut _);
+            if is_ours(bar) {
+                let _ = SetWindowPos(bar, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
         }
     }
 
