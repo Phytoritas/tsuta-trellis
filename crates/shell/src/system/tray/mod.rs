@@ -6,6 +6,7 @@
 //! Check its window before asking Explorer for the buttons. Their names and pictures can
 //! change many times per second, so refresh those on attention and program changes.
 
+mod overflow;
 mod pictures;
 mod trace;
 
@@ -56,6 +57,8 @@ pub enum TrayWish {
     Menu(String),
     /// The panel with the icons Windows hides.
     Hidden,
+    /// The arrow on the bar that was clicked, in desktop pixels.
+    HiddenAt { arrow: Rect, at_bottom: bool },
     /// Reads them again, because somebody looks or a program came or went.
     Look,
     /// Read again if the notification area changed, or if Explorer was unavailable.
@@ -151,6 +154,8 @@ struct Keeper {
     between: Duration,
     retries: u8,
     pressed: bool,
+    opening: Option<overflow::Opening>,
+    pending_arrow: Option<TrayWish>,
 }
 
 struct Known {
@@ -207,6 +212,8 @@ impl Keeper {
             between: BETWEEN.0,
             retries: 0,
             pressed: false,
+            opening: None,
+            pending_arrow: None,
         };
         keeper.begin();
         Ok(keeper)
@@ -215,6 +222,9 @@ impl Keeper {
     fn begin(&mut self) {
         self.taskbar = unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.unwrap_or_default();
         self.home = None;
+        self.arrow = None;
+        self.known.clear();
+        self.opening = None;
         self.retries = 3;
         self.read_after(ANSWER);
     }
@@ -269,7 +279,10 @@ impl Keeper {
             trace::inventory(&self.automation, self.taskbar);
         }
         // TaskbarCreated can precede the XAML island and the return of tray clients.
-        if state.icons.is_empty() && !state.hidden && self.retries != 0 {
+        if (state.icons.is_empty() || self.pending_arrow.is_some())
+            && !state.hidden
+            && self.retries != 0
+        {
             self.retries -= 1;
             self.home = None;
             self.taskbar = unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.unwrap_or_default();
@@ -281,86 +294,74 @@ impl Keeper {
             self.told = Some(state.clone());
             (self.sink)(Event::Tray(state));
         }
-    }
-
-    fn search(&mut self) -> Result<IUIAutomationElementArray> {
-        let below = |part: &IUIAutomationElement| unsafe {
-            part.FindAllBuildCache(TreeScope_Descendants, &self.either, &self.request)
-        };
-        if let Some(home) = &self.home
-            && let Ok(found) = below(home)
-            && unsafe { found.Length() }? > 0
+        if self.retries == 0
+            && let Some(wish) = self.pending_arrow.take()
+            && self.arrow.is_some()
         {
-            return Ok(found);
+            // Only retry a stale arrow once, never a program's action.
+            self.act(&wish, false);
         }
-        // A hidden native parent may omit its XAML children from the UIA tree.
-        // Ask their own providers directly before concluding that the tray is empty.
-        let mut result = Err(windows::core::Error::from(E_FAIL));
-        for root in std::iter::once(self.taskbar).chain(islands(self.taskbar)) {
-            let part = unsafe { self.automation.ElementFromHandle(root) };
-            result = part.as_ref().map_err(Clone::clone).and_then(below);
-            let count = result
-                .as_ref()
-                .map(|found| unsafe { found.Length() }.unwrap_or_default());
-            trace(format_args!(
-                "parent={} buttons={:?}",
-                root == self.taskbar,
-                count.map_err(|e| e.code())
-            ));
-            if count.unwrap_or_default() > 0 {
-                // Keep the whole island. The arrow and promoted icons can have different parents.
-                self.home = part.ok();
-                break;
-            }
-        }
-        result
     }
 
-    fn find(&mut self) -> Result<()> {
-        let mut icons: Vec<(IUIAutomationElement, Rect)> = Vec::new();
-        let mut own = Vec::new();
-        let found = self.search()?;
-        let mut arrow = None;
-        let mut empty = 0;
-        unsafe {
-            for index in 0..found.Length()? {
-                let Ok(button) = found.GetElement(index) else {
-                    continue;
-                };
+    fn search(&mut self) -> Result<Buttons<IUIAutomationElement>> {
+        let below = |part: &IUIAutomationElement| unsafe {
+            let found =
+                part.FindAllBuildCache(TreeScope_Descendants, &self.either, &self.request)?;
+            let count = found.Length()?;
+            let mut empty = 0;
+            let controls = (0..count).filter_map(|index| {
+                let button = found.GetElement(index).ok()?;
                 let area = Rect::from(button.CachedBoundingRectangle().unwrap_or_default());
                 empty += usize::from(area.is_empty());
                 let id = String::from_utf16_lossy(&button.CachedAutomationId().unwrap_or_default());
                 let class = String::from_utf16_lossy(&button.CachedClassName().unwrap_or_default());
                 let name = String::from_utf16_lossy(&button.CachedName().unwrap_or_default());
-                match role(&id, &class, &name) {
-                    Role::Icon => icons.push((button, area)),
-                    Role::Arrow => arrow = Some(button),
-                    Role::System if !area.is_empty() => own.push((button, area)),
-                    Role::System => {}
+                Some((role(&id, &class, &name), button, area))
+            });
+            let buttons = Buttons::from_controls(controls);
+            trace(format_args!(
+                "buttons={count} empty rectangles={empty} usable={}",
+                buttons.is_some()
+            ));
+            buttons.ok_or_else(|| windows::core::Error::from(E_FAIL))
+        };
+        // An apparently healthy provider may have lost all but the clock and network.
+        if let Some(home) = self.home.take()
+            && let Ok(buttons) = below(&home)
+        {
+            self.home = Some(home);
+            return Ok(buttons);
+        }
+        // A hidden native parent may omit its XAML children from the UIA tree.
+        // Ask their own providers directly before concluding that the tray is empty.
+        let mut last = windows::core::Error::from(E_FAIL);
+        for root in std::iter::once(self.taskbar).chain(islands(self.taskbar)) {
+            let part = unsafe { self.automation.ElementFromHandle(root) };
+            let result = part.as_ref().map_err(Clone::clone).and_then(below);
+            trace(format_args!(
+                "parent={} result={:?}",
+                root == self.taskbar,
+                result.as_ref().err().map(|e| e.code())
+            ));
+            match result {
+                Ok(buttons) => {
+                    // The arrow and promoted icons can have different parents.
+                    self.home = part.ok();
+                    return Ok(buttons);
                 }
+                Err(e) => last = e,
             }
         }
-        trace(format_args!("empty rectangles={empty}"));
-        // Hidden buttons can still be invoked. With no coordinates keep provider order
-        // and use a generic icon (or the last picture) until Explorer draws them.
-        if icons.iter().all(|(_, area)| !area.is_empty()) {
-            icons.sort_by_key(|(_, area)| area.left);
-        }
-        self.arrow = arrow.or_else(|| {
-            let first = icons
-                .iter()
-                .filter(|(_, area)| !area.is_empty())
-                .map(|(_, area)| area.left)
-                .min()?;
-            own.into_iter()
-                .min_by_key(|(_, area)| area.left)
-                .filter(|(_, area)| area.left < first)
-                .map(|(button, _)| button)
-        });
+        Err(last)
+    }
+
+    fn find(&mut self) -> Result<()> {
+        let Buttons { icons, arrow } = self.search()?;
+        self.arrow = arrow;
         let print = self.print(&icons);
         let old = std::mem::take(&mut self.known);
         for (index, (button, area)) in icons.iter().enumerate() {
-            let id = unsafe { id_of(button) }.unwrap_or_default();
+            let id = button_id(unsafe { id_of(button) });
             let name =
                 String::from_utf16_lossy(&unsafe { button.CachedName() }.unwrap_or_default());
             // The buttons overlap a little.
@@ -424,6 +425,10 @@ impl Keeper {
     }
 
     fn carry_out(&mut self, wish: &TrayWish) {
+        self.act(wish, true);
+    }
+
+    fn act(&mut self, wish: &TrayWish, may_retry: bool) {
         let button = |keeper: &Keeper, id: &str| {
             let known = keeper.known.iter().find(|known| known.icon.id == id);
             known.map(|known| known.button.clone())
@@ -466,38 +471,85 @@ impl Keeper {
         }
         // Only a press gives another program the right to come to the front.
         let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+        let opening = match *wish {
+            TrayWish::HiddenAt { arrow, at_bottom } => {
+                overflow::Opening::before_press(self.taskbar, arrow, at_bottom)
+            }
+            _ => None,
+        };
+        let arrow = matches!(wish, TrayWish::Hidden | TrayWish::HiddenAt { .. });
+        if arrow {
+            self.pending_arrow = None;
+            self.opening = None;
+        }
         let done = match wish {
             TrayWish::Press(id) => button(self, id).as_ref().map(press),
             TrayWish::Menu(id) => button(self, id)
                 .map(|button| unsafe { button.cast::<IUIAutomationElement3>()?.ShowContextMenu() }),
-            TrayWish::Hidden => self.arrow.as_ref().map(press),
+            TrayWish::Hidden | TrayWish::HiddenAt { .. } => self.arrow.as_ref().map(press),
             TrayWish::Look | TrayWish::Check => unreachable!(),
         };
         trace(format_args!(
-            "arrow press={} result={:?}",
-            *wish == TrayWish::Hidden,
+            "arrow press={} menu={} result={:?}",
+            arrow,
+            matches!(wish, TrayWish::Menu(_)),
             done.as_ref().map(|r| r.as_ref().err().map(|e| e.code()))
         ));
         self.pressed = true;
         match done {
-            Some(Ok(())) => self.read_after(ANSWER),
-            // It is gone, or the taskbar was built anew.
-            _ => self.begin(),
+            Some(Ok(())) => {
+                if let Some(opening) = opening {
+                    self.opening = Some(opening);
+                    // Give Explorer time to show and size the popup.
+                    unsafe { SetTimer(Some(self.window), 2, 65, None) };
+                }
+                self.read_after(ANSWER);
+            }
+            failed => {
+                if may_retry && arrow && stale(failed.as_ref()) {
+                    self.pending_arrow = Some(wish.clone());
+                }
+                self.begin();
+            }
         }
     }
 }
 
 impl Listener for Keeper {
-    fn message(&mut self, window: HWND, message: u32, _: WPARAM, _: LPARAM) -> Option<LRESULT> {
+    fn message(
+        &mut self,
+        window: HWND,
+        message: u32,
+        wparam: WPARAM,
+        _: LPARAM,
+    ) -> Option<LRESULT> {
         match message {
             WM_TIMER => {
-                let _ = unsafe { KillTimer(Some(window), 1) };
-                self.read();
+                let _ = unsafe { KillTimer(Some(window), wparam.0) };
+                if let Some(opening) = self.opening.take() {
+                    if let Some(popup) = opening.window() {
+                        opening.place(popup);
+                    } else if wparam.0 == 2 {
+                        // One last look on the usual refresh if the window has not appeared.
+                        self.opening = Some(opening);
+                    }
+                }
+                if wparam.0 == 1 {
+                    self.read();
+                }
             }
             _ if message == self.explorer_started => self.begin(),
             _ => return None,
         }
         Some(LRESULT(0))
+    }
+}
+
+fn stale(result: Option<&Result<()>>) -> bool {
+    match result {
+        None => true,
+        Some(Err(e)) => e.code().0 as u32 == UIA_E_ELEMENTNOTAVAILABLE,
+        Some(Ok(())) => false,
     }
 }
 
@@ -544,6 +596,47 @@ enum Role {
     System,
 }
 
+struct Buttons<T> {
+    icons: Vec<(T, Rect)>,
+    arrow: Option<T>,
+}
+
+impl<T> Buttons<T> {
+    fn from_controls(controls: impl Iterator<Item = (Role, T, Rect)>) -> Option<Self> {
+        let mut icons = Vec::new();
+        let mut own = Vec::new();
+        let mut arrow = None;
+        for (role, button, area) in controls {
+            match role {
+                Role::Icon => icons.push((button, area)),
+                Role::Arrow => arrow = Some(button),
+                Role::System if !area.is_empty() => own.push((button, area)),
+                Role::System => {}
+            }
+        }
+        if icons.is_empty() && arrow.is_none() {
+            return None;
+        }
+        // Hidden buttons can still be invoked. With no coordinates keep provider order
+        // and use a generic icon (or the last picture) until Explorer draws them.
+        if icons.iter().all(|(_, area)| !area.is_empty()) {
+            icons.sort_by_key(|(_, area)| area.left);
+        }
+        let arrow = arrow.or_else(|| {
+            let first = icons
+                .iter()
+                .filter(|(_, area)| !area.is_empty())
+                .map(|(_, area)| area.left)
+                .min()?;
+            own.into_iter()
+                .min_by_key(|(_, area)| area.left)
+                .filter(|(_, area)| area.left < first)
+                .map(|(button, _)| button)
+        });
+        Some(Self { icons, arrow })
+    }
+}
+
 fn role(id: &str, class: &str, name: &str) -> Role {
     if class == CHEVRON {
         Role::Arrow
@@ -559,6 +652,17 @@ fn role(id: &str, class: &str, name: &str) -> Role {
     } else {
         Role::System
     }
+}
+
+fn button_id(runtime: Result<String>) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    // Runtime IDs contain only numbers, minus signs and dots. An older click must
+    // never be routed to a different icon after the tray has been reordered.
+    runtime
+        .ok()
+        .filter(|id| !id.is_empty())
+        .unwrap_or_else(|| format!("temporary-{}", NEXT.fetch_add(1, Ordering::Relaxed)))
 }
 
 unsafe fn id_of(button: &IUIAutomationElement) -> Result<String> {
@@ -580,6 +684,48 @@ unsafe fn id_of(button: &IUIAutomationElement) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_vanished_provider_can_be_asked_again_but_a_completed_press_cannot() {
+        assert!(stale(None));
+        assert!(stale(Some(&Err(windows::core::HRESULT(
+            UIA_E_ELEMENTNOTAVAILABLE as i32
+        )
+        .into()))));
+        assert!(!stale(Some(&Err(E_ACCESSDENIED.into()))));
+        assert!(!stale(Some(&Ok(()))));
+    }
+
+    #[test]
+    fn empty_and_system_only_providers_do_not_hide_the_tray_island() {
+        let area = Rect::new(500, 0, 32, 32);
+        let clock = (role(OWN, VIEW, "Clock"), 1, area);
+        let network = (role(OWN, VIEW, "Network"), 2, area);
+        let arrow = (role("", CHEVRON, ""), 3, Rect::default());
+        let providers = [vec![], vec![clock, network], vec![arrow]];
+        let buttons = providers
+            .into_iter()
+            .find_map(|part| Buttons::from_controls(part.into_iter()))
+            .unwrap();
+        assert_eq!(buttons.arrow, Some(3));
+        assert!(buttons.icons.is_empty());
+        let icon = (role(ICON, VIEW, "Probe"), 4, Rect::default());
+        let buttons = Buttons::from_controls(std::iter::once(icon)).unwrap();
+        assert_eq!(buttons.icons, vec![(4, Rect::default())]);
+        assert!(buttons.arrow.is_none());
+    }
+
+    #[test]
+    fn unknown_runtime_ids_never_route_a_press_to_another_icon() {
+        let first = button_id(Err(E_FAIL.into()));
+        let second = button_id(Err(E_FAIL.into()));
+        let empty = button_id(Ok(String::new()));
+        let icons = [first, second.clone(), empty];
+        assert_eq!(icons.iter().position(|id| id == &second), Some(1));
+        assert_ne!(icons[1], icons[2]);
+        assert!(!icons.contains(&button_id(Err(E_FAIL.into()))));
+        assert_eq!(button_id(Ok("42.1".into())), "42.1");
+    }
 
     #[test]
     fn promoted_icons_and_the_arrow_are_known_without_screen_coordinates() {

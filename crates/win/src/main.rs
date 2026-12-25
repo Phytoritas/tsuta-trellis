@@ -37,6 +37,10 @@ fn main() -> ExitCode {
 
     let real = has("--appbar") || has("--replace-bar");
     let trial = has("--trial") || !real && (is_running("TaskbarGlass") || std::env::var_os("TSUTA_HOME").is_some());
+    if trial {
+        // Trial has no Bars service to finish a previous run's recovery.
+        tsuta_shell::bars::recover_taskbar(&home);
+    }
     let at_bottom = value("--edge").is_some_and(|edge| edge == "bottom");
     let options = Options {
         stand: if trial { Stand::Trial { at_bottom } } else { Stand::Reserved },

@@ -12,6 +12,7 @@ use crate::{assets, words};
 use std::any::Any;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
+use tsuta_shell::system::tray::TrayWish;
 use tsuta_shell::{Rect as Pixels, WindowId};
 use tsuta_ui::canvas::Canvas;
 use tsuta_ui::desk::Ground;
@@ -544,7 +545,13 @@ impl<F: Frames> Program<F> {
         self.settle();
     }
 
-    fn run(&mut self, command: Command, origin: Option<Origin>) {
+    fn run(&mut self, mut command: Command, origin: Option<Origin>) {
+        if let Command::Tray(TrayWish::Hidden) = &command
+            && let Some(Origin { site, anchor: Some(anchor) }) = origin
+            && let Some(site) = self.sites.get(site)
+        {
+            command = Command::Tray(TrayWish::HiddenAt { arrow: site.pixels(anchor), at_bottom: site.room.at_bottom });
+        }
         match command {
             Command::Open(screen, part) => self.open(screen, part, origin),
             Command::Toggle(screen, part) => {
