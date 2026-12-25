@@ -253,7 +253,9 @@ impl Moments {
         canvas.text(&leaf(&file.path), line(a), parts::strong().keeping(Keep::Ends), d.ink);
         let question = if let Some(folder) = folder {
             let name = leaf(folder);
-            canvas.stem(a.inset(2., 5.), &[b.inset(2., 5.)], Stem { width: STEM_WIDTH, ..Stem::BAND }, d.band);
+            // The edges face each other only in part, and the stem stays within that part.
+            let part = |r: Rect| Rect::new(r.x, b.y + 5., r.w, a.bottom() - b.y - 10.);
+            canvas.stem(part(a), &[part(b)], Stem { width: STEM_WIDTH, ..Stem::BAND }, d.band);
             canvas.round(b, 7., d.band);
             parts::sign(canvas, Icon::Folder, Rect::new(b.x + 6., b.y + 5., 24., 24.), d.warm);
             canvas.text(&name, line(b), parts::strong(), d.ink);

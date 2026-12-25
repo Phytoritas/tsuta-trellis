@@ -129,11 +129,6 @@ impl Moments {
         }
     }
 
-    /// Puts away what waits without asking. True when there was something.
-    pub(crate) fn defer(&mut self) -> bool {
-        !std::mem::take(&mut self.queue).is_empty()
-    }
-
     pub(crate) fn show(&mut self, m: Moment) {
         self.missed.retain(|known| *known != m);
         if let Some(ended) = &self.ended
