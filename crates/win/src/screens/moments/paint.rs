@@ -350,7 +350,7 @@ impl Moments {
     }
 
     pub(super) fn descriptions(&self, view: &View) -> Vec<Named> {
-        if quiet(view.state) || self.pane.is_empty() {
+        if hidden(view.state) || self.pane.is_empty() {
             return vec![];
         }
         let state = view.state;

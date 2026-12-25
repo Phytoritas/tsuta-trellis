@@ -50,6 +50,10 @@ pub struct Moments {
     pub queue: VecDeque<Moment>,
     /// Accessible from Recent actions. These do not block or reopen over the next arrival.
     pub(crate) missed: VecDeque<Moment>,
+    /// Quiet hours route arrivals to history even while the user is looking at it.
+    quiet: bool,
+    /// Live actions report Finished before Done. Reconnecting replays only Done.
+    trellis_finished: Option<u64>,
     pub works: Vec<Running>,
     pub deeds: Vec<(Id, Deed)>,
     pub(crate) folders: HashMap<String, PathBuf>,
@@ -73,20 +77,39 @@ impl Moments {
             .or_else(|| self.ended.as_ref().filter(|w| w.id == id && self.front() == Some(&Moment::Work(id))))
     }
 
+    /// Put away existing offers on entering quiet hours. Keep an open Recent actions pane.
+    pub(crate) fn quiet_hours(&mut self, on: bool) -> bool {
+        let began = on && !self.quiet;
+        self.quiet = on;
+        if !began {
+            return false;
+        }
+        let reading_history = self.front() == Some(&Moment::Deeds);
+        let changed = self.defer();
+        if reading_history {
+            self.show(Moment::Deeds);
+        }
+        changed
+    }
+
     /// History itself already survives in deeds. Never replay a hidden prompt on leaving quiet mode.
     pub(crate) fn defer(&mut self) -> bool {
         let changed = !self.queue.is_empty();
         while let Some(item) = self.queue.pop_front() {
-            if item != Moment::Deeds
-                && !self.missed.contains(&item)
-                && !self.ended.as_ref().is_some_and(|r| item == Moment::Work(r.id))
-            {
-                self.missed.push_front(item);
-            }
+            self.miss(item);
         }
-        self.missed.truncate(64);
         self.ended = None;
         changed
+    }
+
+    fn miss(&mut self, item: Moment) {
+        if item != Moment::Deeds
+            && !self.missed.contains(&item)
+            && !self.ended.as_ref().is_some_and(|r| item == Moment::Work(r.id))
+        {
+            self.missed.push_front(item);
+            self.missed.truncate(64);
+        }
     }
 
     pub(crate) fn offer(&mut self, file: Received) {
@@ -121,7 +144,10 @@ impl Moments {
     }
 
     pub(crate) fn enqueue(&mut self, m: Moment) {
-        if !self.queue.contains(&m) {
+        // Undo is the answer to a file action the user just took.
+        if self.quiet && m != Moment::Deeds {
+            self.miss(m);
+        } else if !self.queue.contains(&m) {
             if self.queue.len() >= 64 {
                 self.queue.remove(1);
             }
@@ -142,6 +168,9 @@ impl Moments {
     }
 
     pub(crate) fn update(&mut self, id: Id, work: Work) {
+        if let Id::Trellis(number) = id {
+            self.trellis_finished = (work.state == WorkState::Finished).then_some(number);
+        }
         if matches!(work.state, WorkState::Finished | WorkState::Failed) {
             self.missed.retain(|item| *item != Moment::Work(id));
             if let Some(index) = self.works.iter().position(|r| r.id == id) {
@@ -172,6 +201,7 @@ impl Moments {
     }
 
     pub(crate) fn forget_trellis(&mut self) {
+        self.trellis_finished = None;
         self.missed.retain(|m| !matches!(m, Moment::Work(Id::Trellis(_))));
         self.ended = self.ended.take().filter(|r| matches!(r.id, Id::Win(_)));
         self.queue.retain(|m| !matches!(m, Moment::Work(Id::Trellis(_))));
@@ -183,6 +213,14 @@ impl Moments {
     pub(crate) fn close_empty_history(&mut self) {
         if self.deeds.is_empty() && self.front() != Some(&Moment::Deeds) {
             self.queue.retain(|m| *m != Moment::Deeds);
+        }
+    }
+
+    pub(crate) fn trellis_deed(&mut self, deed: Deed) {
+        let live = self.trellis_finished.take_if(|id| *id == deed.id).is_some();
+        self.done(Id::Trellis(deed.id), deed);
+        if live || !self.quiet {
+            self.enqueue(Moment::Deeds);
         }
     }
 

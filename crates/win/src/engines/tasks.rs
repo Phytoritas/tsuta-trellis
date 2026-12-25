@@ -347,10 +347,7 @@ impl Engines {
                 }
                 moments.update(Id::Trellis(work.id), work);
             }
-            TrellisChange::Said(FromTrellis::Done(deed)) => {
-                moments.done(Id::Trellis(deed.id), deed);
-                moments.enqueue(Moment::Deeds);
-            }
+            TrellisChange::Said(FromTrellis::Done(deed)) => moments.trellis_deed(deed),
             TrellisChange::Said(FromTrellis::Undone { deed, worked }) => {
                 moments.deeds.retain(|(id, _)| *id != Id::Trellis(deed));
                 moments.close_empty_history();

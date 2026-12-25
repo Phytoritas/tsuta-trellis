@@ -171,6 +171,37 @@ fn undo_uses_the_owner_and_is_not_repeated() {
 }
 
 #[test]
+fn quiet_hours_allow_explicit_undo_and_view_of_a_missed_download() {
+    use tsuta_shell::system::quiet::Quiet;
+    for quiet in [Quiet::Priority, Quiet::Alarms] {
+        let mut d = DemoPane::new(None);
+        d.state.quiet = quiet;
+        let download = d.state.moments.front().unwrap().clone();
+        d.state.moments.queue.truncate(1);
+        d.state.moments.deeds.retain(|(id, _)| *id == Id::Trellis(3));
+        d.state.moments.quiet_hours(true);
+        d.state.apply(&Command::ShowMoment(Moment::Deeds));
+        d.shown.orders = Orders::default();
+        d.shown.place(&d.state, &mut d.canvas);
+        d.shown.ask(&d.state, &mut d.canvas, |panel, cx| panel.opened(cx));
+        assert!(!d.shown.orders.close);
+        let names = d.shown.panel.names(&d.shown.view(&d.state));
+        assert_eq!(names.len(), 4);
+        assert!(names[1].name.starts_with(words::take_back()));
+        assert!(names[2].name.starts_with(either("보기", "View")));
+        for button in &names[1..=2] {
+            assert_eq!(button.role, Role::Button);
+            let at = button.area.center();
+            d.pointer(Pointer::Down(at, Button::Left, 1));
+            d.pointer(Pointer::Up(at, Button::Left));
+        }
+        assert!(
+            matches!(&d.shown.orders.commands[..], [Command::UndoDeed(Id::Trellis(3)), Command::ShowMoment(m)] if *m == download)
+        );
+    }
+}
+
+#[test]
 fn opening_a_missed_reading_from_recent_actions_preserves_its_text() {
     let mut d = DemoPane::new(None);
     d.state.moments.defer();

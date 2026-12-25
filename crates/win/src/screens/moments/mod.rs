@@ -14,7 +14,7 @@ use crate::{
 };
 use std::time::{Duration, Instant};
 use trellis_files::api::{FileTime, ThumbnailKey};
-use tsuta_shell::{system::quiet::Quiet, workspace::link::WorkState};
+use tsuta_shell::workspace::link::WorkState;
 use tsuta_ui::{
     canvas::Canvas,
     geometry::{Point, Rect},
@@ -51,8 +51,9 @@ fn ended(r: &Running) -> bool {
     matches!(r.work.state, WorkState::Failed | WorkState::Finished)
 }
 
-fn quiet(s: &State) -> bool {
-    s.tidying.sharing || s.quiet != Quiet::Off || s.is_open(Screen::Select)
+// Windows quiet hours suppress automatic offers, never a visit to Recent actions.
+fn hidden(s: &State) -> bool {
+    s.tidying.sharing || s.is_open(Screen::Select)
 }
 
 #[derive(Default)]
@@ -82,7 +83,7 @@ impl Moments {
 
     fn use_button(&mut self, a: Act, cx: &mut Cx) {
         let m = &cx.view.state.moments;
-        if !self.enabled(a) || quiet(cx.state) || m.front() != self.current.as_ref() {
+        if !self.enabled(a) || hidden(cx.state) || m.front() != self.current.as_ref() {
             return;
         }
         match (a, m.front()) {
@@ -229,11 +230,11 @@ impl Panel for Moments {
     }
 
     fn backdrop(&self, view: &View) -> Backdrop {
-        if quiet(view.state) || self.pane.is_empty() { Backdrop::None } else { parts::pane_backdrop(view) }
+        if hidden(view.state) || self.pane.is_empty() { Backdrop::None } else { parts::pane_backdrop(view) }
     }
 
     fn opened(&mut self, cx: &mut Cx) {
-        if quiet(cx.state) || cx.state.moments.front().is_none() {
+        if hidden(cx.state) || cx.state.moments.front().is_none() {
             cx.orders.close();
             return;
         }
@@ -256,7 +257,7 @@ impl Panel for Moments {
         self.next = None;
         self.pressed = None;
         self.over = false;
-        if quiet(cx.state) {
+        if hidden(cx.state) {
             cx.stage.all.fade_to(0., Motion::AT_ONCE);
             return Duration::ZERO;
         }
@@ -267,7 +268,7 @@ impl Panel for Moments {
     }
 
     fn changed(&mut self, what: What, cx: &mut Cx) {
-        if quiet(cx.state) {
+        if hidden(cx.state) {
             cx.orders.close();
             return;
         }
@@ -303,7 +304,7 @@ impl Panel for Moments {
     }
 
     fn woke(&mut self, cx: &mut Cx) {
-        if quiet(cx.state) || cx.state.moments.front() != self.current.as_ref() {
+        if hidden(cx.state) || cx.state.moments.front() != self.current.as_ref() {
             return;
         }
         if self.expires.is_some_and(|deadline| deadline <= cx.now) {
@@ -321,7 +322,7 @@ impl Panel for Moments {
     }
 
     fn paint(&mut self, canvas: &mut Canvas, area: Rect, view: &View) {
-        if !self.pane.is_empty() && !quiet(view.state) {
+        if !self.pane.is_empty() && !hidden(view.state) {
             self.draw(canvas, area, view)
         }
     }
