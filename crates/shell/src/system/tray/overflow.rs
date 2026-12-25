@@ -27,6 +27,11 @@ impl Opening {
     }
 
     pub fn window(&self) -> Option<HWND> {
+        Self::find(self.process, true)
+    }
+
+    /// Even when folded, Explorer can keep the buttons in the XAML island.
+    pub fn find(process: u32, visible: bool) -> Option<HWND> {
         for class in [
             w!("TopLevelWindowForOverflowXamlIsland"),
             w!("NotifyIconOverflowWindow"),
@@ -36,8 +41,8 @@ impl Opening {
                 if window.is_invalid() {
                     break;
                 }
-                if process_of(window) == self.process
-                    && unsafe { IsWindowVisible(window) }.as_bool()
+                if process_of(window) == process
+                    && (!visible || unsafe { IsWindowVisible(window) }.as_bool())
                 {
                     return Some(window);
                 }

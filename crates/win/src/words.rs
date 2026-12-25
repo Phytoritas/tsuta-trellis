@@ -87,6 +87,9 @@ words! {
     alerts: "알림", "Notifications";
     sharing: "공유 중", "Sharing";
     hidden_icons: "숨겨진 아이콘", "Hidden icons";
+    tray_pins: "표시줄에 고정", "Pinned to the bar";
+    windows_tray: "Windows에서 숨겨진 아이콘 보기", "Show hidden icons in Windows";
+    tray_missing: "아이콘을 확인하는 중", "Checking for icons";
     tidy: "창 정리", "Tidy windows";
 
     // Menus.

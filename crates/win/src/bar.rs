@@ -45,7 +45,7 @@ pub enum Piece {
     Processor,
     Memory,
     Graphics,
-    /// The icons Windows hides.
+    /// The list of hidden and pinned icons.
     More,
     /// An icon of a program without a window, by its name in [State::tray].
     Tray(String),
@@ -189,18 +189,30 @@ impl Bar {
     fn lay_out(&self, canvas: &mut Canvas, view: &View) -> (Vec<Spot>, Vec<String>) {
         let room = view.area;
         let apps = self.apps(view);
+        let icons = if self.slim { Vec::new() } else { view.state.tray_pins() };
         // When it gets narrow, the parts that say the least go first.
         for less in 0.. {
             let mut parts = if self.slim { Vec::new() } else { left(canvas, view.state, less) };
-            let right = self.right(canvas, view, less);
             let begin = parts.last().map_or(room.x, |(_, body)| body.right()) + FREE;
-            let end = right.first().map_or(room.right(), |(_, body)| body.x) - FREE;
             let lead = if self.slim { APP } else { APP + START_PITCH };
+            let edge = |right: &[(Piece, Rect)]| right.first().map_or(room.right(), |(_, body)| body.x) - FREE;
+            let mut right = self.right(canvas, view, less, &icons);
+            // Keep every pin while there is room. On the narrowest layout
+            // the rest are still reachable through the arrow.
+            if less == LEAST && !self.slim {
+                let needed = begin + lead + apps.len().min(SEEN).saturating_sub(1) as f32 * APP_PITCH.0;
+                let missing = needed - edge(&right);
+                if missing > 0.0 && !icons.is_empty() {
+                    let keep = icons.len().saturating_sub((missing / PITCH).ceil() as usize);
+                    right = self.right(canvas, view, less, &icons[..keep]);
+                }
+            }
+            let end = edge(&right);
             let half = (room.center().x - begin).min(end - room.center().x);
             let steps = apps.len().saturating_sub(1).max(1) as f32;
             let pitch = ((half * 2.0 - lead) / steps).floor().clamp(APP_PITCH.0, APP_PITCH.1);
             let fits = ((end - begin - lead) / pitch + 1.0).max(0.0) as usize;
-            if less < LEAST && fits < apps.len().min(SEEN) {
+            if less < LEAST && (fits < apps.len().min(SEEN) || end < begin + lead) {
                 continue;
             }
             // One place is for the sign that opens the rest.
@@ -235,7 +247,7 @@ impl Bar {
     }
 
     /// From the end to the gauges, given from the left.
-    fn right(&self, canvas: &mut Canvas, view: &View, less: usize) -> Vec<(Piece, Rect)> {
+    fn right(&self, canvas: &mut Canvas, view: &View, less: usize, icons: &[&TrayIcon]) -> Vec<(Piece, Rect)> {
         let state = view.state;
         let around = |middle: f32, width: f32| Rect::new(middle - width / 2.0, 0.0, width, BAR_HEIGHT);
         let bell = view.area.right() - EDGE - SIGN / 2.0;
@@ -261,13 +273,13 @@ impl Bar {
             x -= PITCH;
         }
         x -= 4.0;
-        for icon in state.tray[..tray_room(view.area.w, less).min(state.tray.len())].iter().rev() {
+        for icon in icons.iter().rev() {
             parts.push((Piece::Tray(icon.id.clone()), around(x, 16.0)));
             x -= PITCH;
         }
         // The group before begins a little behind the last sign.
         x += PITCH / 2.0;
-        if state.hides_icons {
+        if state.hides_icons || !state.tray.is_empty() {
             parts.push((Piece::More, around(x - PITCH / 2.0, 13.0)));
             x -= PITCH;
         }
@@ -321,7 +333,7 @@ impl Bar {
                 let battery = state.power.as_ref().and_then(|power| power.battery.as_ref());
                 battery.map(|battery| (battery.percent, battery.charging)).hash(hash);
             }
-            Piece::Tray(id) => tray(state, id).map(|icon| address_of(&icon.look)).hash(hash),
+            Piece::Tray(id) => tray(state, id).map(|icon| (address_of(&icon.look), icon.plain, icon.initial())).hash(hash),
             Piece::Sound => (state.sounds.muted, self.is_lit(&piece, state)).hash(hash),
             Piece::Clock => {
                 let clock = Clock::of(state);
@@ -551,7 +563,7 @@ impl Bar {
             (Piece::Start, _) => Command::Toggle(Screen::Find, Part::Usual),
             (Piece::Rest, _) => Command::Menu(self.rest_menu(cx.state)),
             (Piece::Sharing, _) => Command::Share(false),
-            (Piece::More, _) => Command::Tray(TrayWish::Hidden),
+            (Piece::More, _) => Command::Toggle(Screen::Tray, Part::Usual),
             (Piece::Network, _) => Command::NetworkSettings,
             (Piece::Sound, _) => Command::Toggle(Screen::Sound, Part::Usual),
             (Piece::Clock, _) => sheet(Part::Usual),
@@ -706,19 +718,11 @@ impl Bar {
                 let icon = if view.room.at_bottom { Icon::Up } else { Icon::Down };
                 sign(canvas, icon, body.center().x, 13.0, desk.ink_soft);
             }
-            Piece::Tray(id) => match tray(state, id).map(|icon| (&icon.look, icon.plain)) {
-                Some((Look::Picture(picture), plain)) => {
-                    // Exactly on the pixels, because the picture has just as many.
-                    let area = Rect::new(canvas.snap(body.x), canvas.snap(MIDDLE - 8.0), 16.0, 16.0);
-                    if plain {
-                        canvas.stencil(picture, area, desk.ink);
-                    } else {
-                        canvas.picture(picture, area, 0.0, 1.0);
-                    }
+            Piece::Tray(id) => {
+                if let Some(icon) = tray(state, id) {
+                    icon.draw(canvas, body.centered(16.0, 16.0), view);
                 }
-                Some((Look::Icon(icon), _)) => sign(canvas, *icon, body.center().x, 16.0, desk.ink_soft),
-                None => {}
-            },
+            }
             Piece::Typing => {
                 let words = typing(state).unwrap_or_default();
                 canvas.text(&words, body.inset(-3.0, 0.0), bold(12.5).aligned(Align::Center), desk.ink);
@@ -945,16 +949,6 @@ fn address_of(look: &Look) -> usize {
 
 fn tray<'a>(state: &'a State, id: &str) -> Option<&'a TrayIcon> {
     state.tray.iter().find(|icon| icon.id == id)
-}
-
-/// How many icons of other programs are shown. The others are reached with the sign beside them.
-fn tray_room(width: f32, less: usize) -> usize {
-    match width {
-        _ if less >= 2 => 0,
-        ..1280.0 => 0,
-        ..1600.0 => 4,
-        _ => 6,
-    }
 }
 
 /// Weather, music and the four tools. Without a song its place is free.
@@ -1304,6 +1298,21 @@ mod tests {
     }
 
     #[test]
+    fn the_tray_takes_the_space_the_other_programs_leave_it() {
+        let _turn = crate::words::speak(Language::Korean);
+        let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
+        let mut state = demo::state(false);
+        for icon in &mut state.tray {
+            icon.promoted = true;
+        }
+        let (wide, _) = laid_out(&state, 1920.0, false, &mut canvas);
+        assert_eq!(wide.iter().filter(|spot| matches!(spot.piece, Piece::Tray(_))).count(), state.tray.len());
+        let (narrow, _) = laid_out(&state, 800.0, false, &mut canvas);
+        assert!(narrow.windows(2).all(|pair| pair[0].body.right() < pair[1].body.x));
+        assert!(narrow.iter().any(|spot| spot.piece == Piece::More));
+    }
+
+    #[test]
     fn icons_of_other_programs_are_pressed_and_an_empty_place_has_the_menu() {
         let _turn = words::speak(Language::Korean);
         let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
@@ -1322,10 +1331,11 @@ mod tests {
         assert!(matches!(&press(at, Button::Left)[..], [Command::Tray(TrayWish::Press(pressed))] if *pressed == id));
         assert!(matches!(&press(at, Button::Right)[..], [Command::Tray(TrayWish::Menu(pressed))] if *pressed == id));
         let arrow = middle(Piece::More);
-        assert!(matches!(&press(arrow, Button::Left)[..], [Command::Tray(TrayWish::Hidden)]));
+        assert!(matches!(&press(arrow, Button::Left)[..], [Command::Toggle(Screen::Tray, Part::Usual)]));
         assert!(matches!(&press(Point { x: 600.0, y: 20.0 }, Button::Right)[..], [Command::Menu(_)]));
         assert!(press(Point { x: 600.0, y: 20.0 }, Button::Left).is_empty());
         state.hides_icons = false;
+        state.tray.clear();
         let (spots, _) = laid_out(&state, 1920.0, false, &mut canvas);
         assert!(spots.iter().all(|spot| spot.piece != Piece::More));
     }

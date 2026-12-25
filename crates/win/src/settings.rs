@@ -28,6 +28,9 @@ pub struct Settings {
     /// The weather is asked for only after a city was chosen.
     pub city: Option<City>,
     pub gauges: bool,
+    /// Explicit choices only. Other tray icons follow Windows.
+    pub tray_pins: Vec<String>,
+    pub tray_hidden: Vec<String>,
     /// Bars with windows, clock and bell on the other monitors.
     pub slim_bars: bool,
     pub record_day: bool,
@@ -47,6 +50,8 @@ impl Default for Settings {
             language: None,
             city: None,
             gauges: true,
+            tray_pins: Vec::new(),
+            tray_hidden: Vec::new(),
             slim_bars: true,
             record_day: false,
             instead: false,
