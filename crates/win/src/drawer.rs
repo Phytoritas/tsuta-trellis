@@ -351,6 +351,8 @@ mod tests {
 
     #[test]
     fn a_picture_gets_its_thumbnail_only_once_on_disk() {
+        // Windows reads pictures only for a thread that has entered an apartment, as the workers have.
+        let _apartment = tsuta_shell::system::clipboard::drag::Apartment::enter().unwrap();
         for attr in [FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS] {
             assert!(!local(&WIN32_FIND_DATAW {
                 dwFileAttributes: attr.0 | FILE_ATTRIBUTE_REPARSE_POINT.0,
