@@ -96,6 +96,8 @@ enum News {
     ClipForDrawer(Option<clipboard::Clip>),
     NotOpened,
     NotSaved,
+    /// Trellis did not become the program for folders.
+    FoldersStay,
 }
 
 /// Like the mailbox of the shell, and with the same message.
@@ -205,6 +207,8 @@ impl Engines {
         let mut state = State::new(local_now(), settings, notes);
         let startup = if keeps_room { Startup::of_this(PROGRAM) } else { None };
         state.starts = startup.as_ref().map(Startup::is_on);
+        let beside = std::env::current_exe().map(|program| program.with_file_name("tsuta-trellis.exe"));
+        state.trellis = beside.ok().filter(|program| program.is_file());
         match options.bars.mode {
             Mode::Beside if state.settings.instead => options.bars.mode = Mode::Instead,
             mode => state.settings.instead = mode == Mode::Instead,
@@ -852,6 +856,15 @@ impl Engines {
                         .cloned()
                         .collect::<Vec<_>>(),
                 );
+                // Nobody can have pinned the Trellis that has just come along.
+                if let Some(program) = &state.trellis {
+                    let name = "Tsuta Trellis".to_owned();
+                    let known = |pin: &Pin| pin.name == name || pin.target.key().ends_with("tsuta-trellis.exe");
+                    if !pins.iter().any(known) {
+                        let target = Target::File(program.clone());
+                        pins.insert(0, Pin { name, target, arguments: String::new(), folder: None });
+                    }
+                }
                 self.pins = pins.clone();
                 self.change_pins(move |kept| kept.begin_with(pins.clone()));
                 reply.change(What::Windows);
@@ -869,6 +882,7 @@ impl Engines {
             },
             News::NotOpened => reply.say(words::not_opened()),
             News::NotSaved => reply.say(words::not_saved()),
+            News::FoldersStay => reply.say(words::folders_stay()),
         }
     }
 
@@ -1177,9 +1191,35 @@ impl Engine for Engines {
                     bars.set_mode(if on { Mode::Instead } else { Mode::Beside });
                 }
             }
+            Command::Welcomed { starts, instead, folders } => {
+                state.settings.welcomed = true;
+                reply.change(What::Settings);
+                if state.starts.is_some_and(|now| now != starts) {
+                    reply.commands.push(Command::StartWithWindows(starts));
+                }
+                if state.settings.instead != instead {
+                    reply.commands.push(Command::Instead(instead));
+                }
+                if let Some(program) = state.trellis.clone().filter(|_| folders) {
+                    let post = self.post.clone();
+                    self.run(move || {
+                        let take = |what| std::process::Command::new(&program).arg(what).status().is_ok_and(|end| end.success());
+                        if !["--take-folders", "--take-win-e"].map(take).into_iter().all(|taken| taken) {
+                            post.put(News::FoldersStay);
+                        }
+                    });
+                }
+            }
+            Command::OpenTrellis => {
+                if let Some(program) = &state.trellis {
+                    self.launch(Start::from(Target::File(program.clone())));
+                }
+            }
+            Command::Speak(_) => self.forecast.iter_mut().for_each(Forecast::translate),
             _ => {}
         }
-        if reply.changed.iter().any(|what| matches!(what, What::Settings | What::Weather | What::Scenery | What::Day)) {
+        use What::{Day, Language, Scenery, Settings, Weather};
+        if reply.changed.iter().any(|what| matches!(what, Settings | Language | Weather | Scenery | Day)) {
             state.settings.scenery = Some(state.scenery.clone());
             self.kept.keep_settings(&state.settings);
         }

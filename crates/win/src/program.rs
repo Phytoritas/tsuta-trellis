@@ -631,6 +631,9 @@ impl<F: Frames> Program<F> {
             if what == What::Settings {
                 self.follow_theme();
             }
+            if what == What::Language {
+                self.make_anew();
+            }
             self.tell(what);
         }
     }

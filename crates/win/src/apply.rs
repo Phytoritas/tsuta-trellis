@@ -3,6 +3,7 @@
 
 use crate::settings::ThemeChoice;
 use crate::state::{Command, State, What};
+use trellis_words::Language;
 
 impl State {
     /// Returns what changed. None when only an engine can tell.
@@ -67,6 +68,16 @@ impl State {
             Command::Instead(on) => {
                 self.settings.instead = *on;
                 return Some(What::Settings);
+            }
+            Command::Speak(code) => {
+                let known = code.as_deref().and_then(Language::from_code);
+                known.unwrap_or_else(Language::windows).select();
+                self.settings.language = known.map(|known| known.code().to_owned());
+                if let Some(city) = &mut self.settings.city {
+                    city.translate();
+                    self.weather.iter_mut().for_each(|weather| weather.city = city.name.clone());
+                }
+                return Some(What::Language);
             }
             Command::City(city) => {
                 self.settings.city = city.clone();

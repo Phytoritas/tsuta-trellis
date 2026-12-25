@@ -238,6 +238,8 @@ pub struct State {
     pub settings: Settings,
     /// Whether Windows starts this program. None while it is only tried and must not change anything of Windows.
     pub starts: Option<bool>,
+    /// The Tsuta Trellis that came with this program.
+    pub trellis: Option<PathBuf>,
     /// The screens that are open.
     pub open: Vec<Screen>,
     /// The monitor whose bar has no ground of its own, because a sheet lies under it.
@@ -285,6 +287,11 @@ pub struct State {
 }
 
 impl State {
+    /// Nobody has answered the card of the first start yet. A program that is only tried does not ask.
+    pub fn is_new(&self) -> bool {
+        self.starts.is_some() && !self.settings.welcomed
+    }
+
     pub fn new(now: Moment, settings: Settings, notes: Notes) -> State {
         let scenery = settings.scenery.clone().unwrap_or_default().mended();
         State {
@@ -293,6 +300,7 @@ impl State {
             ground: Ground::Glass,
             settings,
             starts: None,
+            trellis: None,
             open: Vec::new(),
             melted: None,
             apps: Vec::new(),
@@ -367,6 +375,7 @@ pub enum Hint {
 pub enum What {
     Clock,
     Settings,
+    Language,
     /// A screen opened or closed.
     Screens,
     Windows,
@@ -599,6 +608,15 @@ pub enum Command {
     StartWithWindows(bool),
     /// Hide the taskbar of Windows as long as this program runs.
     Instead(bool),
+    /// What was chosen in the card of the first start.
+    Welcomed {
+        starts: bool,
+        instead: bool,
+        folders: bool,
+    },
+    /// The code of a language, None for the one of Windows.
+    Speak(Option<String>),
+    OpenTrellis,
     /// Measure the load all the time, while somebody looks at it. Otherwise it is measured now and then.
     WatchLoad(bool),
     Quit,

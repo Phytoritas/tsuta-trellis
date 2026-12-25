@@ -9,6 +9,7 @@ mod select;
 pub mod sheet;
 pub mod sound;
 pub mod tidy;
+mod welcome;
 
 use crate::panel::Panel;
 use crate::{menu, notice, preview, volume};
@@ -31,6 +32,8 @@ pub enum Screen {
     Moments,
     Handle,
     Select,
+    /// The card of the first start.
+    Welcome,
     /// Small panels that belong to the bar.
     Preview,
     Menu,
@@ -40,7 +43,7 @@ pub enum Screen {
 }
 
 impl Screen {
-    pub const ALL: [Screen; 14] = [
+    pub const ALL: [Screen; 15] = [
         Screen::Sheet,
         Screen::Sound,
         Screen::Find,
@@ -51,6 +54,7 @@ impl Screen {
         Screen::Moments,
         Screen::Handle,
         Screen::Select,
+        Screen::Welcome,
         Screen::Preview,
         Screen::Menu,
         Screen::Volume,
@@ -68,6 +72,7 @@ impl Screen {
             Screen::Moments => Box::new(moments::Moments::default()),
             Screen::Handle => Box::new(edge::Handle),
             Screen::Select => Box::new(select::Select::default()),
+            Screen::Welcome => Box::new(welcome::Welcome::default()),
             Screen::Resume => Box::new(resume::Resume::default()),
             Screen::Preview => Box::new(preview::Preview::default()),
             Screen::Menu => Box::new(menu::Popup::default()),
@@ -89,6 +94,7 @@ impl Screen {
             Screen::Moments => "moments",
             Screen::Handle => "handle",
             Screen::Select => "select",
+            Screen::Welcome => "welcome",
             Screen::Preview => "preview",
             Screen::Menu => "menu",
             Screen::Volume => "volume",

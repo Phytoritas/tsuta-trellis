@@ -52,6 +52,16 @@ pub const CITIES: [Known; 18] = [
     known("제주", "Jeju", 33.5, 126.53),
 ];
 
+impl City {
+    /// Its name in the language of the program, when it is one of the known ones.
+    pub fn translate(&mut self) {
+        let is_here = |known: &&Known| (known.latitude, known.longitude) == (self.latitude, self.longitude);
+        if let Some(known) = CITIES.iter().find(is_here) {
+            self.name = known.name().to_owned();
+        }
+    }
+}
+
 impl Known {
     pub fn name(&self) -> &'static str {
         words::either(self.korean, self.english)
@@ -188,6 +198,11 @@ fn seconds() -> u64 {
 }
 
 impl Forecast {
+    /// Another language was chosen.
+    pub fn translate(&mut self) {
+        self.city.translate();
+    }
+
     pub fn is_for(&self, city: &City) -> bool {
         self.city == *city
     }

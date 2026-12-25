@@ -100,8 +100,11 @@ words! {
     follow: "Windows 테마 따르기", "Follow the theme of Windows";
     gauges: "CPU, RAM, GPU 보기", "Show CPU, RAM and GPU";
     share: "화면 공유 모드", "Screen sharing mode";
-    with_windows: "Windows와 함께 켜기", "Start with Windows";
-    instead: "Windows 작업 표시줄 숨기기", "Hide the Windows taskbar";
+    language: "언어", "Language";
+    follow_language: "Windows 언어 따르기", "Follow Windows";
+    open_trellis: "Tsuta Trellis 열기", "Open Tsuta Trellis";
+    with_windows: "Windows를 켤 때 함께 켜기", "Start with Windows";
+    instead: "Windows 작업 표시줄 대신 쓰기", "Replace the Windows taskbar";
     no_weather: "날씨 끄기", "Turn weather off";
     weather_source: "날씨 자료 Open-Meteo.com", "Weather data by Open-Meteo.com";
     quit: "Tsuta Win 끝내기", "Quit Tsuta Win";
@@ -112,6 +115,7 @@ words! {
     not_saved: "설정을 저장하지 못했어요", "The settings could not be saved";
     startup_failed: "Windows의 시작 프로그램 목록을 바꾸지 못했어요", "The list of startup programs could not be changed";
     taskbar_stays: "Windows 작업 표시줄을 숨기지 못했어요", "The Windows taskbar could not be hidden";
+    folders_stay: "폴더를 Trellis로 열도록 바꾸지 못했어요", "Folders could not be opened in Trellis";
     not_allowed: "Windows가 이 창을 바꾸지 못하게 했어요", "Windows did not let this window change";
     not_started: "프로그램을 시작하지 못했어요", "The program did not start";
     not_opened: "열지 못했어요", "It could not be opened";

@@ -33,6 +33,8 @@ pub struct Settings {
     pub record_day: bool,
     /// The taskbar of Windows is hidden as long as this program runs.
     pub instead: bool,
+    /// The card of the first start was answered.
+    pub welcomed: bool,
     /// None until something was changed.
     pub scenery: Option<Scenery>,
 }
@@ -47,6 +49,7 @@ impl Default for Settings {
             slim_bars: true,
             record_day: false,
             instead: false,
+            welcomed: false,
             scenery: None,
         }
     }

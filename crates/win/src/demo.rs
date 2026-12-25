@@ -136,6 +136,7 @@ pub fn state(dark: bool) -> State {
     };
     let mut state = State::new(Moment { date: DAY, minute: 1104 }, settings, notes());
     state.dark = dark;
+    (state.starts, state.trellis) = (Some(false), Some(TRELLIS.into()));
     let app = |(place, (key, name)): (usize, (&str, &str))| App {
         key: key.to_owned(),
         name: name.to_owned(),

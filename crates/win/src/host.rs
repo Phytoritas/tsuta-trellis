@@ -445,6 +445,9 @@ impl Host {
         {
             program.command(Command::Open(Screen::Handle, Part::Usual));
         }
+        if program.state.is_new() && !program.state.is_open(Screen::Welcome) && program.sites.iter().any(|site| !site.covered) {
+            program.command(Command::Open(Screen::Welcome, Part::Usual));
+        }
         let program = &mut *program;
         program.engine.icon_side(&mut program.state, side.ceil() as u32);
     }

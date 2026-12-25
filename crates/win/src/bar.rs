@@ -12,6 +12,7 @@ use crate::words;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use trellis_words::Language;
 use tsuta_shell::system::media::MediaWish;
 use tsuta_shell::system::network::{Reach, Way};
 use tsuta_shell::system::quiet::Quiet;
@@ -1129,29 +1130,41 @@ pub fn own_menu(state: &State) -> Menu {
         theme(words::follow(), ThemeChoice::Follow),
         theme(words::light(), ThemeChoice::Light),
         theme(words::dark(), ThemeChoice::Dark),
-    ];
-    if let Some(starts) = state.starts {
-        let instead = state.settings.instead;
-        items.push(Entry::new(words::with_windows(), None, Command::StartWithWindows(!starts)).ticked(starts).apart());
-        items.push(Entry::new(words::instead(), None, Command::Instead(!instead)).ticked(instead));
-    }
-    items.extend([
+        Entry::new(words::language(), None, Command::Menu(language_menu(state))).apart(),
         Entry::new(words::gauges(), None, Command::Gauges(!state.settings.gauges)).ticked(state.settings.gauges).apart(),
         Entry::new(words::share(), None, Command::Share(!share)).ticked(share),
         Entry::new(words::drawer(), None, Command::Open(Screen::Drawer, Part::Usual)).apart(),
         Entry::new(words::read_screen(), None, Command::ReadScreen),
         Entry::new(words::recent_deeds(), None, Command::ShowMoment(crate::moments::Moment::Deeds)),
         Entry::new(words::tidy(), Some(Icon::Desktops), Command::Open(Screen::Tidy, Part::Usual)).apart(),
-        Entry::new(words::pick_city(), Some(Icon::Sunny), Command::Menu(city_menu(state))),
-    ]);
-    for running in &state.moments.works {
-        items.push(Entry::new(&running.work.title, None, Command::ShowMoment(crate::moments::Moment::Work(running.id))));
+    ];
+    if state.trellis.is_some() {
+        items.push(Entry::new(words::open_trellis(), Some(Icon::FolderLine), Command::OpenTrellis));
     }
+    items.push(Entry::new(words::pick_city(), Some(Icon::Sunny), Command::Menu(city_menu(state))));
     if state.settings.city.is_some() {
         items.push(Entry::note(words::weather_source()));
     }
+    for running in &state.moments.works {
+        items.push(Entry::new(&running.work.title, None, Command::ShowMoment(crate::moments::Moment::Work(running.id))));
+    }
+    if let Some(starts) = state.starts {
+        let instead = state.settings.instead;
+        items.push(Entry::new(words::with_windows(), None, Command::StartWithWindows(!starts)).ticked(starts).apart());
+        items.push(Entry::new(words::instead(), None, Command::Instead(!instead)).ticked(instead));
+    }
     items.push(Entry::new(words::quit(), Some(Icon::Power), Command::Quit).apart());
     Menu { items }
+}
+
+fn language_menu(state: &State) -> Menu {
+    let chosen = state.settings.language.as_deref();
+    let known = Language::ALL.iter().map(|language| {
+        let code = language.code();
+        Entry::new(language.display_name(), None, Command::Speak(Some(code.to_owned()))).ticked(chosen == Some(code))
+    });
+    let follow = Entry::new(words::follow_language(), None, Command::Speak(None)).ticked(chosen.is_none());
+    Menu { items: std::iter::once(follow).chain(known).collect() }
 }
 
 fn city_menu(state: &State) -> Menu {

@@ -24,7 +24,7 @@ use small::{Live, Mini};
 use std::any::Any;
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
-use switch::Switch;
+pub(super) use switch::Switch;
 use tsuta_shell::tidy::Layout;
 use tsuta_shell::{Rect as Pixels, WindowId};
 use tsuta_ui::canvas::Canvas;
