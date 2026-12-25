@@ -7,7 +7,7 @@ use crate::parts::{self, body, plain, strong};
 use crate::state::{Command, State};
 use crate::words::{self, either};
 use std::time::Duration;
-use tsuta_ui::canvas::{Align, Canvas, Style, Weight};
+use tsuta_ui::canvas::{Align, Canvas};
 use tsuta_ui::desk::{BUTTON_HEIGHT, BUTTON_RADIUS, ROW_RADIUS};
 use tsuta_ui::emblems::Emblem;
 use tsuta_ui::geometry::Rect;
@@ -19,7 +19,6 @@ const WIDTH: f32 = 420.0;
 const SIDE: f32 = 22.0;
 const TOP: f32 = 18.0;
 const MARK: f32 = 30.0;
-const TITLE: Style = Style::new(21.0, Weight::Regular).tracked(-0.03).titled();
 const ROW: f32 = 38.0;
 const SWITCH: (f32, f32) = (32.0, 18.0);
 const TURN: Motion = Motion::new(150, Curve::SETTLE);
@@ -180,8 +179,7 @@ impl Panel for Welcome {
         let mark = Rect::new(pane.x + SIDE - 2.0, pane.y + TOP, MARK, MARK);
         canvas.emblem(if dark { Emblem::MarkDusk } else { Emblem::Mark }, mark, 1.0);
         let title = Rect::new(mark.right() + 9.0, mark.y, pane.w - SIDE * 2.0 - MARK - 40.0, MARK);
-        let style = if words::is_korean() { TITLE } else { parts::bold(18.0) };
-        canvas.text(either("Tsuta Win을 처음 켰어요", "Welcome to Tsuta Win"), title, style, desk.ink);
+        canvas.text(either("Tsuta Win을 처음 켰어요", "Welcome to Tsuta Win"), title, parts::bold(18.0), desk.ink);
         canvas.paragraph(story(), self.story, plain(13.0, dark), desk.ink_soft);
         for (index, (icon, words)) in Self::choices(view.state).into_iter().enumerate() {
             let spot = Spot::Choice(index);
