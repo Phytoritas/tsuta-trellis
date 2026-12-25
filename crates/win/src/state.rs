@@ -157,8 +157,12 @@ pub struct Tidying {
     /// The layout that was used last.
     pub layout: Option<Layout>,
     pub main_right: bool,
+    /// The part of the width for the main window in the wide layout. None for the usual one.
+    pub main_share: Option<f32>,
     /// Windows that will be laid out on the monitor in use, the main window first.
     pub windows: Vec<WindowId>,
+    /// Windows of stronger programs on the same monitor, which Windows does not let us move.
+    pub held: Vec<WindowId>,
     /// Where they would go, in pixels of the screen. Answers [Command::TryLayout].
     pub frames: Option<(Layout, Vec<Pixels>)>,
     pub on_top: Vec<WindowId>,
@@ -475,6 +479,7 @@ pub enum Command {
     TryLayout(Layout),
     Arrange(Layout),
     MainRight(bool),
+    MainShare(Option<f32>),
     UndoArrange,
     KeepOnTop(WindowId, bool),
     Share(bool),

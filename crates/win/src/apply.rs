@@ -122,6 +122,10 @@ impl State {
                 self.tidying.main_right = *right;
                 return Some(What::Tidying);
             }
+            Command::MainShare(share) => {
+                self.tidying.main_share = *share;
+                return Some(What::Tidying);
+            }
             Command::Arrange(layout) => {
                 self.tidying.layout = Some(*layout);
                 return Some(What::Tidying);

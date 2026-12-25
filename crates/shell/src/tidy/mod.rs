@@ -3,7 +3,8 @@
 mod layout;
 mod place;
 
-pub use layout::{Layout, Smallest, frames};
+pub use layout::{Layout, Smallest, WIDE_SHARE, frames, frames_with};
+pub use place::is_held;
 pub(crate) use place::put;
 pub(crate) use place::whole as whole_window;
 
@@ -40,6 +41,8 @@ pub struct Order {
     pub layout: Layout,
     pub monitor: isize,
     pub main_right: bool,
+    /// The part of the width for the main window in [Layout::Wide], or the usual one.
+    pub main_share: Option<f32>,
     pub windows: Vec<WindowId>,
 }
 
@@ -125,11 +128,15 @@ impl Tidy {
         });
     }
 
-    /// Keeps a window above all others, or lets it go again.
+    /// Keeps a window above all others except our own, or lets it go again.
     pub fn keep_on_top(&self, window: WindowId, on: bool) {
         let (sink, on_top) = (self.sink.clone(), self.on_top.clone());
+        let own = self.own.clone();
         self.errands.run(move || {
             let _ = set_on_top(window, on);
+            if on && let Some(lowest) = lowest_on_top(&own) {
+                let _ = reorder(window, lowest.handle());
+            }
             // The program does it when it has time.
             for _ in 0..10 {
                 if is_on_top(window) == on {
@@ -190,7 +197,8 @@ fn target(order: &Order) -> Option<(Monitor, Vec<Rect>)> {
         .map(|window| place::smallest(*window))
         .collect();
     let gap = pixels(GAP, monitor.dpi);
-    let frames = frames(order.layout, monitor.work, gap, order.main_right, &smallest);
+    let (side, share) = (order.main_right, order.main_share);
+    let frames = frames_with(order.layout, monitor.work, gap, side, share, &smallest);
     Some((monitor, frames))
 }
 
@@ -227,6 +235,22 @@ fn remember(before: &Mutex<Vec<Vec<Before>>>, step: Vec<Before>) {
 
 fn set_on_top(window: WindowId, on: bool) -> Result<()> {
     reorder(window, if on { HWND_TOPMOST } else { HWND_NOTOPMOST })
+}
+
+/// The lowest of these windows that can be seen and lie on top of the usual ones.
+fn lowest_on_top(windows: &[WindowId]) -> Option<WindowId> {
+    let mut lowest = None;
+    let mut next = unsafe { GetTopWindow(None) }.ok();
+    while let Some(window) = next {
+        if windows.iter().any(|own| own.handle() == window) {
+            let own = WindowId::from(window);
+            if unsafe { IsWindowVisible(window) }.as_bool() && is_on_top(own) {
+                lowest = Some(own);
+            }
+        }
+        next = unsafe { GetWindow(window, GW_HWNDNEXT) }.ok();
+    }
+    lowest
 }
 
 fn is_on_top(window: WindowId) -> bool {

@@ -23,7 +23,7 @@ use tsuta_shell::system::load::LoadState;
 use tsuta_shell::system::media::{Buttons, MediaWish};
 use tsuta_shell::system::network::{NetworkState, Reach, Way};
 use tsuta_shell::system::sound::Output;
-use tsuta_shell::tidy::{Smallest, frames};
+use tsuta_shell::tidy::{Layout, Smallest, frames_with};
 use tsuta_shell::workspace::desks::{Certainty, Desk, DeskWindow, Place, Stand, What as Opened};
 use tsuta_shell::{Monitor, Rect as Pixels, WindowId};
 use tsuta_ui::icons::Icon;
@@ -101,7 +101,19 @@ pub fn state_of(screen: Option<Screen>, part: Part, dark: bool) -> State {
         (Some(Screen::Sheet | Screen::Tidy | Screen::Landing), _) => afternoon(&mut state),
         _ => {}
     }
+    if let Some(Screen::Tidy | Screen::Landing) = screen {
+        in_order(&mut state);
+    }
     state
+}
+
+/// The windows stand around the manuscript, and a photo stays on top of them.
+fn in_order(state: &mut State) {
+    (state.tidying.layout, state.tidying.main_right) = (Some(Layout::Middle), true);
+    state.tidying.on_top = vec![WindowId(4)];
+    for open in state.apps.iter_mut().flat_map(|app| &mut app.windows).filter(|open| open.id == WindowId(4)) {
+        open.title = "익어 가는 화방.jpg".to_owned();
+    }
 }
 
 fn afternoon(state: &mut State) {
@@ -575,8 +587,8 @@ impl Engine for Demo {
             }
             Command::TryLayout(layout) => {
                 let work = Pixels::new(0, 44, 1600, 856);
-                let places =
-                    frames(layout, work, 12, state.tidying.main_right, &vec![Smallest::default(); state.tidying.windows.len()]);
+                let (side, share) = (state.tidying.main_right, state.tidying.main_share);
+                let places = frames_with(layout, work, 12, side, share, &vec![Smallest::default(); state.tidying.windows.len()]);
                 state.tidying.frames = Some((layout, places));
                 reply.change(What::Tidying);
             }

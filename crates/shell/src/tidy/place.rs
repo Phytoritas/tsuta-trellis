@@ -5,7 +5,11 @@ use crate::monitors::{Monitor, monitor_of, monitors};
 use crate::windows::{process_of, seen_frame};
 use crate::{Rect, WindowId};
 use std::time::Duration;
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ACCESS_DENIED, HANDLE, HWND, LPARAM, POINT, RECT, WPARAM,
+};
+use windows::Win32::Security::*;
+use windows::Win32::System::Threading::*;
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::Result;
@@ -129,8 +133,11 @@ pub(crate) fn put(window: WindowId, frame: Rect, monitor: &Monitor) -> Result<()
     let wanted = |window: HWND| {
         let (whole, seen) = (whole(window)?, seen_frame(window)?);
         let edges = Edges::between(whole, seen).at(dpi_around(window, monitor), monitor.dpi);
-        let fixed = unsafe { GetWindowLongPtrW(window, GWL_STYLE) } as u32 & WS_THICKFRAME.0 == 0;
-        let frame = if fixed { centered(seen, frame) } else { frame };
+        let frame = if is_fixed(window) {
+            centered(seen, frame)
+        } else {
+            frame
+        };
         Some(edges.around(frame))
     };
     let first = wanted(window).ok_or(windows::Win32::Foundation::E_FAIL)?;
@@ -152,6 +159,11 @@ fn dpi_around(window: HWND, target: &Monitor) -> u32 {
         .iter()
         .find(|monitor| monitor.handle == now)
         .map_or(target.dpi, |monitor| monitor.dpi)
+}
+
+fn is_fixed(window: HWND) -> bool {
+    let style = unsafe { GetWindowLongPtrW(window, GWL_STYLE) } as u32;
+    style & WS_THICKFRAME.0 == 0
 }
 
 fn centered(window: Rect, frame: Rect) -> Rect {
@@ -184,15 +196,66 @@ fn settle(window: HWND, correction: impl Fn(u32) -> Option<Rect>) {
     }
 }
 
+/// Windows lets a program move only windows of programs that are not stronger than itself.
+pub fn is_held(window: WindowId) -> bool {
+    unsafe {
+        let own = strength(GetCurrentProcess()).unwrap_or(0);
+        let process = process_of(window.handle());
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process) else {
+            return false;
+        };
+        let theirs = strength(process);
+        let _ = CloseHandle(process);
+        match theirs {
+            Ok(theirs) => theirs > own,
+            Err(error) => error.code() == ERROR_ACCESS_DENIED.to_hresult(),
+        }
+    }
+}
+
+/// The integrity level of a process.
+unsafe fn strength(process: HANDLE) -> Result<u32> {
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(process, TOKEN_QUERY, &mut token)?;
+        // A label with its identifier takes much less than this. It has to lie on a border for pointers.
+        let mut room = [0u64; 16];
+        let mut size = 0;
+        let asked = GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            Some(room.as_mut_ptr().cast()),
+            size_of_val(&room) as u32,
+            &mut size,
+        );
+        let _ = CloseHandle(token);
+        asked?;
+        let label = &*room.as_ptr().cast::<TOKEN_MANDATORY_LABEL>();
+        let count = *GetSidSubAuthorityCount(label.Label.Sid);
+        Ok(*GetSidSubAuthority(
+            label.Label.Sid,
+            u32::from(count.max(1)) - 1,
+        ))
+    }
+}
+
 pub(crate) fn whole(window: impl Into<WindowId>) -> Option<Rect> {
     let mut area = RECT::default();
     unsafe { GetWindowRect(window.into().handle(), &mut area) }.ok()?;
     Some(area.into())
 }
 
-/// Asks the program, which has a tenth of a second to answer. The size is that of the visible frame.
+/// Asks the program, which has a tenth of a second to answer. The size is that of the visible frame. A window that
+/// cannot change its size needs the one it has.
 pub(crate) fn smallest(window: WindowId) -> Smallest {
     let window = window.handle();
+    if is_fixed(window) {
+        let seen = seen_frame(window).unwrap_or_default();
+        return Smallest {
+            width: seen.width(),
+            height: seen.height(),
+        };
+    }
     let edges = match (whole(window), seen_frame(window)) {
         (Some(whole), Some(seen)) => Edges::between(whole, seen),
         _ => Edges::default(),
@@ -248,6 +311,12 @@ mod tests {
             larger.around(Rect::new(0, 0, 500, 400)),
             Rect::new(-14, 0, 528, 414)
         );
+    }
+
+    #[test]
+    fn our_own_program_is_as_strong_as_itself() {
+        let own = unsafe { strength(GetCurrentProcess()) };
+        assert!(own.is_ok_and(|own| own >= 0x1000));
     }
 
     #[test]

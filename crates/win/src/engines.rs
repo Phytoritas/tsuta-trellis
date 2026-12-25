@@ -22,7 +22,7 @@ use tsuta_shell::system::clipboard::{self, Content};
 use tsuta_shell::system::load::{LoadState, LoadWatch};
 use tsuta_shell::system::media::{MediaChange, Progress, Track};
 use tsuta_shell::system::sound::{SoundState, SoundWish};
-use tsuta_shell::tidy::{Order, TidyChange};
+use tsuta_shell::tidy::{Order, TidyChange, is_held};
 use tsuta_shell::windows::{Action, Look as Seen, Pin, Pins, Program, Start, Target, WindowChange};
 use tsuta_shell::workspace::day;
 use tsuta_shell::workspace::desks::DeskChange;
@@ -109,6 +109,10 @@ pub struct Engines {
     /// Keys whose icon was asked for.
     asked: HashSet<String>,
     names: HashMap<String, String>,
+    /// All windows, the one that was used last first.
+    recent: Vec<WindowId>,
+    /// Whether these windows belong to stronger programs.
+    held: HashMap<WindowId, bool>,
     side: u32,
     track: Option<Track>,
     cover: Option<Arc<Picture>>,
@@ -166,6 +170,8 @@ impl Engines {
             programs: HashMap::new(),
             asked: HashSet::new(),
             names: HashMap::new(),
+            recent: Vec::new(),
+            held: HashMap::new(),
             side: 32,
             track: None,
             cover: None,
@@ -239,7 +245,19 @@ impl Engines {
             }
         }
         state.apps = apps;
-        self.choose_windows(state, list.active);
+        self.recent.retain(|known| list.get(*known).is_some());
+        self.held.retain(|known, _| list.get(*known).is_some());
+        for entry in &list.entries {
+            if !self.recent.contains(&entry.window) {
+                self.recent.push(entry.window);
+                self.held.insert(entry.window, is_held(entry.window));
+            }
+        }
+        // While one of our screens has the keyboard, no window is active, and the last one stays the first.
+        if let Some(place) = self.recent.iter().position(|known| Some(*known) == list.active) {
+            self.recent[..=place].rotate_right(1);
+        }
+        self.choose_windows(state);
     }
 
     fn ask_look(&mut self, key: &str, window: Option<WindowId>) {
@@ -249,21 +267,28 @@ impl Engines {
         windows.look(program.clone(), window, self.side, move |look| post.put(News::Look { key, look }));
     }
 
-    /// The windows a layout would move, the one in use first.
-    fn choose_windows(&self, state: &mut State, active: Option<WindowId>) {
-        let all = state.apps.iter().flat_map(|app| &app.windows);
-        let mut windows: Vec<&Open> = all.filter(|open| !open.minimized).collect();
-        let monitor = windows.iter().find(|open| Some(open.id) == active).or(windows.first()).map(|open| open.monitor);
-        windows.retain(|open| Some(open.monitor) == monitor);
-        windows.sort_by_key(|open| Some(open.id) != active);
-        state.tidying.windows = windows.into_iter().map(|open| open.id).collect();
+    /// The windows a layout would move, the one that was used last first. Those that are kept on top and those of
+    /// stronger programs stay where they are.
+    fn choose_windows(&self, state: &mut State) {
+        let find = |id: &WindowId| state.apps.iter().flat_map(|app| &app.windows).find(|open| open.id == *id);
+        let moves = |open: &&Open| !open.minimized && !state.tidying.on_top.contains(&open.id);
+        let windows = self.recent.iter().filter_map(find).filter(moves);
+        let (held, windows): (Vec<&Open>, Vec<&Open>) = windows.partition(|open| self.held.get(&open.id) == Some(&true));
+        let monitor = windows.first().or(held.first()).map(|open| open.monitor);
+        let there = |windows: Vec<&Open>| -> Vec<WindowId> {
+            windows.into_iter().filter(|open| Some(open.monitor) == monitor).map(|open| open.id).collect()
+        };
+        let (windows, held) = (there(windows), there(held));
+        (state.tidying.windows, state.tidying.held) = (windows, held);
     }
 
     fn order(&self, state: &State, layout: tsuta_shell::tidy::Layout) -> Order {
         let first = state.tidying.windows.first();
         let all = state.apps.iter().flat_map(|app| &app.windows);
         let monitor = first.and_then(|first| all.into_iter().find(|open| open.id == *first)).map_or(0, |open| open.monitor);
-        Order { layout, monitor, main_right: state.tidying.main_right, windows: state.tidying.windows.clone() }
+        let tidying = &state.tidying;
+        let (main_right, main_share) = (tidying.main_right, tidying.main_share);
+        Order { layout, monitor, main_right, main_share, windows: tidying.windows.clone() }
     }
 
     /// Changes the pins here at once and in the file on a worker.
@@ -446,6 +471,7 @@ impl Engines {
                         if on {
                             state.tidying.on_top.push(window);
                         }
+                        self.choose_windows(state);
                     }
                     TidyChange::Sharing(on) => {
                         state.tidying.sharing = on;
