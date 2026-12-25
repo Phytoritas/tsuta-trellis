@@ -257,6 +257,18 @@ impl Finder {
         self.shared.bell.notify_one();
     }
 
+    /// Counts folders waiting for another attempt and deliberately excluded caches.
+    /// Only for diagnostics, since counting the latter visits the whole index.
+    pub fn skipped_folders(&self) -> (usize, usize) {
+        let deferred = self.shared.signals.deferred.load(Ordering::Acquire);
+        let caches = self.shared.shelf.read(|index| {
+            (0..index.len() as u32)
+                .filter(|&id| index.kind(id) == Kind::Folder && index.is_shut(id))
+                .count()
+        });
+        (deferred, caches)
+    }
+
     pub fn state(&self) -> State {
         state(&self.shared)
     }

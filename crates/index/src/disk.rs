@@ -105,6 +105,10 @@ pub(crate) fn open_folder(
     path: &[u16],
     flags: FILE_FLAGS_AND_ATTRIBUTES,
 ) -> windows::core::Result<Owned> {
+    #[cfg(test)]
+    if crate::testing::denied(path, flags == FILE_FLAG_OVERLAPPED) {
+        return Err(windows::Win32::Foundation::ERROR_ACCESS_DENIED.into());
+    }
     let path = verbatim(path);
     let handle = unsafe {
         CreateFileW(
@@ -133,7 +137,9 @@ pub(crate) fn read_folder(
     loop {
         // Even one directory can fill hundreds of buffers. Finish a read
         // already in flight, then pause before asking Windows for the next.
-        desk.can_scan();
+        if !desk.can_scan() {
+            return Err(windows::Win32::Foundation::ERROR_OPERATION_ABORTED.into());
+        }
         let read = unsafe {
             GetFileInformationByHandleEx(
                 folder.0,
@@ -143,8 +149,8 @@ pub(crate) fn read_folder(
             )
         };
         if let Err(error) = read {
-            let empty = [ERROR_NO_MORE_FILES, ERROR_FILE_NOT_FOUND];
-            return if empty.iter().any(|code| error.code() == code.to_hresult()) {
+            // A path that disappeared during enumeration is not a complete empty listing.
+            return if error.code() == ERROR_NO_MORE_FILES.to_hresult() {
                 Ok(())
             } else {
                 Err(error)
@@ -280,6 +286,7 @@ pub(crate) fn list(
     rules: &Rules,
     elsewhere: impl Fn(&[u16]) -> bool,
     buffer: &mut Buffer,
+    root: bool,
 ) -> windows::core::Result<Contents> {
     let mut listing = Listing::default();
     let mut below = Vec::new();
@@ -296,7 +303,8 @@ pub(crate) fn list(
         }
         listing.push(seen.name, seen.details);
     })?;
-    Ok(if marked {
+    // A chosen root is read even if it has a cache marker.
+    Ok(if marked && !root {
         Contents::Shut
     } else {
         Contents::Kept(listing, below)

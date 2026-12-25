@@ -19,6 +19,7 @@ mod keys;
 mod kind;
 mod line;
 mod matching;
+mod owed;
 mod recent;
 mod saved;
 mod scan;

@@ -7,15 +7,26 @@ use crate::{
     journal::{self, Mark},
     source::{Delivery, Desk},
 };
-use std::sync::{
-    Condvar, Mutex, PoisonError,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::{Condvar, Mutex, PoisonError, atomic::Ordering};
 use std::time::{Duration, Instant};
 use windows::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN, THREAD_PRIORITY,
     THREAD_PRIORITY_BELOW_NORMAL,
 };
+
+pub(crate) struct Failure {
+    pub path: Wide,
+    pub denied: bool,
+}
+
+impl Failure {
+    fn new(path: Wide, error: &windows::core::Error) -> Self {
+        Self {
+            path,
+            denied: error.code() == windows::Win32::Foundation::ERROR_ACCESS_DENIED.to_hresult(),
+        }
+    }
+}
 
 /// What is to be read.
 #[derive(Default)]
@@ -31,9 +42,14 @@ pub(crate) struct Job {
 }
 
 /// Adds a folder, unless one around it is there already.
-pub(crate) fn want(folders: &mut Vec<Wide>, path: Wide) {
-    if !folders.iter().any(|known| starts_with_path(&path, known)) {
-        folders.retain(|known| !starts_with_path(known, &path));
+pub(crate) fn want(plan: &Plan, folders: &mut Vec<Wide>, path: Wide) {
+    // A walk deliberately skips every nested root, even if its path is below ours.
+    let root = plan.root_of(&path);
+    if !folders
+        .iter()
+        .any(|known| starts_with_path(&path, known) && plan.root_of(known) == root)
+    {
+        folders.retain(|known| !starts_with_path(known, &path) || plan.root_of(known) != root);
         folders.push(path);
     }
 }
@@ -53,7 +69,8 @@ impl Job {
         self.whole.is_empty() && self.since.is_empty() && self.gone.is_empty()
     }
 
-    pub fn run(self, plan: &Plan, desk: &Desk) {
+    pub fn run(self, plan: &Plan, desk: &Desk) -> Vec<Failure> {
+        let mut retry = Vec::new();
         set_priority(THREAD_PRIORITY_BELOW_NORMAL);
         let mut whole = self.whole;
         let mut touched = Vec::new();
@@ -87,12 +104,7 @@ impl Job {
                 // A containing tree never includes a nested root. Neither can
                 // replace the other when a folder arrived while we were away.
                 if plan.holds(&folder) && !plan.is_root(&folder) {
-                    let root = plan.root_of(&folder);
-                    if !whole.iter().any(|known| {
-                        plan.root_of(known) == root && starts_with_path(&folder, known)
-                    }) {
-                        whole.push(folder);
-                    }
+                    want(plan, &mut whole, folder);
                 }
             }
         }
@@ -113,37 +125,45 @@ impl Job {
             .map(|path| path_buf(path))
             .collect();
         if desk.closed() || !desk.deliver(Delivery::Begin(paths)) {
-            return;
+            return retry;
         }
         let mut buffer = Buffer::new();
         for folder in touched.iter().filter(|folder| plan.holds(folder)) {
             if !desk.can_scan() {
-                return;
+                return retry;
             }
             if whole.iter().any(|known| {
                 starts_with_path(folder, known) && plan.root_of(known) == plan.root_of(folder)
             }) {
                 continue;
             }
-            if let Ok((delivery, _)) = read_one(plan, desk, folder, &mut buffer) {
-                desk.deliver(match delivery {
-                    Delivery::Folder(path, listing) => Delivery::Look(path, listing),
-                    other => other,
-                });
+            match read_one(plan, desk, folder, &mut buffer) {
+                Ok((delivery, _)) => {
+                    desk.deliver(match delivery {
+                        Delivery::Folder(path, listing) => Delivery::Look(path, listing),
+                        other => other,
+                    });
+                }
+                Err(error) => retry.push(Failure::new(folder.clone(), &error)),
             }
         }
-        if whole.is_empty() {
-            desk.deliver(Delivery::End);
-        } else {
-            read_whole(plan, desk, whole, &self.first);
+        if !whole.is_empty() {
+            read_whole(plan, desk, whole, &self.first, &mut retry);
         }
+        retry
     }
 }
 
 /// Folders still to be read, and how many threads are reading one that may add more.
 type Queue = Mutex<(Vec<Wide>, usize)>;
 
-fn read_whole(plan: &Plan, desk: &Desk, mut folders: Vec<Wide>, first: &[Mark]) {
+fn read_whole(
+    plan: &Plan,
+    desk: &Desk,
+    mut folders: Vec<Wide>,
+    first: &[Mark],
+    retry: &mut Vec<Failure>,
+) {
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
     // Search answers from the live shelf. It never needs a directory read to finish.
     let threads = (cores / 4).clamp(1, 2);
@@ -159,7 +179,7 @@ fn read_whole(plan: &Plan, desk: &Desk, mut folders: Vec<Wide>, first: &[Mark]) 
             }
         }
     }
-    let missed = AtomicU64::new(0);
+    let missed = Mutex::new(Vec::new());
     // They are taken from the end, and the roots people work in are named first.
     folders.reverse();
     let queue: Queue = Mutex::new((folders, 0));
@@ -187,14 +207,16 @@ fn read_whole(plan: &Plan, desk: &Desk, mut folders: Vec<Wide>, first: &[Mark]) 
     if busy != 0 {
         return;
     }
-    if unread.is_empty() && !desk.closed() {
-        desk.deliver(Delivery::End);
-    } else if complete != 0 && desk.closed() {
+    retry.extend(missed.into_inner().unwrap_or_else(PoisonError::into_inner));
+    retry.extend(unread.into_iter().map(|path| Failure {
+        path,
+        denied: false,
+    }));
+    if complete != 0 && desk.closed() {
         // Only complete roots may use the journal. A partly read tree starts again,
         // as do roots on redirected paths and drives without a usable journal.
-        complete &= !missed.into_inner();
-        for path in unread {
-            let Some(number) = plan.root_of(&path) else {
+        for failed in retry {
+            let Some(number) = plan.root_of(&failed.path) else {
                 return;
             };
             complete &= !(1 << number);
@@ -212,7 +234,7 @@ fn read_queue(
     desk: &Desk,
     queue: &Queue,
     more: &Condvar,
-    missed: &AtomicU64,
+    missed: &Mutex<Vec<Failure>>,
     until: Option<Instant>,
 ) {
     let mut buffer = Buffer::new();
@@ -244,14 +266,29 @@ fn read_queue(
             more.notify_all();
             return;
         }
-        let (delivery, mut next) = read_one(plan, desk, &folder, &mut buffer)
-            .unwrap_or_else(|_| (Delivery::Unreadable(path_buf(&folder)), Vec::new()));
-        if matches!(delivery, Delivery::Unreadable(_)) {
-            let bit = plan
-                .root_of(&folder)
-                .map_or(u64::MAX, |number| 1 << (number % 64));
-            missed.fetch_or(bit, Ordering::Relaxed);
-        }
+        // If a reader unwinds, its peers must not wait forever for the
+        // directory counted as busy. Keep its subtree and try again later.
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            read_one(plan, desk, &folder, &mut buffer)
+        }));
+        let (delivery, mut next) = match read {
+            Ok(Ok(done)) => done,
+            failed => {
+                let delivery = Delivery::Unreadable(path_buf(&folder));
+                let failure = match failed {
+                    Ok(Err(error)) => Failure::new(folder, &error),
+                    _ => Failure {
+                        path: folder,
+                        denied: true,
+                    },
+                };
+                missed
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(failure);
+                (delivery, Vec::new())
+            }
+        };
         desk.deliver(delivery);
         let mut waiting = queue.lock().unwrap_or_else(PoisonError::into_inner);
         waiting.1 -= 1;
@@ -270,13 +307,18 @@ fn read_one(
     let path = path_buf(folder);
     let elsewhere = |name: &[u16]| plan.is_root(&join(folder, name));
     Ok(
-        match disk::list(desk, folder, &plan.rules, elsewhere, buffer)? {
+        match disk::list(
+            desk,
+            folder,
+            &plan.rules,
+            elsewhere,
+            buffer,
+            plan.is_root(folder),
+        )? {
             Contents::Kept(listing, below) => (
                 Delivery::Folder(path, listing),
                 below.iter().map(|name| join(folder, name)).collect(),
             ),
-            // Somebody chose this folder, whatever a mark in it says.
-            Contents::Shut if plan.is_root(folder) => (Delivery::Unreadable(path), Vec::new()),
             Contents::Shut => (Delivery::Shut(path), Vec::new()),
         },
     )
