@@ -2,7 +2,7 @@
 //! Windows are behind [Frames], so the examples walk through the same rules without any.
 
 use crate::bar::Bar;
-use crate::engine::{Engine, Reply};
+use crate::engine::{Attention, Engine, Reply};
 use crate::panel::*;
 use crate::screens::Screen;
 use crate::settings::ThemeChoice;
@@ -130,12 +130,26 @@ pub struct Program<F: Frames> {
     pub ended: bool,
     /// Something could not be drawn, so the device should be looked at.
     pub trouble: bool,
+    pub work: Work,
     queue: VecDeque<(Command, Option<Origin>)>,
     numbers: u64,
+    /// The session is locked.
+    locked: bool,
+    /// The pointer is over a bar.
+    pointed: bool,
+    attention: Attention,
     /// The menu that the present press closed. The same press should not open it again.
     closed_menu: Option<Rect>,
     /// The shared caches rest, and the device can give memory back.
     warm: Cooldown,
+}
+
+/// What the program did so far, for measurements.
+#[derive(Default)]
+pub struct Work {
+    pub pictures: u32,
+    /// Which changes the panels were told about, and how often.
+    pub told: Vec<(What, u32)>,
 }
 
 /// Where a command comes from.
@@ -148,9 +162,7 @@ struct Origin {
 
 impl<F: Frames> Program<F> {
     pub fn new(state: State, engine: Box<dyn Engine>, device: Device, frames: F) -> Result<Program<F>> {
-        let mut canvas = Canvas::new(device)?;
-        // Without its own font a title is still written, only in the usual one.
-        let _ = canvas.use_title_font(assets::TITLE_FONT);
+        let canvas = assets::canvas(device)?;
         // The start leaves as much behind as a large screen.
         let mut warm = Cooldown::new(RESTS);
         warm.rest(layers::now());
@@ -165,8 +177,12 @@ impl<F: Frames> Program<F> {
             windows_dark: false,
             ended: false,
             trouble: false,
+            work: Work::default(),
             queue: VecDeque::new(),
             numbers: 0,
+            locked: false,
+            pointed: false,
+            attention: Attention::Resting,
             closed_menu: None,
             warm,
         })
@@ -427,7 +443,31 @@ impl<F: Frames> Program<F> {
 
     /// Whether a bar can be seen.
     pub fn is_looked_at(&self) -> bool {
-        self.sites.iter().any(|site| !site.covered)
+        let is_on = self.state.power.as_ref().is_none_or(|power| power.screen_on);
+        is_on && !self.locked && self.sites.iter().any(|site| !site.covered)
+    }
+
+    /// The user locked the session, or came back.
+    pub fn lock(&mut self, locked: bool) {
+        self.locked = locked;
+        self.settle();
+    }
+
+    fn attend(&mut self) {
+        let attention = match (self.is_looked_at(), self.pointed || self.is_busy()) {
+            (false, _) => Attention::Away,
+            (true, near) => {
+                if near {
+                    Attention::Near
+                } else {
+                    Attention::Resting
+                }
+            }
+        };
+        if attention != self.attention {
+            self.attention = attention;
+            self.engine.attend(attention);
+        }
     }
 
     /// Closes what does not want to stay when the user goes somewhere else.
@@ -542,6 +582,10 @@ impl<F: Frames> Program<F> {
     }
 
     fn tell(&mut self, what: What) {
+        match self.work.told.iter_mut().find(|(known, _)| *known == what) {
+            Some((_, count)) => *count += 1,
+            None => self.work.told.push((what, 1)),
+        }
         for pane in self.panes.iter_mut().filter(|pane| pane.is_open()) {
             pane.shown.ask(&self.state, &mut self.canvas, |panel, cx| panel.changed(what, cx));
         }
@@ -583,8 +627,7 @@ impl<F: Frames> Program<F> {
     /// Goes on with another device after the old one was lost.
     pub fn change_device(&mut self, device: Device) -> Result<()> {
         layers::forget_device();
-        self.canvas = Canvas::new(device)?;
-        let _ = self.canvas.use_title_font(assets::TITLE_FONT);
+        self.canvas = assets::canvas(device)?;
         self.trouble = false;
         // Layers cannot change their device, so the windows are made again. Open screens close.
         self.panes.clear();
@@ -597,6 +640,9 @@ impl<F: Frames> Program<F> {
 
     pub fn pointer(&mut self, number: u64, pointer: Pointer, mods: Mods) {
         let Some(index) = self.at(number) else { return };
+        if self.panes[index].is_bar() {
+            self.pointed = pointer != Pointer::Leave;
+        }
         if let Pointer::Down(at, ..) = pointer {
             self.closed_menu = None;
             let within = self.panes[index].is_bar() || self.panes[index].shown.panel.holds(at);
@@ -666,9 +712,10 @@ impl<F: Frames> Program<F> {
             for index in 0..self.panes.len() {
                 self.take_orders(index);
             }
-            let Some((command, origin)) = self.queue.pop_front() else { return };
+            let Some((command, origin)) = self.queue.pop_front() else { break };
             self.run(command, origin);
         }
+        self.attend();
     }
 
     fn take_orders(&mut self, index: usize) {
@@ -678,7 +725,7 @@ impl<F: Frames> Program<F> {
         pane.paint = match (pane.paint, orders.paint) {
             (known, None) => known,
             (None, new) => new,
-            (Some(Paint::Only(one)), Some(Paint::Only(other))) => Some(Paint::Only(around(one, other))),
+            (Some(Paint::Only(one)), Some(Paint::Only(other))) => Some(Paint::Only(one.and(other))),
             _ => Some(Paint::All),
         };
         if let Some(wake) = orders.wake {
@@ -752,19 +799,20 @@ impl<F: Frames> Program<F> {
     pub fn paint(&mut self) {
         for index in 0..self.panes.len() {
             let pane = &self.panes[index];
-            if pane.is_seen() && pane.paint.is_some() && self.frames.is_ready(&pane.frame) {
+            if self.waits_to_paint(pane) && self.frames.is_ready(&pane.frame) {
                 self.draw(index);
             }
         }
     }
 
     pub fn waits_to_paint(&self, pane: &Pane<F::Frame>) -> bool {
-        pane.is_seen() && pane.paint.is_some()
+        pane.is_seen() && pane.paint.is_some() && self.is_looked_at()
     }
 
     fn draw(&mut self, index: usize) {
         let pane = &mut self.panes[index];
         let Some(change) = pane.paint.take() else { return };
+        self.work.pictures += 1;
         let (shown, state) = (&mut pane.shown, &self.state);
         shown.dark = state.dark;
         let scale = shown.scale;

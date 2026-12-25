@@ -73,16 +73,19 @@ struct Track {
     motion: Motion,
     /// Places it passes in equal times, for ways no curve describes.
     steps: Option<Rc<[f32]>>,
+    /// Windows still has an animation that holds the value.
+    held: bool,
 }
 
 impl Track {
     fn still(value: f32) -> Track {
-        Track { from: value, to: value, start: None, motion: Motion::AT_ONCE, steps: None }
+        Track { from: value, to: value, start: None, motion: Motion::AT_ONCE, steps: None, held: false }
     }
 
     fn go(&mut self, to: f32, now: Instant, motion: Motion) {
         let from = self.at(now);
-        *self = Track { from, to, start: (!motion.time.is_zero()).then_some(now), motion, steps: None };
+        let moves = !motion.time.is_zero();
+        *self = Track { from, to, start: moves.then_some(now), motion, steps: None, held: self.held || moves };
     }
 
     fn at(&self, now: Instant) -> f32 {
@@ -291,29 +294,42 @@ impl Layer {
         tracks.x.go(place.x, now, motion);
         tracks.y.go(place.y, now, motion);
         // A ring is placed by its middle, its picture by the corner.
-        let back = self.middle();
-        self.shift(h!("Offset.X"), &tracks.x, -back);
-        self.shift(h!("Offset.Y"), &tracks.y, -back);
+        let (back, unit) = (self.middle(), self.0.unit.get());
+        let Some(visual) = &self.0.visual else { return };
+        let Tracks { x, y, .. } = &mut *tracks;
+        give(visual, [(h!("Offset.X"), x), (h!("Offset.Y"), y)], -back, unit, |[x, y]| {
+            visual.SetOffset(Vector3 { x, y, z: 0.0 })
+        });
     }
 
     pub fn fade_to(&self, opacity: f32, motion: Motion) {
         let mut tracks = self.0.tracks.borrow_mut();
         tracks.opacity.go(opacity, self::now(), motion);
-        self.start(h!("Opacity"), &tracks.opacity);
+        if let Some(visual) = &self.0.visual {
+            give(visual, [(h!("Opacity"), &mut tracks.opacity)], 0.0, 1.0, |[opacity]| visual.SetOpacity(opacity));
+        }
     }
 
     pub fn scale_to(&self, scale: f32, motion: Motion) {
         let mut tracks = self.0.tracks.borrow_mut();
         tracks.scale.go(scale, self::now(), motion);
-        self.start(h!("Scale.X"), &tracks.scale);
-        self.start(h!("Scale.Y"), &tracks.scale);
+        if let Some(visual) = &self.0.visual {
+            let mut other = tracks.scale.clone();
+            give(visual, [(h!("Scale.X"), &mut tracks.scale), (h!("Scale.Y"), &mut other)], 0.0, 1.0, |[x, y]| {
+                visual.SetScale(Vector3 { x, y, z: 1.0 })
+            });
+        }
     }
 
     /// Turns to an angle in degrees.
     pub fn turn_to(&self, angle: f32, motion: Motion) {
         let mut tracks = self.0.tracks.borrow_mut();
         tracks.turn.go(angle, self::now(), motion);
-        self.start(h!("RotationAngleInDegrees"), &tracks.turn);
+        if let Some(visual) = &self.0.visual {
+            give(visual, [(h!("RotationAngleInDegrees"), &mut tracks.turn)], 0.0, 1.0, |[angle]| {
+                visual.SetRotationAngleInDegrees(angle)
+            });
+        }
     }
 
     /// Goes through these heights in equal times.
@@ -321,8 +337,13 @@ impl Layer {
         let (Some(first), Some(last)) = (heights.first(), heights.last()) else { return };
         let mut tracks = self.0.tracks.borrow_mut();
         let start = (!motion.time.is_zero() && heights.len() > 1).then(self::now);
-        tracks.y = Track { from: *first, to: *last, start, motion, steps: Some(heights) };
-        self.shift(h!("Offset.Y"), &tracks.y, -self.middle());
+        let held = tracks.y.held || start.is_some();
+        tracks.y = Track { from: *first, to: *last, start, motion, steps: Some(heights), held };
+        if let Some(visual) = &self.0.visual {
+            let (back, unit) = (self.middle(), self.0.unit.get());
+            let x = (tracks.x.to - back) * unit;
+            give(visual, [(h!("Offset.Y"), &mut tracks.y)], -back, unit, |[y]| visual.SetOffset(Vector3 { x, y, z: 0.0 }));
+        }
     }
 
     /// Changes the size of a plate or of a picture, whose pixels are stretched.
@@ -331,11 +352,16 @@ impl Layer {
         let mut tracks = self.0.tracks.borrow_mut();
         tracks.width.go(width, now, motion);
         tracks.height.go(height, now, motion);
-        self.start(h!("Size.X"), &tracks.width);
-        self.start(h!("Size.Y"), &tracks.height);
+        let Tracks { width, height, .. } = &mut *tracks;
+        let names = [h!("Size.X"), h!("Size.Y")];
         if let Kind::Plate { geometry: Some(geometry), .. } = &self.0.kind {
-            start(geometry, h!("Size.X"), &tracks.width, 0.0, 1.0);
-            start(geometry, h!("Size.Y"), &tracks.height, 0.0, 1.0);
+            let (mut width, mut height) = (width.clone(), height.clone());
+            give(geometry, [(names[0], &mut width), (names[1], &mut height)], 0.0, 1.0, |[x, y]| {
+                geometry.SetSize(Vector2 { x, y })
+            });
+        }
+        if let Some(visual) = &self.0.visual {
+            give(visual, [(names[0], width), (names[1], height)], 0.0, 1.0, |[x, y]| visual.SetSize(Vector2 { x, y }));
         }
     }
 
@@ -345,8 +371,9 @@ impl Layer {
             let mut tracks = self.0.tracks.borrow_mut();
             tracks.radius.go(radius.clamp(0.0, ring.most), self::now(), motion);
             if let Some(geometry) = geometry {
-                start(geometry, h!("Radius.X"), &tracks.radius, 0.0, 1.0);
-                start(geometry, h!("Radius.Y"), &tracks.radius, 0.0, 1.0);
+                let mut other = tracks.radius.clone();
+                let both = [(h!("Radius.X"), &mut tracks.radius), (h!("Radius.Y"), &mut other)];
+                give(geometry, both, 0.0, 1.0, |[x, y]| geometry.SetRadius(Vector2 { x, y }));
             }
         }
     }
@@ -357,7 +384,7 @@ impl Layer {
             let mut tracks = self.0.tracks.borrow_mut();
             tracks.part.go(part.clamp(0.0, 1.0), self::now(), motion);
             if let Some(geometry) = geometry {
-                start(geometry, h!("TrimEnd"), &tracks.part, 0.0, 1.0);
+                give(geometry, [(h!("TrimEnd"), &mut tracks.part)], 0.0, 1.0, |[part]| geometry.SetTrimEnd(part));
             }
         }
     }
@@ -378,7 +405,15 @@ impl Layer {
             }
         }
         if let Some(own) = &*own {
-            NAMES.iter().zip(clip).for_each(|(name, track)| start(own, name, track, 0.0, 1.0));
+            let sides = clip.each_mut();
+            let mut names = NAMES.into_iter();
+            let sides = sides.map(|track| (names.next().unwrap_or(NAMES[0]), track));
+            give(own, sides, 0.0, 1.0, |[left, top, right, bottom]| {
+                own.SetLeftInset(left)?;
+                own.SetTopInset(top)?;
+                own.SetRightInset(right)?;
+                own.SetBottomInset(bottom)
+            });
         }
     }
 
@@ -395,19 +430,6 @@ impl Layer {
 
     fn middle(&self) -> f32 {
         if let Kind::Ring(ring, _) = &self.0.kind { ring.room() } else { 0.0 }
-    }
-
-    fn start(&self, name: &HSTRING, track: &Track) {
-        if let Some(visual) = &self.0.visual {
-            start(visual, name, track, 0.0, 1.0);
-        }
-    }
-
-    /// The same for a place, which can be measured in pixels.
-    fn shift(&self, name: &HSTRING, track: &Track, shift: f32) {
-        if let Some(visual) = &self.0.visual {
-            start(visual, name, track, shift, self.0.unit.get());
-        }
     }
 
     /// From its own places to those of the layer it lies in.
@@ -472,18 +494,36 @@ impl Layer {
 }
 
 /// Lets Windows carry out what the track says.
+/// Hands new values to Windows, which moves them there. Values that just change are set without an animation, because
+/// each of those costs time at its beginning and wakes the program at its end.
+fn give<const N: usize>(
+    what: &impl Interface,
+    parts: [(&HSTRING, &mut Track); N],
+    shift: f32,
+    unit: f32,
+    set: impl FnOnce([f32; N]) -> Result<()>,
+) {
+    if parts.iter().any(|(_, track)| track.start.is_some()) {
+        return parts.iter().for_each(|(name, track)| start(what, name, track, shift, unit));
+    }
+    let object = parts.iter().any(|(_, track)| track.held).then(|| what.cast::<CompositionObject>());
+    let values = parts.map(|(name, track)| {
+        if std::mem::take(&mut track.held)
+            && let Some(Ok(object)) = &object
+        {
+            let _ = object.StopAnimation(name);
+        }
+        (track.to + shift) * unit
+    });
+    let _ = set(values);
+}
+
 fn start(what: &impl Interface, name: &HSTRING, track: &Track, shift: f32, unit: f32) {
     let value = |at: f32| (at + shift) * unit;
     let begin = || -> Result<()> {
         let what: CompositionObject = what.cast()?;
         let compositor = what.Compositor()?;
         let animation = compositor.CreateScalarKeyFrameAnimation()?;
-        if track.start.is_none() {
-            // An animation without a way also ends the one before it.
-            animation.InsertKeyFrame(1.0, value(track.to))?;
-            animation.SetDuration(span(Duration::from_millis(1)))?;
-            return what.StartAnimation(name, &animation);
-        }
         if let Some(steps) = &track.steps {
             let even = compositor.CreateLinearEasingFunction()?;
             for (index, step) in steps.iter().enumerate() {
@@ -651,6 +691,20 @@ impl Stage {
         let layer = self.image(width, height);
         self.paint_again(&layer, canvas, paint);
         layer
+    }
+
+    /// Another layer that shows the same painting, for one that stays as it is.
+    pub fn twin(&self, layer: &Layer) -> Layer {
+        let (width, height) = layer.size();
+        let twin = self.image(width, height);
+        if let (Kind::Image { bitmap: known, .. }, Kind::Image { bitmap, .. }) = (&layer.0.kind, &twin.0.kind) {
+            *bitmap.borrow_mut() = known.borrow().clone();
+        }
+        if let (Some(known), Some(own)) = (&layer.0.visual, &twin.0.visual) {
+            let share = || own.cast::<SpriteVisual>()?.SetBrush(&known.cast::<SpriteVisual>()?.Brush()?);
+            let _ = share();
+        }
+        twin
     }
 
     /// Paints a painted layer anew, in the size it has.
@@ -996,7 +1050,7 @@ mod tests {
         let start = Instant::now();
         let steps: Rc<[f32]> = Rc::new([0.0, 10.0, 0.0]);
         let motion = Motion::new(200, Curve::STEADY);
-        let mut track = Track { from: 0.0, to: 0.0, start: Some(start), motion, steps: Some(steps) };
+        let mut track = Track { from: 0.0, to: 0.0, start: Some(start), motion, steps: Some(steps), held: true };
         assert!((track.at(after(start, 50)) - 5.0).abs() < 0.01);
         assert!((track.at(after(start, 100)) - 10.0).abs() < 0.01);
         assert_eq!(track.at(after(start, 500)), 0.0);

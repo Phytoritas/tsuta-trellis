@@ -1,6 +1,8 @@
 //! The windows of all programs, and what can be done with them.
 
 mod act;
+mod borrowed;
+mod helper;
 mod list;
 mod looks;
 mod pins;
@@ -11,6 +13,7 @@ mod start;
 mod thumbnail;
 mod tracker;
 
+pub use helper::serve_looks;
 pub use list::{Action, Entry, Group, List, WindowChange};
 pub use looks::Look;
 pub use pins::{Pin, Pins};
@@ -35,7 +38,7 @@ pub struct Windows {
     sink: Sink,
     acts: Errands,
     looks: Errands,
-    _tracker: Pump<Tracker>,
+    tracker: Pump<Tracker>,
 }
 
 impl Windows {
@@ -53,13 +56,18 @@ impl Windows {
             sink,
             acts,
             looks,
-            _tracker: tracker,
+            tracker,
         })
     }
 
     /// The windows as they are now.
     pub fn list(&self) -> List {
         lock(&self.list).clone()
+    }
+
+    /// Titles change many times a minute, which only matters while somebody can read them. On at the start.
+    pub fn follow_titles(&self, on: bool) {
+        self.tracker.run(move |tracker| tracker.follow_titles(on));
     }
 
     /// Brings the window to the front, also out of the taskbar.
@@ -111,12 +119,18 @@ impl Windows {
         answer: impl FnOnce(Look) + Send + 'static,
     ) {
         self.looks
-            .run(move || answer(looks::look(&program, window.map(WindowId::handle), side)));
+            .run(move || answer(helper::look_of(&program, window, side)));
     }
 
     /// Files that were used with the program lately, newest first. The answer comes on a worker.
     pub fn recent(&self, program: Arc<Program>, answer: impl FnOnce(Vec<Recent>) + Send + 'static) {
-        self.looks.run(move || answer(recent_of(&program)));
+        self.looks
+            .run(move || answer(helper::recent_files(&program)));
+    }
+
+    /// What the user pinned to the taskbar of Windows, for the first start. The answer comes on a worker.
+    pub fn taskbar_pins(&self, answer: impl FnOnce(Vec<Pin>) + Send + 'static) {
+        self.looks.run(move || answer(helper::taskbar_pins()));
     }
 }
 

@@ -134,32 +134,31 @@ struct Pictures {
     shown: bool,
     /// The turn of the next picture has come, and nobody has to wait for it again.
     free: Cell<bool>,
-    /// The other picture was drawn as well, at this size.
-    other: bool,
-    behind: Behind,
+    /// What the picture that is drawn on next lacks, because it was drawn on the other one. Physical pixels. None
+    /// when the other one holds nothing of use either.
+    behind: Option<Vec<RECT>>,
 }
 
-/// What the picture that is drawn on next lacks, because it was drawn on the other one.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Behind {
-    Everything,
-    /// Physical pixels.
-    Only(RECT),
-}
-
-impl Behind {
-    /// The part to draw so that a change becomes visible and nothing old stays. None for the whole picture.
-    fn with(self, change: RECT) -> Option<RECT> {
-        let Behind::Only(missing) = self else {
-            return None;
-        };
-        Some(RECT {
-            left: change.left.min(missing.left),
-            top: change.top.min(missing.top),
-            right: change.right.max(missing.right),
-            bottom: change.bottom.max(missing.bottom),
-        })
+/// Copies what the next picture lacks out of the one on the screen, as far as it is not going to be drawn anyway.
+/// That takes a fraction of the time of drawing it again.
+fn catch_up(chain: &IDXGISwapChain2, device: &Device, missing: &[RECT], drawn: &[RECT]) -> Result<()> {
+    let covers = |outer: &RECT, inner: &RECT| {
+        outer.left <= inner.left && outer.top <= inner.top && outer.right >= inner.right && outer.bottom >= inner.bottom
+    };
+    let mut missing = missing.iter().filter(|part| !drawn.iter().any(|drawn| covers(drawn, part))).peekable();
+    if missing.peek().is_none() {
+        return Ok(());
     }
+    unsafe {
+        let (next, shown): (ID3D11Texture2D, ID3D11Texture2D) = (chain.GetBuffer(0)?, chain.GetBuffer(1)?);
+        let context = device.d3d.GetImmediateContext()?;
+        for part in missing {
+            let (left, top) = (part.left as u32, part.top as u32);
+            let from = D3D11_BOX { left, top, front: 0, right: part.right as u32, bottom: part.bottom as u32, back: 1 };
+            context.CopySubresourceRegion(&next, 0, left, top, 0, &shown, 0, Some(&from));
+        }
+    }
+    Ok(())
 }
 
 /// The pixels an area touches, within a picture of the given size. None when it touches none.
@@ -218,24 +217,14 @@ impl Pictures {
             let chain: IDXGISwapChain2 = factory.CreateSwapChainForComposition(&device.d3d, &about, None)?.cast()?;
             chain.SetMaximumFrameLatency(1)?;
             let frame_ready = chain.GetFrameLatencyWaitableObject();
-            Ok(Pictures {
-                chain,
-                frame_ready,
-                target: None,
-                dpi: 0.0,
-                shown: false,
-                free: Cell::new(false),
-                other: false,
-                behind: Behind::Everything,
-            })
+            Ok(Pictures { chain, frame_ready, target: None, dpi: 0.0, shown: false, free: Cell::new(false), behind: None })
         }
     }
 
     /// Nothing that was drawn so far is of use any more.
     fn forget(&mut self) {
         self.target = None;
-        self.other = false;
-        self.behind = Behind::Everything;
+        self.behind = None;
     }
 
     /// Returns true when the turn of the next picture has come within the time.
@@ -428,32 +417,38 @@ impl Surface {
 
     /// Draws and shows the result.
     pub fn draw(&mut self, device: &Device, dpi: f32, paint: impl FnOnce(&ID2D1DeviceContext)) -> Result<()> {
-        self.show(device, dpi, None, |context, _| paint(context))
+        let mut paint = Some(paint);
+        self.show(device, dpi, None, |context, _| {
+            if let Some(paint) = paint.take() {
+                paint(context);
+            }
+        })
     }
 
-    /// Draws only what changed, given in device independent pixels. The painter gets the area it has to cover, which
-    /// can be larger than the change, and may leave out everything beside it. What it draws there anyway is cut off.
-    /// Until two whole pictures were drawn the area is the whole window. The painter cannot use
-    /// [`frost`](crate::canvas::Canvas::frost), because Direct2D copies nothing while a part is cut out.
-    pub fn draw_part(
+    /// Draws only what changed, given in device independent pixels. The painter is called for each part with the area
+    /// it has to cover, and may leave out everything beside it. What it draws there anyway is cut off. The first
+    /// picture is a whole one. The painter cannot use [`frost`](crate::canvas::Canvas::frost), because Direct2D
+    /// copies nothing while a part is cut out.
+    pub fn draw_parts(
         &mut self,
         device: &Device,
         dpi: f32,
-        change: Rect,
-        paint: impl FnOnce(&ID2D1DeviceContext, Rect),
+        changes: &[Rect],
+        paint: impl FnMut(&ID2D1DeviceContext, Rect),
     ) -> Result<()> {
-        match touched(change, dpi / 96.0, self.size) {
-            Some(change) => self.show(device, dpi, Some(change), paint),
-            None => Ok(()),
+        let changes: Vec<RECT> = changes.iter().filter_map(|change| touched(*change, dpi / 96.0, self.size)).collect();
+        if changes.is_empty() {
+            return Ok(());
         }
+        self.show(device, dpi, Some(changes), paint)
     }
 
     fn show(
         &mut self,
         device: &Device,
         dpi: f32,
-        change: Option<RECT>,
-        paint: impl FnOnce(&ID2D1DeviceContext, Rect),
+        changes: Option<Vec<RECT>>,
+        mut paint: impl FnMut(&ID2D1DeviceContext, Rect),
     ) -> Result<()> {
         let size = self.size;
         let pictures = match &mut self.pictures {
@@ -463,31 +458,41 @@ impl Surface {
         pictures.wait(100);
         let context = &device.context;
         pictures.aim(context, dpi)?;
-        let part = change.and_then(|change| pictures.behind.with(change));
+        // Parts need the rest of the picture.
+        let mut parts = changes.filter(|_| pictures.behind.is_some());
+        if let (Some(parts), Some(missing)) = (&parts, &pictures.behind) {
+            catch_up(&pictures.chain, device, missing, parts)?;
+        }
         let whole = RECT { left: 0, top: 0, right: size.0 as i32, bottom: size.1 as i32 };
-        let drawn = part.unwrap_or(whole);
         let units = |pixels: i32| pixels as f32 * 96.0 / dpi;
-        let area =
-            Rect::new(units(drawn.left), units(drawn.top), units(drawn.right - drawn.left), units(drawn.bottom - drawn.top));
+        let area = |part: &RECT| {
+            Rect::new(units(part.left), units(part.top), units(part.right - part.left), units(part.bottom - part.top))
+        };
         unsafe {
             context.BeginDraw();
-            if part.is_some() {
-                let edges = D2D_RECT_F { left: area.x, top: area.y, right: area.right(), bottom: area.bottom() };
-                context.PushAxisAlignedClip(&edges, D2D1_ANTIALIAS_MODE_ALIASED);
-            }
-            context.Clear(Some(&D2D1_COLOR_F::default()));
-            paint(context, area);
-            if part.is_some() {
-                context.PopAxisAlignedClip();
+            match &parts {
+                None => {
+                    context.Clear(Some(&D2D1_COLOR_F::default()));
+                    paint(context, area(&whole));
+                }
+                Some(parts) => {
+                    for area in parts.iter().map(area) {
+                        let edges = D2D_RECT_F { left: area.x, top: area.y, right: area.right(), bottom: area.bottom() };
+                        context.PushAxisAlignedClip(&edges, D2D1_ANTIALIAS_MODE_ALIASED);
+                        context.Clear(Some(&D2D1_COLOR_F::default()));
+                        paint(context, area);
+                        context.PopAxisAlignedClip();
+                    }
+                }
             }
             let ended = context.EndDraw(None, None);
             context.SetTarget(None);
-            let mut dirty = change.unwrap_or(whole);
             let presented = ended.and_then(|()| {
-                if part.is_none() {
+                let Some(parts) = &mut parts else {
                     return pictures.chain.Present(1, DXGI_PRESENT(0)).ok();
-                }
-                let about = DXGI_PRESENT_PARAMETERS { DirtyRectsCount: 1, pDirtyRects: &mut dirty, ..Default::default() };
+                };
+                let (count, first) = (parts.len() as u32, parts.as_mut_ptr());
+                let about = DXGI_PRESENT_PARAMETERS { DirtyRectsCount: count, pDirtyRects: first, ..Default::default() };
                 pictures.chain.Present1(1, DXGI_PRESENT(0), &about).ok()
             });
             if presented.is_err() {
@@ -495,12 +500,7 @@ impl Surface {
                 pictures.forget();
                 return presented;
             }
-            // The next one was drawn right before this one, so it lacks just this change.
-            pictures.behind = match change {
-                Some(change) if pictures.other => Behind::Only(change),
-                _ => Behind::Everything,
-            };
-            pictures.other = true;
+            pictures.behind = Some(parts.unwrap_or_else(|| vec![whole]));
         }
         pictures.free.set(false);
         if !pictures.shown {
@@ -636,28 +636,33 @@ mod tests {
             let before = colors;
             colors[index] = 0x111111 * (step as u32 + 5);
             surface
-                .draw_part(&device, 96.0, field(index), |_, area| {
+                .draw_parts(&device, 96.0, &[field(index)], |_, area| {
                     areas.push(area);
                     paint(&mut canvas, colors);
                 })
                 .unwrap();
             assert_eq!(older(&device, &surface), before);
         }
-        // The first one had to fill the second picture. From then on each covers its own change and the last one.
-        let (whole, right) = (Rect::new(0.0, 0.0, 64.0, 32.0), Rect::new(32.0, 0.0, 32.0, 32.0));
-        assert_eq!(areas, [whole, Rect::new(0.0, 0.0, 48.0, 32.0), right, field(3), Rect::new(16.0, 0.0, 48.0, 32.0)]);
+        assert_eq!(areas, [0, 2, 3, 3, 1].map(field));
+        // Distant parts of one moment.
+        let before = colors;
+        (colors[0], colors[3]) = (0xABCDEF, 0xFEDCBA);
+        surface.draw_parts(&device, 96.0, &[field(0), field(3)], |_, _| paint(&mut canvas, colors)).unwrap();
+        assert_eq!(older(&device, &surface), before);
+        surface.draw_parts(&device, 96.0, &[field(1)], |_, _| paint(&mut canvas, colors)).unwrap();
+        assert_eq!(older(&device, &surface), colors);
 
         surface.resize(&device, (64, 40)).unwrap();
-        for _ in 0..2 {
+        for width in [64.0, 16.0, 16.0] {
             let part = |_: &ID2D1DeviceContext, area: Rect| {
-                assert_eq!(area.w, 64.0);
+                assert_eq!(area.w, width);
                 paint(&mut canvas, colors);
             };
-            surface.draw_part(&device, 96.0, field(0), part).unwrap();
+            surface.draw_parts(&device, 96.0, &[field(0)], part).unwrap();
         }
         assert_eq!(older(&device, &surface), colors);
         // Nothing of the window changed.
-        surface.draw_part(&device, 96.0, Rect::new(64.0, 0.0, 9.0, 9.0), |_, _| panic!("nothing to draw")).unwrap();
+        surface.draw_parts(&device, 96.0, &[Rect::new(64.0, 0.0, 9.0, 9.0)], |_, _| panic!("nothing to draw")).unwrap();
     }
 
     #[test]

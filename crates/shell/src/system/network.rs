@@ -1,5 +1,6 @@
 //! The connection to the network, and how strong the Wi-Fi is.
 
+use crate::counts::Woke;
 use crate::courier::{Courier, Reader, Teller};
 use crate::{Event, Sink, Trouble};
 use std::ffi::c_void;
@@ -78,6 +79,7 @@ impl Line {
 
 impl Reader for Line {
     type News = ();
+    const KIND: Woke = Woke::Network;
 
     /// A cable that is pulled out causes a whole series of news.
     fn pause(_: &()) -> Duration {

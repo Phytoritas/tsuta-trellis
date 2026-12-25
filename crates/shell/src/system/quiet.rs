@@ -1,5 +1,6 @@
 //! Whether Windows holds notifications back right now.
 
+use crate::counts::Woke;
 use crate::courier::{Courier, Reader, Teller};
 use crate::{Event, Sink, Trouble};
 use windows::Foundation::TypedEventHandler;
@@ -68,6 +69,7 @@ impl Listener {
 
 impl Reader for Listener {
     type News = ();
+    const KIND: Woke = Woke::Quiet;
 
     fn read(&mut self, _: Vec<()>) {
         let state = match self.manager.NotificationMode() {

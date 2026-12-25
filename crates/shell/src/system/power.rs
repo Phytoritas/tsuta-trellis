@@ -1,5 +1,6 @@
 //! Battery, plug, saving mode and whether the screen is on.
 
+use crate::counts::Woke;
 use crate::courier::{Courier, Reader, Teller};
 use crate::pump::lock;
 use crate::{Event, Sink, Trouble};
@@ -99,6 +100,7 @@ impl Meter {
 
 impl Reader for Meter {
     type News = News;
+    const KIND: Woke = Woke::Power;
 
     fn pause(_: &News) -> Duration {
         Duration::from_millis(50)

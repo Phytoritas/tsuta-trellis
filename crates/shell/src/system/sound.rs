@@ -1,5 +1,6 @@
 //! The volume of the output and of every program, and the outputs themselves.
 
+use crate::counts::Woke;
 use crate::courier::{Courier, Reader, Teller};
 use crate::text::{taken, wide};
 use crate::windows::Process;
@@ -192,6 +193,7 @@ impl Mixer {
 
 impl Reader for Mixer {
     type News = News;
+    const KIND: Woke = Woke::Sound;
 
     fn read(&mut self, news: Vec<News>) {
         if news.iter().any(|news| matches!(news, News::Outputs)) && self.follow_outputs().is_err() {

@@ -113,6 +113,8 @@ type Bell = Box<dyn Fn() + Send>;
 #[derive(Default)]
 pub(crate) struct Signals {
     closed: AtomicBool,
+    /// Some folder could not be reached.
+    missing: AtomicBool,
     bells: Mutex<Vec<Bell>>,
 }
 
@@ -135,6 +137,10 @@ impl Signals {
 
     pub fn closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
+    }
+
+    pub fn is_missing_something(&self) -> bool {
+        self.missing.load(Ordering::Relaxed)
     }
 }
 
@@ -160,6 +166,11 @@ impl Desk {
 
     pub fn closed(&self) -> bool {
         self.signals.closed()
+    }
+
+    /// Tells whether asking again could bring back a folder that could not be reached.
+    pub(crate) fn tell_missing(&self, missing: bool) {
+        self.signals.missing.store(missing, Ordering::Relaxed);
     }
 
     /// Whether the index began empty, so that somebody may be waiting for the first entries.

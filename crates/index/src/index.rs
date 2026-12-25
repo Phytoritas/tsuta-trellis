@@ -5,6 +5,7 @@
 //! pass from the front carries anything from folders down to their entries.
 
 use crate::{
+    column::Column,
     keys::{self, Coded, NEXT_NAME, Rest},
     kind::Kind,
     matching::{self, Name, PAD},
@@ -25,19 +26,19 @@ pub(crate) type Wide = Vec<u16>;
 #[derive(Default)]
 pub(crate) struct Index {
     /// Keys of every name and what is needed to restore it, followed by the padding.
-    pub(crate) names: Vec<u8>,
-    pub(crate) begin: Vec<u32>,
-    pub(crate) length: Vec<u8>,
+    pub(crate) names: Column<u8>,
+    pub(crate) begin: Column<u32>,
+    pub(crate) length: Column<u8>,
     /// Kind in five bits, then how the name is restored, then whether it was used lately.
-    pub(crate) about: Vec<u8>,
-    pub(crate) parent: Vec<u32>,
+    pub(crate) about: Column<u8>,
+    pub(crate) parent: Column<u32>,
     /// Packed size. For a folder, how far it is from the places people work in.
-    pub(crate) size: Vec<u32>,
+    pub(crate) size: Column<u32>,
     /// Seconds since 1970.
-    pub(crate) time: Vec<u32>,
-    pub(crate) bits: Vec<u64>,
+    pub(crate) time: Column<u32>,
+    pub(crate) bits: Column<u64>,
     /// Entries by folder and name, open addressing with a power of two.
-    pub(crate) table: Vec<u32>,
+    pub(crate) table: Column<u32>,
     table_used: usize,
     gone: usize,
     /// Counts every change, so that a file knows whether it is still right.
@@ -47,7 +48,8 @@ pub(crate) struct Index {
     roots: Vec<(u32, Wide)>,
 }
 
-/// How much memory the index takes, in bytes.
+/// How much memory the index takes, in bytes. What only repeats the saved file does not count, because Windows can
+/// take that back at any time.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Memory {
     pub names: usize,
@@ -62,13 +64,6 @@ pub(crate) fn pack_size(size: u64) -> u32 {
 
 pub(crate) fn unpack_size(size: u32) -> u64 {
     u64::from(size & ((1 << 27) - 1)) << (size >> 27)
-}
-
-fn grow<T>(column: &mut Vec<T>, more: usize) {
-    if column.capacity() - column.len() < more {
-        // Doubling would leave up to half of the memory unused.
-        column.reserve_exact(more.max(column.len() / 8 + 64));
-    }
 }
 
 fn hash(parent: u32, keys: &[u8]) -> usize {
@@ -88,7 +83,7 @@ fn hash(parent: u32, keys: &[u8]) -> usize {
 impl Index {
     pub fn new() -> Index {
         Index {
-            names: vec![0; PAD],
+            names: Column::filled(PAD, 0),
             ..Index::default()
         }
     }
@@ -108,14 +103,37 @@ impl Index {
     }
 
     pub fn memory(&self) -> Memory {
-        let four = self.begin.capacity() + self.parent.capacity() + self.size.capacity();
+        let four = [
+            &self.begin,
+            &self.parent,
+            &self.size,
+            &self.time,
+            &self.table,
+        ];
         Memory {
-            names: self.names.capacity(),
-            rest: (four + self.time.capacity() + self.table.capacity()) * 4
-                + self.length.capacity()
-                + self.about.capacity()
-                + self.bits.capacity() * 8,
+            names: self.names.private(),
+            rest: four.map(Column::private).iter().sum::<usize>()
+                + self.length.private()
+                + self.about.private()
+                + self.bits.private(),
         }
+    }
+
+    /// Lets Windows have the memory that only repeats the file.
+    pub fn let_rest(&self) {
+        for column in [&self.names, &self.length, &self.about] {
+            column.let_rest();
+        }
+        for column in [
+            &self.begin,
+            &self.parent,
+            &self.size,
+            &self.time,
+            &self.table,
+        ] {
+            column.let_rest();
+        }
+        self.bits.let_rest();
     }
 
     #[inline]
@@ -247,7 +265,8 @@ impl Index {
 
     pub fn shut(&mut self, folder: u32, shut: bool) {
         if self.is_shut(folder) != shut {
-            self.size[folder as usize] ^= SHUT;
+            let size = self.size[folder as usize] ^ SHUT;
+            self.size.set(folder as usize, size);
             self.altered += 1;
         }
     }
@@ -268,7 +287,7 @@ impl Index {
         if let Some(&(id, _)) = self.roots.iter().find(|(_, known)| same_path(known, path)) {
             let size = u32::from(distance) | self.size[id as usize] & SHUT;
             self.altered += u64::from(self.size[id as usize] != size);
-            self.size[id as usize] = size;
+            self.size.set(id as usize, size);
             return id;
         }
         let id = self.put_label(NONE, names, path, Kind::Folder, u32::from(distance));
@@ -323,8 +342,8 @@ impl Index {
                     pack_size(size)
                 };
                 self.altered += u64::from((self.size[at], self.time[at]) != (size, time));
-                self.size[at] = size;
-                self.time[at] = time;
+                self.size.set(at, size);
+                self.time.set(at, time);
                 if self.capitals_differ(at, &coded) {
                     self.rename_coded(id, &coded);
                 }
@@ -390,17 +409,19 @@ impl Index {
             Kind::of(&coded.keys)
         };
         let (begin, length) = self.push_name(coded);
-        self.begin[at] = begin;
-        self.length[at] = length;
-        self.bits[at] = matching::signature(&coded.keys);
-        self.about[at] = self.about[at] & USED | about(kind, coded);
+        self.begin.set(at, begin);
+        self.length.set(at, length);
+        self.bits.set(at, matching::signature(&coded.keys));
+        let used = self.about[at] & USED;
+        self.about.set(at, used | about(kind, coded));
         self.enter(id, hash(self.parent[at], &coded.keys));
     }
 
     /// Removes one entry. What lies below a folder goes with the next [`Index::sweep`].
     pub fn remove(&mut self, id: u32) {
         if self.exists(id) {
-            self.about[id as usize] |= GONE;
+            let gone = self.about[id as usize] | GONE;
+            self.about.set(id as usize, gone);
             self.gone += 1;
             self.altered += 1;
             if self.parent[id as usize] == NONE {
@@ -432,21 +453,8 @@ impl Index {
     /// A copy without gaps in the smallest memory.
     pub fn compact(&self) -> Index {
         let mut fresh = Index::new();
-        let count = self.count();
-        for column in [
-            &mut fresh.begin,
-            &mut fresh.parent,
-            &mut fresh.size,
-            &mut fresh.time,
-        ] {
-            column.reserve_exact(count);
-        }
-        fresh.length.reserve_exact(count);
-        fresh.about.reserve_exact(count);
-        fresh.bits.reserve_exact(count);
+        fresh.names.truncate(0);
         let all = (0..self.len()).filter(|&id| self.exists(id as u32));
-        let bytes: usize = all.clone().map(|id| self.extent(id).len()).sum();
-        fresh.names = Vec::with_capacity(bytes + PAD);
         let mut numbers = vec![NONE; self.len()];
         for id in all {
             let parent = self.parent[id];
@@ -465,7 +473,7 @@ impl Index {
             fresh.time.push(self.time[id]);
             fresh.bits.push(self.bits[id]);
         }
-        fresh.names.extend([0; PAD]);
+        fresh.names.extend(&[0; PAD]);
         fresh.used = self
             .used
             .iter()
@@ -481,11 +489,13 @@ impl Index {
     /// Marks what was used lately with the points it gets for that.
     pub fn set_used(&mut self, mut used: Vec<(u32, f32)>) {
         for &(id, _) in &self.used {
-            self.about[id as usize] &= !USED;
+            let about = self.about[id as usize] & !USED;
+            self.about.set(id as usize, about);
         }
         used.sort_by_key(|&(id, _)| id);
         for &(id, _) in &used {
-            self.about[id as usize] |= USED;
+            let about = self.about[id as usize] | USED;
+            self.about.set(id as usize, about);
         }
         self.used = used;
     }
@@ -513,19 +523,12 @@ impl Index {
         self.altered += 1;
         let id = self.len() as u32;
         let (begin, length) = self.push_name(coded);
-        grow(&mut self.begin, 1);
         self.begin.push(begin);
-        grow(&mut self.length, 1);
         self.length.push(length);
-        grow(&mut self.about, 1);
         self.about.push(about(kind, coded));
-        grow(&mut self.parent, 1);
         self.parent.push(parent);
-        grow(&mut self.size, 1);
         self.size.push(size);
-        grow(&mut self.time, 1);
         self.time.push(time);
-        grow(&mut self.bits, 1);
         self.bits.push(matching::signature(&coded.keys));
         self.enter(id, hash(parent, &coded.keys));
         id
@@ -534,13 +537,9 @@ impl Index {
     fn push_name(&mut self, coded: &Coded) -> (u32, u8) {
         self.names.truncate(self.names.len() - PAD);
         let begin = self.names.len() as u32;
-        grow(
-            &mut self.names,
-            coded.keys.len() + coded.rest.len() + 4 + PAD,
-        );
         let length = coded.keys.len().min(usize::from(u16::MAX));
         let short = if length >= usize::from(LONG) {
-            self.names.extend((length as u16).to_le_bytes());
+            self.names.extend(&(length as u16).to_le_bytes());
             LONG
         } else {
             length as u8
@@ -548,12 +547,12 @@ impl Index {
         self.names.extend(&coded.keys[..length]);
         if matches!(coded.how, Some(Rest::Name | Rest::Label)) {
             let rest = coded.rest.len().min(usize::from(u16::MAX));
-            self.names.extend((rest as u16).to_le_bytes());
+            self.names.extend(&(rest as u16).to_le_bytes());
             self.names.extend(&coded.rest[..rest]);
         } else {
             self.names.extend(&coded.rest);
         }
-        self.names.extend([0; PAD]);
+        self.names.extend(&[0; PAD]);
         (begin, short)
     }
 
@@ -601,14 +600,14 @@ impl Index {
         while self.table[slot] != NONE {
             slot = (slot + 1) & mask;
         }
-        self.table[slot] = id;
+        self.table.set(slot, id);
         self.table_used += 1;
     }
 
     pub(crate) fn rebuild_table(&mut self) {
         let size = ((self.count() + 1) * 5 / 4).next_power_of_two().max(64);
-        self.table = Vec::new();
-        self.table.resize(size, NONE);
+        self.table = Column::default();
+        self.table = Column::filled(size, NONE);
         self.table_used = 0;
         for id in 0..self.len() {
             if self.exists(id as u32) {
@@ -617,10 +616,16 @@ impl Index {
                 while self.table[slot] != NONE {
                     slot = (slot + 1) & (size - 1);
                 }
-                self.table[slot] = id as u32;
+                self.table.set(slot, id as u32);
                 self.table_used += 1;
             }
         }
+    }
+
+    /// Finds out what is not in the columns. For a file that this program has just written.
+    pub(crate) fn trust(&mut self) {
+        self.table_used = self.len();
+        self.read_roots();
     }
 
     /// Checks everything that later code relies on. For what was read from a file.
@@ -663,7 +668,8 @@ impl Index {
             if self.extent(id).end > end {
                 return false;
             }
-            self.about[id] &= !USED;
+            let about = self.about[id] & !USED;
+            self.about.set(id, about);
         }
         self.table_used = self.table.iter().filter(|&&id| id != NONE).count();
         self.table_used == count

@@ -1,5 +1,6 @@
 //! The music or film that plays now, in whatever program, and its buttons.
 
+use crate::counts::Woke;
 use crate::courier::{Courier, Reader, Teller};
 use crate::picture::bytes_of;
 use crate::{Event, Picture, Sink, Trouble};
@@ -179,6 +180,7 @@ impl Player {
 
 impl Reader for Player {
     type News = News;
+    const KIND: Woke = Woke::Media;
 
     /// A new track announces its title, its cover and its length one after the other.
     fn pause(first: &News) -> Duration {

@@ -51,7 +51,7 @@ fn main() -> Result<()> {
     let part = clock.time(rounds, || {
         surface.wait();
         timed(|| {
-            surface.draw_part(&device, 96.0 * scale, change, |_, area| {
+            surface.draw_parts(&device, 96.0 * scale, &[change], |_, area| {
                 if area.x < change.x - 1.0 {
                     return paint_bar(&mut canvas, scale, bar);
                 }

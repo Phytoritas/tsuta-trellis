@@ -1,6 +1,7 @@
 //! A thread that waits for news from callbacks of Windows and for wishes of the program.
 
 use crate::Trouble;
+use crate::counts::{Woke, woke};
 use crate::pump::{Apartment, wait_for};
 use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
@@ -9,6 +10,8 @@ use windows::core::Result;
 
 pub(crate) trait Reader {
     type News: Send + 'static;
+    /// The kind of these news, for measurements.
+    const KIND: Woke;
 
     /// How long to wait for more news of the same kind before all of them are read together.
     fn pause(_: &Self::News) -> Duration {
@@ -75,6 +78,7 @@ impl<N: Send + 'static> Courier<N> {
                 if leaving {
                     break;
                 }
+                woke(R::KIND);
                 reader.read(news);
             }
         };
@@ -110,6 +114,7 @@ mod tests {
 
     impl Reader for Sum {
         type News = u32;
+        const KIND: Woke = Woke::Media;
 
         fn pause(_: &u32) -> Duration {
             Duration::from_millis(60)

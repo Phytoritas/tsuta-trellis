@@ -795,6 +795,7 @@ fn weights_cover_direct_folders_and_skip_links() {
     );
 }
 
+#[cfg(feature = "formats")]
 #[test]
 fn inside_reports_utf8_ranges_pages_and_lines() {
     let tmp = Temp::new();
@@ -841,6 +842,7 @@ fn inside_reports_utf8_ranges_pages_and_lines() {
     assert_eq!(all[std::ffi::OsStr::new("wide.txt")].line, Some(55000));
     assert_eq!(all.len(), 4);
 }
+#[cfg(feature = "formats")]
 #[test]
 fn page_requests_render_once_and_reenter() {
     let tmp = Temp::new();

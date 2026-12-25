@@ -5,6 +5,7 @@
 
 mod apps;
 mod civil;
+mod column;
 mod commands;
 mod crew;
 mod disk;

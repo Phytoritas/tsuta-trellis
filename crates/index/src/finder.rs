@@ -72,6 +72,8 @@ pub enum Event {
 
 /// Sources get this long to deliver their last news before the file is written.
 const PATIENCE: Duration = Duration::from_secs(1);
+/// Folders that could not be reached are tried again at most this often.
+const RETRY: Duration = Duration::from_secs(30);
 
 type Report = Arc<dyn Fn(Event) + Send + Sync>;
 
@@ -122,6 +124,7 @@ struct Shared {
     asked: Mutex<Option<(u64, Ask)>>,
     bell: Condvar,
     newest: AtomicU64,
+    rests: AtomicBool,
     reading: AtomicBool,
     /// Uses and the wish to save, handed to the keeper without waiting.
     wishes: Mutex<Vec<Wish>>,
@@ -137,6 +140,7 @@ enum Wish {
 pub struct Finder {
     shared: Arc<Shared>,
     keeper: Option<SyncSender<Message>>,
+    refreshed: Mutex<Option<Instant>>,
     threads: Vec<JoinHandle<()>>,
 }
 
@@ -155,6 +159,7 @@ impl Finder {
             asked: Mutex::new(None),
             bell: Condvar::new(),
             newest: AtomicU64::new(0),
+            rests: AtomicBool::new(false),
             reading: AtomicBool::new(true),
             wishes: Mutex::default(),
             report: Arc::new(report),
@@ -163,6 +168,7 @@ impl Finder {
         let mut finder = Finder {
             shared: shared.clone(),
             keeper: Some(sender.clone()),
+            refreshed: Mutex::default(),
             threads: Vec::new(),
         };
         let thread = |name: &str| std::thread::Builder::new().name(name.to_owned());
@@ -207,9 +213,24 @@ impl Finder {
         self.shared.signals.ring();
     }
 
-    /// Tries folders again that could not be reached, for when the line is opened.
+    /// Tries folders again that could not be reached, for when the line is opened. Everything else is followed all the
+    /// time, so mostly there is nothing to do.
     pub fn refresh(&self) {
-        self.shared.signals.ring();
+        let mut last = lock(&self.refreshed);
+        if self.shared.signals.is_missing_something()
+            && last.is_none_or(|last| last.elapsed() > RETRY)
+        {
+            *last = Some(Instant::now());
+            self.shared.signals.ring();
+        }
+    }
+
+    /// Gives back memory that only makes the next answer a little faster, for when the line is closed.
+    pub fn rest(&self) {
+        self.shared.rests.store(true, Ordering::Release);
+        // Takes the lock, so that the thread cannot miss the bell on its way to sleep.
+        drop(lock(&self.shared.asked));
+        self.shared.bell.notify_one();
     }
 
     pub fn state(&self) -> State {
@@ -313,6 +334,7 @@ fn keep(
         if save_by.is_some_and(|by| by <= Instant::now()) {
             save_by = None;
             keeper.save_if_changed();
+            keeper.lean_on_file();
         }
     }
     keeper.save_if_changed();
@@ -330,6 +352,11 @@ fn answer_all(shared: &Shared) {
                 }
                 if let Some(next) = asked.take() {
                     break next;
+                }
+                if shared.rests.swap(false, Ordering::AcqRel) {
+                    // Its helpers end with it.
+                    search = Search::default();
+                    shared.shelf.read(Index::let_rest);
                 }
                 asked = shared
                     .bell

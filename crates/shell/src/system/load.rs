@@ -119,8 +119,9 @@ fn measure(shared: &Shared, number: u64, sink: &Sink) {
         }
         drop(watched);
         let now = Counters::now(before.cards.clone());
+        graphics.measure(RESTING_AT_ONCE);
         sink(Event::Load(LoadState {
-            graphics: graphics.now(),
+            graphics: graphics.share(),
             ..now.since(&before)
         }));
         before = now;
@@ -134,6 +135,25 @@ fn measure(shared: &Shared, number: u64, sink: &Sink) {
                 before = Counters::now(network_now);
             }
         }
+    }
+}
+
+/// Tells now and then how busy the graphics card was since the last question. Nothing runs in between. A question
+/// takes about a millisecond, so it belongs on a worker.
+pub struct CardMeter(Graphics);
+
+impl CardMeter {
+    pub fn start() -> CardMeter {
+        CardMeter(Graphics::new(graphics_cards()))
+    }
+
+    /// The share of the busiest part of the busiest card, None without a card.
+    pub fn share(&mut self) -> Option<f32> {
+        if !self.0.measure(1) {
+            // The card went away, or its driver began anew.
+            self.0 = Graphics::new(graphics_cards());
+        }
+        self.0.share()
     }
 }
 
@@ -233,12 +253,16 @@ impl Graphics {
         }
     }
 
-    /// The share of the busiest engine.
-    fn now(&mut self) -> Option<f32> {
+    /// Asks the busy engines and some of the resting ones. Returns whether any of them answered.
+    fn measure(&mut self, resting: usize) -> bool {
         let shares: Vec<f32> = self.engines.iter().map(|engine| engine.share).collect();
-        for index in turn(&shares, &mut self.next) {
-            self.engines[index].measure();
-        }
+        let asked = turn(&shares, resting, &mut self.next);
+        let answers = asked.into_iter().map(|index| self.engines[index].measure());
+        answers.fold(false, |any, answered| any | answered)
+    }
+
+    /// The share of the busiest engine.
+    fn share(&self) -> Option<f32> {
         self.engines
             .iter()
             .map(|engine| engine.share)
@@ -247,26 +271,27 @@ impl Graphics {
 }
 
 impl Engine {
-    fn measure(&mut self) {
+    fn measure(&mut self) -> bool {
         let Some(running) = running_time(self.card, self.number) else {
             self.share = 0.0;
-            return;
+            return false;
         };
         let now = Instant::now();
         let whole = (now - self.at).as_secs_f64() * 1e7;
         self.share = share(running.saturating_sub(self.running), whole);
         (self.at, self.running) = (now, running);
+        true
     }
 }
 
 /// The engines to ask now, all busy ones and a few of the others.
-fn turn(shares: &[f32], next: &mut usize) -> Vec<usize> {
+fn turn(shares: &[f32], most_resting: usize, next: &mut usize) -> Vec<usize> {
     let is_busy = |index: &usize| shares[*index] >= BUSY;
     let mut chosen: Vec<usize> = (0..shares.len()).filter(is_busy).collect();
     let resting = (0..shares.len()).map(|step| (*next + step) % shares.len());
     let some: Vec<usize> = resting
         .filter(|index| !is_busy(index))
-        .take(RESTING_AT_ONCE)
+        .take(most_resting)
         .collect();
     if let Some(last) = some.last() {
         *next = last + 1;
@@ -398,11 +423,20 @@ mod tests {
     fn busy_engines_are_asked_always_and_the_others_in_turn() {
         let shares = [0.0, 0.5, 0.0, 0.0, 0.0, 0.0];
         let mut next = 0;
-        assert_eq!(turn(&shares, &mut next), [1, 0, 2, 3]);
-        assert_eq!(turn(&shares, &mut next), [1, 4, 5, 0]);
-        assert_eq!(turn(&shares, &mut next), [1, 2, 3, 4]);
-        assert_eq!(turn(&[1.0, 1.0], &mut next), [0, 1]);
-        assert!(turn(&[], &mut next).is_empty());
+        assert_eq!(turn(&shares, 3, &mut next), [1, 0, 2, 3]);
+        assert_eq!(turn(&shares, 3, &mut next), [1, 4, 5, 0]);
+        assert_eq!(turn(&shares, 3, &mut next), [1, 2, 3, 4]);
+        assert_eq!(turn(&[1.0, 1.0], 3, &mut next), [0, 1]);
+        assert!(turn(&[], 3, &mut next).is_empty());
+    }
+
+    #[test]
+    fn a_card_is_asked_now_and_then() {
+        let mut meter = CardMeter::start();
+        std::thread::sleep(Duration::from_millis(30));
+        let share = meter.share();
+        assert_eq!(share.is_none(), graphics_cards().is_empty());
+        assert!(share.is_none_or(|share| (0.0..=1.0).contains(&share)));
     }
 
     #[test]

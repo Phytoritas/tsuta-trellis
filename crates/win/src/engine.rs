@@ -25,6 +25,17 @@ impl Reply {
     }
 }
 
+/// How closely the user looks. The less, the less the engines have to follow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Attention {
+    /// Nobody can see a bar, because a program covers all of them, or the screen is off or locked.
+    Away,
+    /// Only the bars are there.
+    Resting,
+    /// The pointer is over a bar, or a screen is open.
+    Near,
+}
+
 pub trait Engine {
     /// The bars can be seen, so the services may start.
     fn begin(&mut self, _state: &State) {}
@@ -46,6 +57,9 @@ pub trait Engine {
     fn wake(&mut self, _state: &mut State) -> Reply {
         Reply::default()
     }
+
+    /// Called when the user begins or ceases to look.
+    fn attend(&mut self, _attention: Attention) {}
 
     /// All screens are closed for a while, so everything only they needed can go.
     fn rest(&mut self, _state: &mut State) {}

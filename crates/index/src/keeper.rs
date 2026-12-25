@@ -15,6 +15,9 @@ use std::{
     sync::{PoisonError, RwLock, atomic::AtomicUsize, atomic::Ordering},
 };
 
+/// So much changed memory may gather before the file is written again and takes its place.
+const SPARE: usize = 6 << 20;
+
 /// The index between those who read and the one who writes.
 pub(crate) struct Shelf {
     index: RwLock<Index>,
@@ -78,7 +81,6 @@ struct Pass {
     kept: Marks,
     /// Folders that were read without what lies deeper.
     looked: Marks,
-    added: usize,
 }
 
 pub(crate) struct Keeper<'a> {
@@ -234,6 +236,7 @@ impl<'a> Keeper<'a> {
             }
             Delivery::Bookmark(bookmark) => {
                 self.keep_bookmark(source as u32, bookmark);
+                self.lean_on_file();
                 false
             }
         }
@@ -276,7 +279,6 @@ impl<'a> Keeper<'a> {
 
     fn folder(&mut self, source: usize, path: &[u16], listing: &Listing, alone: bool) {
         let mut pass = self.passes.get_mut(&source);
-        let mut added = 0;
         self.shelf.write(|index| {
             let Some(folder) = find_folder(index, path) else {
                 return;
@@ -286,17 +288,13 @@ impl<'a> Keeper<'a> {
                 pass.looked.set(folder);
             }
             for (name, details) in listing.iter() {
-                let (id, new) =
+                let (id, _) =
                     index.put(folder, name, details.folder, details.size, details.modified);
-                added += usize::from(new);
                 if let Some(pass) = &mut pass {
                     pass.seen.set(id);
                 }
             }
         });
-        if let Some(pass) = pass {
-            pass.added += added;
-        }
     }
 
     /// Removes what a source has not seen again.
@@ -304,6 +302,18 @@ impl<'a> Keeper<'a> {
         let Some(pass) = self.passes.remove(&source) else {
             return;
         };
+        if !pass.folders.0.is_empty() || !pass.looked.0.is_empty() {
+            self.remove_missing(&pass);
+            self.mark_used();
+        }
+        let count = self.shelf.read(Index::count);
+        if self.saved.is_none() || self.unsaved() > count as u64 / 50 {
+            self.save_if_changed();
+        }
+        self.lean_on_file();
+    }
+
+    fn remove_missing(&mut self, pass: &Pass) {
         #[derive(Clone, Copy, PartialEq)]
         enum Side {
             Outside,
@@ -342,14 +352,25 @@ impl<'a> Keeper<'a> {
                 index.sweep();
             });
         }
-        let count = self.shelf.read(Index::count);
-        // The arrays grew with some room to spare.
-        if pass.added > count / 20 {
-            self.compact();
+    }
+
+    /// Has the file take the place of the index in memory when much of it has changed.
+    pub fn lean_on_file(&mut self) {
+        let private = |index: &Index| index.memory().names + index.memory().rest;
+        // The numbers of a pass would lead elsewhere afterwards.
+        if !self.passes.is_empty() || self.shelf.read(private) < SPARE {
+            return;
         }
-        self.mark_used();
-        if self.saved.is_none() || self.unsaved() > count as u64 / 50 {
-            self.save_if_changed();
+        self.save_if_changed();
+        let Some((place, altered)) = &self.saved else {
+            return;
+        };
+        if *altered == self.altered()
+            && let Some(mut index) = saved::open(&self.file, place)
+        {
+            index.altered = *altered;
+            self.shelf.replace(index);
+            self.mark_used();
         }
     }
 

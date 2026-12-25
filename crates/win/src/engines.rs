@@ -1,7 +1,7 @@
 //! The real engines. They work on threads of their own and leave their news in mailboxes, and here the news become
 //! the state. Nothing in this file waits for a disk, a network or another program.
 
-use crate::engine::{Engine, Reply};
+use crate::engine::{Attention, Engine, Reply};
 use crate::screens::Screen;
 use crate::settings::{Files as Kept, Settings};
 use crate::state::*;
@@ -19,7 +19,7 @@ use tsuta_audio::Player;
 use tsuta_index::{Apps, Ask, Date, Finder, Folders, local_now};
 use tsuta_shell::bars::BarChange;
 use tsuta_shell::system::clipboard::{self, Content};
-use tsuta_shell::system::load::{LoadState, LoadWatch};
+use tsuta_shell::system::load::{CardMeter, LoadState, LoadWatch};
 use tsuta_shell::system::media::{MediaChange, Progress, Track};
 use tsuta_shell::system::sound::{SoundState, SoundWish};
 use tsuta_shell::tidy::{Order, TidyChange};
@@ -36,11 +36,13 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SW_SHOWNORMAL};
 use windows::core::{HSTRING, PCWSTR, w};
 
 /// How often processor and memory are looked at while nobody points at the rings. It costs a few microseconds.
-const LOAD_EVERY: Duration = Duration::from_secs(10);
+const LOAD_EVERY: Duration = Duration::from_secs(20);
 /// Smaller changes at rest are not worth a new picture.
 const NOTABLE: f32 = 0.03;
-/// The graphics card takes milliseconds to tell how busy it is, so it is asked rarely.
-const CARD_EVERY: Duration = Duration::from_secs(90);
+/// The graphics card takes longer to tell how busy it was, so it is asked rarely and on a worker.
+const CARD_EVERY: Duration = Duration::from_secs(60);
+/// Between the beginning and the first answer.
+const FIRST_CARD: Duration = Duration::from_secs(3);
 /// After a question without an answer the weather waits so long.
 const WEATHER_AGAIN: Duration = Duration::from_secs(10 * 60);
 /// Letters of a clip that are shown.
@@ -64,9 +66,20 @@ enum News {
     Scenery(tsuta_audio::Event),
     Files(FilesEvent),
     Weather(Option<Forecast>),
-    Look { key: String, look: Seen },
+    Look {
+        key: String,
+        look: Seen,
+    },
     Frames(tsuta_shell::tidy::Layout, Vec<Pixels>),
-    Day { date: Date, view: DayView, days: Vec<Date> },
+    Day {
+        date: Date,
+        view: DayView,
+        days: Vec<Date>,
+    },
+    /// How busy the graphics card was, None without one.
+    Card(Option<f32>),
+    /// From the taskbar of Windows, for the first start.
+    Pins(Vec<Pin>),
     NotOpened,
     NotSaved,
 }
@@ -102,6 +115,8 @@ pub struct Engines {
     shell: Shell,
     kept: Kept,
     pins: Vec<Pin>,
+    /// The user never had any, so those of Windows are taken over.
+    no_pins_yet: bool,
     /// Small slow things, one after the other. The thread ends with the sender.
     errands: Sender<Errand>,
     /// Programs that were seen, by the key they have in the state.
@@ -126,6 +141,9 @@ pub struct Engines {
     counters: Option<Counters>,
     load_at: Instant,
     card_at: Instant,
+    /// Used on the worker for errands.
+    card: Arc<Mutex<Option<CardMeter>>>,
+    card_begun: bool,
     watch: Option<LoadWatch>,
     /// Somebody points at the rings.
     watched: bool,
@@ -150,6 +168,7 @@ impl Engines {
         let own = post.clone();
         let (kept, settings, notes) = Kept::open(home, move || own.put(News::NotSaved));
         let mut state = State::new(local_now(), settings, notes);
+        let pins = Pins::open(home);
         let (errands, waiting) = channel::<Errand>();
         std::thread::Builder::new()
             .name("errands".to_owned())
@@ -161,7 +180,8 @@ impl Engines {
             post,
             shell: Shell::new(home, options, sink),
             kept,
-            pins: Pins::open(home).list().to_vec(),
+            pins: pins.list().to_vec(),
+            no_pins_yet: pins.is_new(),
             errands,
             programs: HashMap::new(),
             asked: HashSet::new(),
@@ -182,6 +202,8 @@ impl Engines {
             counters: None,
             load_at: Instant::now() + Duration::from_secs(2),
             card_at: Instant::now() + Duration::from_secs(4),
+            card: Arc::default(),
+            card_begun: false,
             watch: None,
             watched: false,
             screen_on: true,
@@ -412,6 +434,17 @@ impl Engines {
         true
     }
 
+    /// The first time it only begins to measure.
+    fn ask_card(&mut self, now: Instant) {
+        let (card, post) = (self.card.clone(), self.post.clone());
+        self.run(move || match &mut *card.lock().unwrap_or_else(PoisonError::into_inner) {
+            Some(card) => post.put(News::Card(card.share())),
+            none => *none = Some(CardMeter::start()),
+        });
+        self.card_at = now + if self.card_begun { CARD_EVERY } else { FIRST_CARD };
+        self.card_begun = true;
+    }
+
     fn read_day(&self, date: Date) {
         let (home, post) = (self.home.clone(), self.post.clone());
         self.run(move || {
@@ -489,9 +522,6 @@ impl Engines {
             Event::Load(load) => {
                 state.load = Some(load);
                 self.counters = None;
-                if !self.watched {
-                    self.watch = None;
-                }
                 reply.change(What::Load);
             }
             Event::Clipboard(clips) => {
@@ -610,6 +640,30 @@ impl Engines {
                 (state.day.date, state.day.view, state.day.days) = (Some(date), Arc::new(view), days);
                 reply.change(What::Day);
             }
+            News::Card(graphics) => {
+                let known = state.load.unwrap_or_default();
+                let differs = match (graphics, known.graphics) {
+                    (Some(new), Some(old)) => (new - old).abs() >= NOTABLE,
+                    (new, old) => new.is_some() != old.is_some(),
+                };
+                if differs && !self.watched && state.load.is_some() {
+                    state.load = Some(LoadState { graphics, ..known });
+                    reply.change(What::Load);
+                }
+            }
+            News::Pins(mut pins) => {
+                // What was pinned here in the first second stays.
+                pins.extend(
+                    self.pins
+                        .iter()
+                        .filter(|pin| !pins.iter().any(|known| known.target == pin.target))
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                );
+                self.pins = pins.clone();
+                self.change_pins(move |kept| kept.begin_with(pins.clone()));
+                reply.change(What::Windows);
+            }
             News::NotOpened => reply.say(words::not_opened()),
             News::NotSaved => reply.say(words::not_saved()),
         }
@@ -642,6 +696,13 @@ impl Engine for Engines {
             self.shell.start(Service::Bars);
         }
         SERVICES.into_iter().for_each(|service| self.shell.start(service));
+        if let Some(windows) = self.shell.windows() {
+            windows.follow_titles(false);
+            if self.no_pins_yet {
+                let post = self.post.clone();
+                windows.taskbar_pins(move |pins| post.put(News::Pins(pins)));
+            }
+        }
         if state.settings.record_day {
             self.shell.start(Service::Day);
         }
@@ -883,18 +944,31 @@ impl Engine for Engines {
         }
         if self.card_at <= now {
             self.card_at = now + CARD_EVERY;
-            if shown && self.watch.is_none() {
-                // Ends itself with the first answer.
-                self.watch = self.shell.load().watch().ok();
+            if shown && !self.watched {
+                self.ask_card(now);
             }
         }
         reply
+    }
+
+    fn attend(&mut self, attention: Attention) {
+        if let Some(windows) = self.shell.windows() {
+            windows.follow_titles(attention == Attention::Near);
+        }
+        if attention == Attention::Away {
+            self.shell.stop(Service::Input);
+        } else if !self.shell.is_running(Service::Input) {
+            // The numbers are old, too.
+            self.load_at = Instant::now();
+            self.shell.start(Service::Input);
+        }
     }
 
     fn rest(&mut self, state: &mut State) {
         (self.files, self.preview, state.preview) = (None, None, None);
         state.thumbnails = HashMap::new();
         state.find.answer = None;
+        self.finder.iter().for_each(Finder::rest);
         if !state.scenery.playing {
             self.player = None;
             state.level = Rc::new(|_| 0.0);

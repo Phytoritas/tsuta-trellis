@@ -407,6 +407,9 @@ fn main() {
         "build                  {} entries in {build:.0?}, {used:.2} s of processor time",
         state.entries
     );
+    std::thread::sleep(Duration::from_secs(2));
+    let (after, peak) = memory();
+    println!("memory after building  {after:.1} MB private, highest {peak:.1} MB");
     let begin = Instant::now();
     drop(finder);
     let size = std::fs::metadata(&file).map_or(0, |file| file.len() as usize);
@@ -463,6 +466,7 @@ fn again(file: &std::path::Path, user: bool) {
         show(title, measured);
     }
     show("all", all);
+    finder.rest();
     let used = processor();
     std::thread::sleep(Duration::from_secs(10));
     println!(
@@ -474,6 +478,8 @@ fn again(file: &std::path::Path, user: bool) {
         "private memory         {after:.1} MB, {:.1} MB of it for the finder, highest {peak:.1} MB",
         after - before
     );
+    let first = measure(&finder, &events, &["보고서".to_owned()]);
+    println!("first after a rest     {:.2} ms", first.whole[0]);
     let begin = Instant::now();
     drop(finder);
     println!("end                    {:.0?}", begin.elapsed());

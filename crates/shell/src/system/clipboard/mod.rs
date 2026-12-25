@@ -8,6 +8,7 @@ mod open;
 pub use history::Clip;
 pub use kinds::{Content, CopiedPicture};
 
+use crate::counts::{Woke, woke};
 use crate::pump::{Ear, Listener, Pump};
 use crate::windows::{Program, process_of};
 use crate::{Event, Picture, Sink, Trouble};
@@ -232,6 +233,7 @@ impl Listener for Keeper {
     ) -> Option<LRESULT> {
         match message {
             WM_CLIPBOARDUPDATE => {
+                woke(Woke::Clipboard);
                 self.tries = 0;
                 self.read_soon();
             }

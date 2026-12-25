@@ -61,6 +61,17 @@ impl Pins {
         }
     }
 
+    /// Whether the user never had any pins here. An empty list on the disk is a choice.
+    pub fn is_new(&self) -> bool {
+        !self.file.exists()
+    }
+
+    /// Begins with these.
+    pub fn begin_with(&mut self, pins: Vec<Pin>) -> io::Result<()> {
+        self.list = pins;
+        self.save()
+    }
+
     pub fn list(&self) -> &[Pin] {
         &self.list
     }
@@ -115,6 +126,9 @@ mod tests {
     fn pins_keep_their_order_on_the_disk() {
         let folder = TestFolder::new("pins");
         let mut pins = Pins::open(&folder.0);
+        assert!(pins.is_new());
+        pins.begin_with(Vec::new()).unwrap();
+        assert!(!Pins::open(&folder.0).is_new());
         for name in ["a", "b", "c", "a"] {
             pins.add(pin(name)).unwrap();
         }

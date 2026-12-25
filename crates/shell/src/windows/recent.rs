@@ -3,6 +3,7 @@
 use super::Program;
 use super::program::implicit_app_id;
 use crate::text::{taken, wide};
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Shell::Common::IObjectArray;
@@ -11,7 +12,7 @@ use windows::core::{PCWSTR, Result};
 
 const MOST: u32 = 12;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recent {
     pub name: String,
     pub path: PathBuf,

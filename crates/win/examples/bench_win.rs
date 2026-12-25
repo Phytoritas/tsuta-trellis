@@ -1,9 +1,12 @@
 //! Measures the bar and the screens with real windows that lie outside of every monitor. Nothing is put into this PC,
 //! the pointer moves are given to the program directly. Usage, with TSUTA_HOME set to an empty folder
-//!     bench_win [demo|real] [size=2560x1600] [dpi=144] [rest=20] [rounds=30]
+//!     bench_win [demo|real] [size=2560x1600] [dpi=144] [rest=20] [repeat=1] [rounds=30] [parts=rest,sweep,changes,screens]
+//! With parts=first it opens the sheet once and ends, so that many starts give a middle. The load at rest is the
+//! middle of the repeated rests, and a table tells which thread it came from and what had happened on the PC.
 //! With demo the contents are those of the pictures and no engine runs. With real the engines of this PC run, and
 //! only numbers are written.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 use trellis_words::Language;
 use tsuta_ui::geometry::Point;
@@ -15,13 +18,21 @@ use tsuta_win::panel::{Mods, Pointer};
 use tsuta_win::screens::Screen;
 use tsuta_win::settings;
 use tsuta_win::state::{Command, Part, What};
+use windows::Wdk::System::Threading::{NtQueryInformationThread, ThreadQuerySetWin32StartAddress};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE};
+use windows::Win32::System::Diagnostics::ToolHelp::*;
+use windows::Win32::System::LibraryLoader::*;
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
-use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThread};
+use windows::Win32::System::Threading::*;
 use windows::Win32::System::WindowsProgramming::{QueryProcessCycleTime, QueryThreadCycleTime};
+use windows::core::PCWSTR;
 
 const SCREENS: [Screen; 5] = [Screen::Sheet, Screen::Sound, Screen::Find, Screen::Tidy, Screen::Resume];
 
 fn main() {
+    if tsuta_shell::windows::serve_looks() {
+        return;
+    }
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let option = |name: &str| arguments.iter().find_map(|word| word.strip_prefix(name)?.strip_prefix('='));
     let number = |name: &str, usual: u64| option(name).map_or(usual, |number| number.parse().expect("a number"));
@@ -30,7 +41,9 @@ fn main() {
     let (width, height) = option("size").and_then(|size| size.split_once('x')).unwrap_or(("2560", "1600"));
     let (width, height) = (width.parse().expect("a width"), height.parse().expect("a height"));
     let dpi = number("dpi", 144) as u32;
-    let (rest, rounds) = (Duration::from_secs(number("rest", 20)), number("rounds", 30));
+    let (rest, repeat, rounds) = (Duration::from_secs(number("rest", 20)), number("repeat", 1), number("rounds", 30));
+    let parts = option("parts").unwrap_or("rest,sweep,changes,screens");
+    let does = |part: &str| parts.split(',').any(|word| word == part);
     Language::Korean.select();
 
     let speed = cycles_in_a_second();
@@ -56,16 +69,32 @@ fn main() {
     let mut bench = Bench { host, speed };
     bench.run(Duration::from_secs(10));
     println!("private memory 10 s after the start    {}", memory());
-    println!("processor at rest, {:>3} s               {:.4} % of a core", rest.as_secs(), bench.busy(rest));
-    bench.sweep();
-    bench.run(Duration::from_secs(8));
-    bench.changes(rounds);
-    for screen in SCREENS {
-        bench.opening(screen, rounds);
+    if does("first") {
+        let (start, cycles, own) = (Instant::now(), process_cycles(), own_cycles());
+        bench.open(Screen::Sheet);
+        let (time, own, all) = (start.elapsed(), own_cycles() - own, process_cycles() - cycles);
+        println!("the sheet, the first time              {}", ms(time));
+        println!("  processor of this thread, of all     {:.2} ms, {:.2} ms", bench.milliseconds(own), bench.milliseconds(all));
+        bench.run(Duration::from_secs(1));
     }
-    bench.run(Duration::from_secs(10));
-    println!("private memory 10 s after all screens  {}", memory());
-    println!("processor at rest, {:>3} s               {:.4} % of a core", rest.as_secs(), bench.busy(rest));
+    if does("rest") {
+        bench.rests(rest, repeat);
+    }
+    if does("sweep") {
+        bench.sweep();
+        bench.run(Duration::from_secs(8));
+    }
+    if does("changes") {
+        bench.changes(rounds);
+    }
+    if does("screens") {
+        for screen in SCREENS {
+            bench.opening(screen, rounds);
+        }
+        bench.run(Duration::from_secs(10));
+        println!("private memory 10 s after all screens  {}", memory());
+        bench.rests(rest, repeat);
+    }
     bench.host.program.borrow_mut().command(Command::Quit);
     bench.host.run(None);
 }
@@ -88,11 +117,78 @@ impl Bench {
         }
     }
 
-    /// How much of a core all threads of the program take, in percent.
-    fn busy(&mut self, time: Duration) -> f64 {
-        let (cycles, start) = (process_cycles(), Instant::now());
-        self.run(time);
-        (process_cycles() - cycles) as f64 / self.speed / start.elapsed().as_secs_f64() * 100.0
+    fn milliseconds(&self, cycles: u64) -> f64 {
+        cycles as f64 / self.speed * 1000.0
+    }
+
+    /// How much of a core all threads of the program take while nobody touches it, and what the PC did meanwhile.
+    fn rests(&mut self, time: Duration, repeat: u64) {
+        let mut shares = Vec::new();
+        let mut threads: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+        let mut events: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+        for _ in 0..repeat {
+            let (known, told) = (threads_now(), self.told());
+            let (cycles, own, start) = (process_cycles(), own_cycles(), Instant::now());
+            let mut turns = 0;
+            while start.elapsed() < time {
+                self.host.turn(Some(start + time), None);
+                turns += 1;
+            }
+            let (all, own) = (process_cycles() - cycles, own_cycles() - own);
+            let minutes = start.elapsed().as_secs_f64() / 60.0;
+            shares.push(all as f64 / self.speed / start.elapsed().as_secs_f64() * 100.0);
+            let mut left = all.saturating_sub(own);
+            let mut names: BTreeMap<String, u64> = BTreeMap::from([("main".to_owned(), own)]);
+            for (id, (name, cycles)) in threads_now() {
+                let spent = cycles - known.get(&id).map_or(0, |(_, cycles)| *cycles);
+                left = left.saturating_sub(spent);
+                *names.entry(name).or_default() += spent;
+            }
+            names.insert("threads that ended".to_owned(), left);
+            let spent = names.into_iter().map(|(name, cycles)| (name, self.milliseconds(cycles) / minutes));
+            put_together(&mut threads, spent, shares.len());
+            let counts = self.told().into_iter().map(|(what, count)| {
+                let before = told.get(&what).copied().unwrap_or_default();
+                (what, f64::from(count - before) / minutes)
+            });
+            let turns = ("turns of the loop".to_owned(), f64::from(turns) / minutes);
+            put_together(&mut events, counts.chain([turns]), shares.len());
+        }
+        shares.sort_by(f64::total_cmp);
+        let (least, most) = (shares[0], shares[shares.len() - 1]);
+        let (middle, seconds) = (shares[shares.len() / 2], time.as_secs());
+        println!("processor at rest, {repeat} times {seconds:>3} s       {middle:.4} % of a core, from {least:.4} to {most:.4}");
+        let middle = |mut values: Vec<f64>| {
+            values.sort_by(f64::total_cmp);
+            values[values.len() / 2]
+        };
+        for (name, values) in threads {
+            let value = middle(values);
+            if value >= 0.05 {
+                println!("  {name:<37}{value:>7.2} ms a minute");
+            }
+        }
+        for (what, values) in events {
+            let value = middle(values);
+            if value > 0.0 {
+                println!("  {what:<37}{value:>7.1} times a minute");
+            }
+        }
+    }
+
+    /// Everything that is counted, since the start.
+    fn told(&self) -> BTreeMap<String, u32> {
+        let program = self.host.program.borrow();
+        let of_pc = tsuta_shell::counts::counts().into_iter().map(|(what, count)| (format!("from Windows, {what:?}"), count));
+        let told = program.work.told.iter().map(|(what, count)| (format!("news, {what:?}"), *count));
+        of_pc.chain(told).chain([("pictures".to_owned(), program.work.pictures)]).collect()
+    }
+
+    fn open(&mut self, screen: Screen) {
+        self.host.program.borrow_mut().command(Command::Open(screen, Part::Usual));
+        while self.waits(screen) {
+            turn(&mut self.host, 1);
+        }
     }
 
     /// The pointer goes to and fro over the whole bar for four seconds, with 125 places a second.
@@ -157,10 +253,7 @@ impl Bench {
         let mut moving = 0.0;
         for _ in 0..rounds {
             let (start, cycles) = (Instant::now(), process_cycles());
-            self.host.program.borrow_mut().command(Command::Open(screen, Part::Usual));
-            while self.waits(screen) {
-                turn(&mut self.host, 1);
-            }
+            self.open(screen);
             times.push(start.elapsed());
             self.run(Duration::from_millis(900));
             self.host.program.borrow_mut().command(Command::Close(screen));
@@ -175,10 +268,7 @@ impl Bench {
         // The window goes after its rest, and the next opening starts anew.
         self.run(Duration::from_secs(8));
         let start = Instant::now();
-        self.host.program.borrow_mut().command(Command::Open(screen, Part::Usual));
-        while self.waits(screen) {
-            turn(&mut self.host, 1);
-        }
+        self.open(screen);
         println!("  after a rest                         {}", ms(start.elapsed()));
         self.run(Duration::from_millis(900));
         self.host.program.borrow_mut().command(Command::Close(screen));
@@ -207,13 +297,77 @@ fn process_cycles() -> u64 {
     cycles
 }
 
+fn cycles_of(thread: HANDLE) -> u64 {
+    let mut cycles = 0;
+    let _ = unsafe { QueryThreadCycleTime(thread, &mut cycles) };
+    cycles
+}
+
+fn own_cycles() -> u64 {
+    cycles_of(unsafe { GetCurrentThread() })
+}
+
+/// Adds the values of one round. What was not there in earlier rounds counts as nothing.
+fn put_together(all: &mut BTreeMap<String, Vec<f64>>, round: impl Iterator<Item = (String, f64)>, rounds: usize) {
+    for (name, value) in round {
+        let values = all.entry(name).or_default();
+        values.resize(rounds - 1, 0.0);
+        values.push(value);
+    }
+    all.values_mut().for_each(|values| values.resize(rounds, 0.0));
+}
+
+/// The other threads of this process with their names and the cycles they took so far.
+fn threads_now() -> BTreeMap<u32, (String, u64)> {
+    let mut found = BTreeMap::new();
+    unsafe {
+        let (process, own) = (GetCurrentProcessId(), GetCurrentThreadId());
+        let list = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0).expect("a list of threads");
+        let mut entry = THREADENTRY32 { dwSize: size_of::<THREADENTRY32>() as u32, ..Default::default() };
+        let mut more = Thread32First(list, &mut entry).is_ok();
+        while more {
+            if entry.th32OwnerProcessID == process
+                && entry.th32ThreadID != own
+                && let Ok(thread) = OpenThread(THREAD_QUERY_INFORMATION, false, entry.th32ThreadID)
+            {
+                found.insert(entry.th32ThreadID, (name_of(thread), cycles_of(thread)));
+                let _ = CloseHandle(thread);
+            }
+            more = Thread32Next(list, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(list);
+    }
+    found
+}
+
+/// The name a thread was given, or the library it began in.
+unsafe fn name_of(thread: HANDLE) -> String {
+    unsafe {
+        let name = GetThreadDescription(thread).ok().and_then(|name| name.to_string().ok()).unwrap_or_default();
+        if !name.is_empty() {
+            return name;
+        }
+        let mut start = 0usize;
+        let place = (&raw mut start).cast();
+        let _ = NtQueryInformationThread(
+            thread,
+            ThreadQuerySetWin32StartAddress,
+            place,
+            size_of::<usize>() as u32,
+            std::ptr::null_mut(),
+        );
+        let (mut module, mut letters) = (HMODULE::default(), [0u16; 260]);
+        let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+        let _ = GetModuleHandleExW(flags, PCWSTR(start as *const u16), &mut module);
+        let length = GetModuleFileNameW(Some(module), &mut letters) as usize;
+        let path = String::from_utf16_lossy(&letters[..length]);
+        format!("unnamed, {}", path.rsplit('\\').next().unwrap_or_default().to_lowercase())
+    }
+}
+
 /// Keeps one core busy for a moment and counts.
 fn cycles_in_a_second() -> f64 {
-    let count = || {
-        let mut cycles = 0;
-        let _ = unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut cycles) };
-        cycles
-    };
+    let count = own_cycles;
     let best = |_| {
         let (start, before) = (Instant::now(), count());
         while start.elapsed() < Duration::from_millis(60) {

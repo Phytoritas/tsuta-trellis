@@ -1,16 +1,25 @@
 pub mod api;
+#[cfg(feature = "formats")]
 mod archive;
 mod filter;
 pub use filter::available as has_filter;
 pub use filter::text as filter_text;
+#[cfg(feature = "formats")]
 pub mod flow;
+#[cfg(feature = "formats")]
 mod hwp;
+#[cfg(feature = "formats")]
 pub mod markup;
 mod pdf;
+#[cfg(feature = "formats")]
 mod sheets;
+#[cfg(feature = "formats")]
 pub mod slides;
+#[cfg(feature = "formats")]
 mod vector;
+#[cfg(feature = "formats")]
 pub mod word;
+#[cfg(feature = "formats")]
 mod xps;
 use api::*;
 use std::path::Path;
@@ -21,6 +30,9 @@ pub enum Opened {
     Picture(Picture),
 }
 pub fn supports(ext: &str) -> bool {
+    if !cfg!(feature = "formats") {
+        return ext == "pdf";
+    }
     matches!(
         ext,
         "zip"
@@ -74,6 +86,7 @@ pub fn supports(ext: &str) -> bool {
             | "ipynb"
     )
 }
+#[cfg(feature = "formats")]
 pub fn open(path: &Path, bytes: &[u8], ink: Ink, edge: u32) -> Result<Opened, Trouble> {
     let ext = path
         .extension()
@@ -101,4 +114,11 @@ pub fn open(path: &Path, bytes: &[u8], ink: Ink, edge: u32) -> Result<Opened, Tr
         _ => return filter::text(path, bytes).map(Opened::Text),
     }?;
     Ok(Opened::Pages(doc))
+}
+#[cfg(not(feature = "formats"))]
+pub fn open(path: &Path, bytes: &[u8], _ink: Ink, _edge: u32) -> Result<Opened, Trouble> {
+    match path.extension() {
+        Some(ext) if ext.eq_ignore_ascii_case("pdf") => pdf::open(bytes).map(Opened::Pages),
+        _ => filter::text(path, bytes).map(Opened::Text),
+    }
 }

@@ -18,6 +18,7 @@ use tsuta_ui::theme::Desk;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification};
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MK_MBUTTON, MK_RBUTTON};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -55,6 +56,8 @@ pub enum Heard {
     Monitors,
     /// Colours or transparency changed.
     Look,
+    /// The user locked the session, or came back.
+    Locked(bool),
     /// Windows shuts down.
     End,
 }
@@ -197,6 +200,9 @@ fn receive(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option
                 return None;
             }
         }
+        WM_WTSSESSION_CHANGE if matches!(wparam.0 as u32, WTS_SESSION_LOCK | WTS_SESSION_UNLOCK) => {
+            Heard::Locked(wparam.0 as u32 == WTS_SESSION_LOCK)
+        }
         WM_ENDSESSION if wparam.0 != 0 => Heard::End,
         _ => return None,
     };
@@ -289,7 +295,11 @@ pub fn listener() -> Result<HWND> {
     make_class();
     unsafe {
         let module = GetModuleHandleW(None)?;
-        CreateWindowExW(WS_EX_TOOLWINDOW, CLASS, w!("Tsuta Win"), WS_POPUP, 0, 0, 0, 0, None, None, Some(module.into()), None)
+        let (extra, name) = (WS_EX_TOOLWINDOW, w!("Tsuta Win"));
+        let window = CreateWindowExW(extra, CLASS, name, WS_POPUP, 0, 0, 0, 0, None, None, Some(module.into()), None)?;
+        // Ends with the window. Without it the bar only works on while nobody can see it.
+        let _ = WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION);
+        Ok(window)
     }
 }
 
@@ -421,7 +431,7 @@ impl Frames for Glass {
             Paint::All => frame.surface.draw(&device, dpi, |_| {
                 paint(canvas, Rect::new(0.0, 0.0, size.0 as f32 / scale, size.1 as f32 / scale));
             }),
-            Paint::Only(area) => frame.surface.draw_part(&device, dpi, area, |_, area| paint(canvas, area)),
+            Paint::Only(areas) => frame.surface.draw_parts(&device, dpi, areas.all(), |_, area| paint(canvas, area)),
         }
     }
 

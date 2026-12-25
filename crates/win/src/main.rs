@@ -2,6 +2,7 @@
 
 use std::process::ExitCode;
 use tsuta_shell::bars::{BarOptions, Mode, watch_taskbar_if_asked};
+use tsuta_shell::windows::serve_looks;
 use tsuta_ui::desk::BAR_HEIGHT;
 use tsuta_win::engines::Engines;
 use tsuta_win::host::{Host, Only, Options, Stand, is_running};
@@ -14,8 +15,8 @@ use tsuta_win::settings;
 /// TaskbarGlass runs or TSUTA_HOME is set. Monitors count from 1. The program ends with 2 when another one runs for the same folder,
 /// and with 3 when Windows did not let it start.
 fn main() -> ExitCode {
-    // The same program also reads foreign documents and brings the taskbar back, each in a process of its own.
-    if trellis_files::serve_pages() || watch_taskbar_if_asked() {
+    // The same program also reads foreign documents, looks up icons and brings the taskbar back, each in a process of its own.
+    if trellis_files::serve_pages() || serve_looks() || watch_taskbar_if_asked() {
         return ExitCode::SUCCESS;
     }
     let given: Vec<String> = std::env::args().skip(1).collect();

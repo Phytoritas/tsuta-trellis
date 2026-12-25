@@ -42,7 +42,8 @@ pub(super) fn look(program: &Program, window: Option<HWND>, side: u32) -> Look {
     let icon = [&app, &file]
         .into_iter()
         .flatten()
-        .find_map(|item| icon(item, side).ok());
+        // Now and then the library refuses while the PC is very busy, and answers right afterwards.
+        .find_map(|item| icon(item, side).or_else(|_| icon(item, side)).ok());
     Look {
         name: name.unwrap_or_else(|| program.short_name()),
         icon: icon.or_else(|| window.and_then(window_icon)),

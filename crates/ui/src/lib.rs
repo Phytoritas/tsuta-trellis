@@ -6,6 +6,8 @@
 pub mod canvas;
 pub mod desk;
 pub mod emblems;
+pub mod figures;
+pub mod fonts;
 pub mod geometry;
 pub mod glass;
 pub mod graphics;

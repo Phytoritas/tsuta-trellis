@@ -5,6 +5,7 @@
 
 use std::time::{Duration, Instant};
 use tsuta_ui::canvas::{Canvas, Style, Weight};
+use tsuta_ui::figures::Figures;
 use tsuta_ui::geometry::{Color, Point, Rect};
 use tsuta_ui::graphics::{Device, Surface};
 use tsuta_ui::layers::{Motion, Ring, Stage};
@@ -22,7 +23,8 @@ use windows::core::{Interface, Result, w};
 
 const SIZE: (u32, u32) = (640, 360);
 
-fn fill(stage: &Stage, canvas: &mut Canvas) {
+/// Returns a change for later, when every movement has ended.
+fn fill(stage: &Stage, canvas: &mut Canvas) -> impl FnOnce(&Stage) + use<> {
     let photo = trellis_files::api::Picture {
         width: 640,
         height: 360,
@@ -49,8 +51,28 @@ fn fill(stage: &Stage, canvas: &mut Canvas) {
     plate.move_to(Point { x: 430.0, y: 150.0 }, Motion::AT_ONCE);
     plate.turn_to(12.0, Motion::new(200, Curve::EVEN));
     stage.above.add(&plate);
+    // Values that are set while something still moves there.
+    let jumper = stage.plate(20.0, 20.0, 4.0, Color::rgb(0xE07A5F));
+    jumper.move_to(Point { x: 600.0, y: 300.0 }, Motion::new(5000, Curve::EVEN));
+    jumper.size_to(200.0, 90.0, Motion::new(5000, Curve::EVEN));
+    jumper.move_to(Point { x: 300.0, y: 190.0 }, Motion::AT_ONCE);
+    jumper.size_to(50.0, 24.0, Motion::AT_ONCE);
+    stage.above.add(&jumper);
+    let figures = Figures::new(stage, canvas, Style::new(24.0, Weight::Bold), Color::rgb(0xFFFFFF));
+    let mut number = figures.number(stage);
+    figures.show(stage, &mut number, "10:00", Point { x: 300.0, y: 230.0 });
+    figures.show(stage, &mut number, "9:41", Point { x: 310.0, y: 230.0 });
+    stage.above.add(number.layer());
     stage.hang(Wave { width: 640.0, bar: 20.0, lowest: 320.0 }, Some((2.0, Color::rgb(0xFFFFFF).alpha(0.6))));
     stage.unfold(true, Duration::from_millis(400), None);
+    move |stage| {
+        plate.move_to(Point { x: 480.0, y: 170.0 }, Motion::AT_ONCE);
+        plate.turn_to(-8.0, Motion::AT_ONCE);
+        ring.radius_to(40.0, Motion::AT_ONCE);
+        word.move_to(Point { x: 390.0, y: 70.0 }, Motion::AT_ONCE);
+        word.fade_to(0.5, Motion::AT_ONCE);
+        figures.show(stage, &mut number, "12:58", Point { x: 310.0, y: 230.0 });
+    }
 }
 
 fn content(canvas: &mut Canvas) {
@@ -116,7 +138,7 @@ fn main() -> Result<()> {
     // Nobody sees the window, so nothing tells the layers how large it is.
     surface.root().SetSize(windows_numerics::Vector2 { x: SIZE.0 as f32, y: SIZE.1 as f32 })?;
     let start = Instant::now();
-    fill(&stage, &mut canvas);
+    let mut change = Some(fill(&stage, &mut canvas));
     println!("layers made in {:.2} ms", start.elapsed().as_secs_f64() * 1000.0);
     surface.draw(&device, 96.0, |_| {
         canvas.begin(1.0);
@@ -136,6 +158,11 @@ fn main() -> Result<()> {
     let begin = Instant::now();
     while begin.elapsed() < Duration::from_millis(1200) {
         pump(Duration::from_millis(5));
+        if begin.elapsed() > Duration::from_millis(800)
+            && let Some(change) = change.take()
+        {
+            change(&stage);
+        }
         if let Ok(frame) = pool.TryGetNextFrame() {
             count += 1;
             if let Some(old) = last.replace(frame) {
@@ -152,7 +179,7 @@ fn main() -> Result<()> {
     pool.Close()?;
 
     let model = Stage::without_window(&device, 1.0);
-    fill(&model, &mut canvas);
+    fill(&model, &mut canvas)(&model);
     let whole = Rect::new(0.0, 0.0, SIZE.0 as f32, SIZE.1 as f32);
     let later = Instant::now() + Duration::from_secs(2);
     let picture = canvas.picture_of(SIZE, 1.0, |canvas| model.paint(canvas, whole, later, |_| {}, content))?;

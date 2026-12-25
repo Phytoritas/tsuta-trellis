@@ -196,7 +196,7 @@ pub type Job = Box<dyn FnOnce() -> Box<dyn Any + Send> + Send>;
 #[derive(Default)]
 pub struct Orders {
     pub commands: Vec<Command>,
-    /// The whole window, or the parts that changed joined into one.
+    /// The whole window, or the parts that changed.
     pub paint: Option<Paint>,
     pub wake: Option<Instant>,
     pub close: bool,
@@ -211,7 +211,46 @@ pub struct Orders {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Paint {
     All,
-    Only(Rect),
+    Only(Areas),
+}
+
+/// A few areas apart from each other.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Areas {
+    list: [Rect; 4],
+    count: usize,
+}
+
+impl Areas {
+    pub fn all(&self) -> &[Rect] {
+        &self.list[..self.count]
+    }
+
+    /// Areas that touch become the one around them, and so do the last ones when there are too many.
+    fn with(mut self, mut area: Rect) -> Areas {
+        while let Some(near) = self.all().iter().position(|known| !known.inset(-1.0, -1.0).overlap(area).is_empty()) {
+            area = around(area, self.take(near));
+        }
+        if self.count == self.list.len() {
+            let last = self.take(self.count - 1);
+            return self.with(around(area, last));
+        }
+        self.list[self.count] = area;
+        self.count += 1;
+        self
+    }
+
+    pub(crate) fn and(self, others: Areas) -> Areas {
+        others.all().iter().fold(self, |areas, area| areas.with(*area))
+    }
+
+    fn take(&mut self, index: usize) -> Rect {
+        let taken = self.list[index];
+        self.count -= 1;
+        self.list[index] = self.list[self.count];
+        self.list[self.count] = Rect::default();
+        taken
+    }
 }
 
 impl Orders {
@@ -223,12 +262,12 @@ impl Orders {
         self.paint = Some(Paint::All);
     }
 
-    /// Paints a part again. Several parts of one moment become the area around them.
+    /// Paints a part again. Parts that touch are painted as one, the others each on its own.
     pub fn repaint_area(&mut self, area: Rect) {
         self.paint = Some(match self.paint {
-            None => Paint::Only(area),
+            None => Paint::Only(Areas::default().with(area)),
             Some(Paint::All) => Paint::All,
-            Some(Paint::Only(known)) => Paint::Only(around(known, area)),
+            Some(Paint::Only(known)) => Paint::Only(known.with(area)),
         });
     }
 
@@ -374,11 +413,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn changes_of_one_moment_join() {
+    fn changes_that_touch_join() {
         let mut orders = Orders::default();
         orders.repaint_area(Rect::new(10.0, 10.0, 5.0, 5.0));
         orders.repaint_area(Rect::new(30.0, 0.0, 10.0, 8.0));
-        assert_eq!(orders.paint, Some(Paint::Only(Rect::new(10.0, 0.0, 30.0, 15.0))));
+        let Some(Paint::Only(areas)) = orders.paint else { panic!("parts") };
+        assert_eq!(areas.all(), [Rect::new(10.0, 10.0, 5.0, 5.0), Rect::new(30.0, 0.0, 10.0, 8.0)]);
+        orders.repaint_area(Rect::new(14.0, 7.0, 17.0, 4.0));
+        let Some(Paint::Only(areas)) = orders.paint else { panic!("parts") };
+        assert_eq!(areas.all(), [Rect::new(10.0, 0.0, 30.0, 15.0)]);
+        let many = (0..6).fold(Areas::default(), |areas, step| areas.with(Rect::new(step as f32 * 20.0, 0.0, 5.0, 5.0)));
+        assert_eq!((many.all().len(), many.all()[3]), (4, Rect::new(60.0, 0.0, 45.0, 5.0)));
         orders.repaint();
         orders.repaint_area(Rect::new(0.0, 0.0, 1.0, 1.0));
         assert_eq!(orders.paint, Some(Paint::All));

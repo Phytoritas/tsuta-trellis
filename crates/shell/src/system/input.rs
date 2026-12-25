@@ -1,19 +1,24 @@
 //! The input language of the window in front, and whether the Korean input method writes 한 or 영.
 
+use crate::counts::{Woke, woke};
 use crate::pump::{Ear, Listener, Pump, WM_SEEN, Watch};
 use crate::{Event, Sink, Trouble};
 use std::ffi::c_void;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use std::time::Duration;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WAIT_TIMEOUT, WPARAM};
 use windows::Win32::Globalization::{LCIDToLocaleName, MAX_LOCALE_NAME};
 use windows::Win32::UI::Input::Ime::{IME_CMODE_NATIVE, ImmGetDefaultIMEWnd};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Input::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{Result, w};
+use windows::core::Result;
 
 const ASK: usize = 1;
 /// The program in front handles the key first.
 const ASK_AFTER: u32 = 40;
+/// Someone who types sends twenty of these events a second. The thread sleeps through that and then reads all of them
+/// together. A switch in the middle of a word is therefore seen a little later, and one after a pause at once.
+const PAUSE: Duration = Duration::from_millis(300);
 /// Messages of the input method, known to the headers of Windows but not to the crate.
 const WM_IME_CONTROL: u32 = 0x283;
 const IMC_GETCONVERSIONMODE: usize = 1;
@@ -35,7 +40,7 @@ impl Input {
     pub(crate) fn start(sink: Sink, trouble: Trouble) -> std::io::Result<Input> {
         let pump = Pump::start(
             "input",
-            Ear::Broadcasts,
+            Ear::Messages,
             |window| Keys::new(window, sink),
             trouble,
         )?;
@@ -46,8 +51,7 @@ impl Input {
 struct Keys {
     window: HWND,
     sink: Sink,
-    shell_hook: u32,
-    shift: bool,
+    held: Held,
     state: Option<InputState>,
     _watch: Watch,
 }
@@ -55,17 +59,12 @@ struct Keys {
 impl Keys {
     fn new(window: HWND, sink: Sink) -> Result<Keys> {
         listen(window, RIDEV_INPUTSINK)?;
-        let shell_hook = unsafe {
-            RegisterShellHookWindow(window).ok()?;
-            RegisterWindowMessageW(w!("SHELLHOOK"))
-        };
         let front = (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND);
         let _watch = Watch::new(window, 0, &[front]);
         let keys = Keys {
             window,
             sink,
-            shell_hook,
-            shift: false,
+            held: Held::default(),
             state: None,
             _watch,
         };
@@ -84,6 +83,33 @@ impl Keys {
             (self.sink)(Event::Input(state));
         }
     }
+
+    /// Returns whether the key can be the beginning of a switch, so that the next event should come at once.
+    fn key(&mut self, key: &RAWKEYBOARD) -> bool {
+        woke(Woke::Key);
+        if self.held.switches(key) {
+            self.ask_soon();
+        }
+        begins(key)
+    }
+
+    /// Sleeps while somebody types.
+    fn sleep(&mut self) {
+        let others = QS_POSTMESSAGE | QS_SENDMESSAGE | QS_TIMER;
+        loop {
+            let time = PAUSE.as_millis() as u32;
+            let waited = unsafe { MsgWaitForMultipleObjects(None, false, time, others) };
+            woke(Woke::Typing);
+            let keys = keys_waiting();
+            let mut begins = false;
+            for key in &keys {
+                begins = self.key(key);
+            }
+            if waited != WAIT_TIMEOUT || keys.is_empty() || begins {
+                return;
+            }
+        }
+    }
 }
 
 impl Listener for Keys {
@@ -96,26 +122,22 @@ impl Listener for Keys {
     ) -> Option<LRESULT> {
         match message {
             WM_INPUT => {
-                if let Some(key) = key_of(HRAWINPUT(lparam.0 as *mut _)) {
-                    if matches!(VIRTUAL_KEY(key.VKey), VK_SHIFT | VK_LSHIFT | VK_RSHIFT) {
-                        self.shift = is_down(&key);
-                    }
-                    if switches(&key, self.shift) {
-                        self.ask_soon();
-                    }
-                }
+                woke(Woke::Typing);
+                let key = key_of(HRAWINPUT(lparam.0 as *mut _));
                 // Windows cleans up behind this message itself.
-                return None;
+                unsafe { DefWindowProcW(window, message, wparam, lparam) };
+                if key.is_some_and(|key| !self.key(&key)) {
+                    self.sleep();
+                }
             }
-            WM_SEEN => self.ask_soon(),
+            WM_SEEN => {
+                woke(Woke::Window);
+                self.ask_soon();
+            }
             WM_TIMER => {
+                woke(Woke::Timer);
                 let _ = unsafe { KillTimer(Some(window), wparam.0) };
                 self.ask();
-            }
-            message if message == self.shell_hook => {
-                if wparam.0 as u32 == HSHELL_LANGUAGE {
-                    self.ask_soon();
-                }
             }
             _ => return None,
         }
@@ -126,7 +148,6 @@ impl Listener for Keys {
 impl Drop for Keys {
     fn drop(&mut self) {
         let _ = listen(HWND::default(), RIDEV_REMOVE);
-        let _ = unsafe { DeregisterShellHookWindow(self.window) };
     }
 }
 
@@ -159,21 +180,73 @@ fn key_of(input: HRAWINPUT) -> Option<RAWKEYBOARD> {
     is_key.then_some(unsafe { about.data.keyboard })
 }
 
+/// The keys that were pressed meanwhile, without a message for each of them.
+fn keys_waiting() -> Vec<RAWKEYBOARD> {
+    let mut keys = Vec::new();
+    let mut room = [RAWINPUT::default(); 32];
+    loop {
+        let mut size = size_of_val(&room) as u32;
+        let header = size_of::<RAWINPUTHEADER>() as u32;
+        let count = unsafe { GetRawInputBuffer(Some(room.as_mut_ptr()), &mut size, header) };
+        if count == 0 || count == u32::MAX {
+            return keys;
+        }
+        let mut place = room.as_ptr().cast::<u8>();
+        for _ in 0..count {
+            // Every entry is as long as it says, and the next one begins at a multiple of eight.
+            let about = unsafe { place.cast::<RAWINPUT>().read_unaligned() };
+            if about.header.dwType == RIM_TYPEKEYBOARD.0 {
+                keys.push(unsafe { about.data.keyboard });
+            }
+            place = place.wrapping_add((about.header.dwSize as usize).next_multiple_of(8));
+        }
+    }
+}
+
 fn is_down(key: &RAWKEYBOARD) -> bool {
     u32::from(key.Flags) & RI_KEY_BREAK == 0
 }
 
-/// The key for 한/영, the right Alt key that stands in for it, or Shift with the space bar. Counted when the
-/// key comes up again.
-fn switches(key: &RAWKEYBOARD, shift: bool) -> bool {
-    let is_right = u32::from(key.Flags) & RI_KEY_E0 != 0;
-    !is_down(key)
-        && match VIRTUAL_KEY(key.VKey) {
-            VK_HANGUL => true,
-            VK_MENU => is_right,
-            VK_SPACE => shift,
-            _ => false,
+/// Keys that take part in a switch of the input.
+fn begins(key: &RAWKEYBOARD) -> bool {
+    is_down(key)
+        && matches!(
+            VIRTUAL_KEY(key.VKey),
+            VK_HANGUL | VK_MENU | VK_SHIFT | VK_CONTROL | VK_LWIN | VK_RWIN
+        )
+}
+
+/// The keys that are down and matter here.
+#[derive(Default)]
+struct Held {
+    shift: bool,
+    alt: bool,
+    ctrl: bool,
+}
+
+impl Held {
+    /// The key for 한/영, the right Alt key that stands in for it, Shift with the space bar, and the keys that
+    /// go to another language. Those are Windows with the space bar, and Shift with Alt or Ctrl. Counted when the
+    /// key comes up again.
+    fn switches(&mut self, key: &RAWKEYBOARD) -> bool {
+        let (down, is_right) = (is_down(key), u32::from(key.Flags) & RI_KEY_E0 != 0);
+        let before = (self.shift, self.alt || self.ctrl);
+        match VIRTUAL_KEY(key.VKey) {
+            VK_SHIFT => self.shift = down,
+            VK_MENU => self.alt = down,
+            VK_CONTROL => self.ctrl = down,
+            _ => {}
         }
+        !down
+            && match VIRTUAL_KEY(key.VKey) {
+                VK_HANGUL | VK_LWIN | VK_RWIN => true,
+                VK_MENU => is_right || before.0,
+                VK_CONTROL => before.0,
+                VK_SHIFT => before.1,
+                VK_SPACE => before.0,
+                _ => false,
+            }
+    }
 }
 
 fn now() -> Option<InputState> {
@@ -234,13 +307,35 @@ mod tests {
 
     #[test]
     fn only_the_switching_keys_matter() {
-        assert!(switches(&key(VK_HANGUL, RI_KEY_BREAK), false));
-        assert!(!switches(&key(VK_HANGUL, 0), false));
-        assert!(switches(&key(VK_MENU, RI_KEY_BREAK | RI_KEY_E0), false));
-        assert!(!switches(&key(VK_MENU, RI_KEY_BREAK), false));
-        assert!(switches(&key(VK_SPACE, RI_KEY_BREAK), true));
-        assert!(!switches(&key(VK_SPACE, RI_KEY_BREAK), false));
-        assert!(!switches(&key(VK_A, RI_KEY_BREAK), true));
+        let last = |keys: &[(VIRTUAL_KEY, u32)]| {
+            let mut held = Held::default();
+            keys.iter()
+                .fold(false, |_, (code, flags)| held.switches(&key(*code, *flags)))
+        };
+        assert!(last(&[(VK_HANGUL, 0), (VK_HANGUL, RI_KEY_BREAK)]));
+        assert!(!last(&[(VK_HANGUL, 0)]));
+        assert!(last(&[(VK_MENU, RI_KEY_BREAK | RI_KEY_E0)]));
+        assert!(!last(&[(VK_MENU, 0), (VK_MENU, RI_KEY_BREAK)]));
+        assert!(last(&[
+            (VK_SHIFT, 0),
+            (VK_SPACE, 0),
+            (VK_SPACE, RI_KEY_BREAK)
+        ]));
+        assert!(!last(&[(VK_SPACE, 0), (VK_SPACE, RI_KEY_BREAK)]));
+        assert!(!last(&[(VK_SHIFT, 0), (VK_A, 0), (VK_A, RI_KEY_BREAK)]));
+        assert!(last(&[
+            (VK_MENU, 0),
+            (VK_SHIFT, 0),
+            (VK_SHIFT, RI_KEY_BREAK)
+        ]));
+        assert!(last(&[
+            (VK_LWIN, 0),
+            (VK_SPACE, 0),
+            (VK_SPACE, RI_KEY_BREAK),
+            (VK_LWIN, RI_KEY_BREAK)
+        ]));
+        assert!(begins(&key(VK_HANGUL, 0)) && !begins(&key(VK_HANGUL, RI_KEY_BREAK)));
+        assert!(!begins(&key(VK_A, 0)));
     }
 
     #[test]

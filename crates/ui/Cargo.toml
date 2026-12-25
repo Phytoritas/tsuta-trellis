@@ -8,7 +8,7 @@ description = "The look shared by Tsuta Trellis and Tsuta Win"
 
 [dependencies]
 trellis-words = { path = "../words" }
-trellis-files = { path = "../files" }
+trellis-files = { path = "../files", default-features = false }
 windows-numerics = "0.101.0"
 windows-core = "0.101.0"
 serde = "1"
@@ -51,6 +51,8 @@ features = [
     "Win32_Graphics_Imaging",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_Security",
     "Win32_System_ProcessStatus",
     "Win32_UI_WindowsAndMessaging",
 ]

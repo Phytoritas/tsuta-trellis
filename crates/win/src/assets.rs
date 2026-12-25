@@ -3,6 +3,9 @@
 use crate::scenery::Scene;
 use std::sync::Arc;
 use trellis_files::api::Picture;
+use tsuta_ui::canvas::Canvas;
+use tsuta_ui::fonts::FontFile;
+use tsuta_ui::graphics::Device;
 use windows::Win32::Foundation::{E_INVALIDARG, E_OUTOFMEMORY};
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
@@ -12,6 +15,21 @@ use windows::core::Result;
 /// Song Myung, cut down to the letters of the titles in 풍경 소리. SIL Open Font License 1.1, see
 /// assets/song-myung-OFL.txt.
 pub const TITLE_FONT: &[u8] = include_bytes!("../assets/song-myung.ttf");
+
+/// Pretendard with all syllables in the weights from 400 to 700, for a PC without it. Its licence keeps the name for
+/// the untouched files, so this one has another. SIL Open Font License 1.1, see assets/tsuta-sans-kr-OFL.txt. It is
+/// left unpacked, because Windows then reads it from the program file and it takes no memory of its own.
+const TEXT_FONT: &[u8] = include_bytes!("../assets/tsuta-sans-kr.ttf");
+
+/// A canvas with the fonts of the design. Without them everything is still written, only in the usual ones.
+pub fn canvas(device: Device) -> Result<Canvas> {
+    let mut canvas = Canvas::new(device)?;
+    let _ = canvas.use_title_font(TITLE_FONT);
+    if !canvas.has_korean_font() {
+        let _ = canvas.use_korean_font(&[FontFile::Plain(TEXT_FONT)]);
+    }
+    Ok(canvas)
+}
 
 fn file(scene: Scene, small: bool) -> &'static [u8] {
     match (scene, small) {
@@ -79,8 +97,8 @@ pub fn decoded(bytes: &[u8], size: Option<(u32, u32)>) -> Result<Arc<Picture>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tsuta_ui::canvas::{Canvas, Style, Weight};
-    use tsuta_ui::graphics::Device;
+    use tsuta_ui::canvas::{Style, Weight};
+    use tsuta_ui::fonts::Fonts;
 
     #[test]
     fn every_wallpaper_fills_the_screen() {
@@ -102,5 +120,17 @@ mod tests {
         assert!(!canvas.title_font_has('뷁'));
         let (own, usual) = (Style::new(40.0, Weight::Regular).titled(), Style::new(40.0, Weight::Regular));
         assert!((canvas.width("건널목", own) - canvas.width("건널목", usual)).abs() > 0.5);
+    }
+
+    #[test]
+    fn the_text_font_has_every_syllable_and_borrows_the_rest() {
+        let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
+        let fonts = Fonts::new(&canvas.device.dwrite, &[FontFile::Plain(TEXT_FONT)]).unwrap();
+        assert!(('가'..='힣').chain('ㄱ'..='ㅣ').chain(' '..='~').all(|letter| fonts.has(letter)));
+        assert!(!fonts.has('漢'));
+        trellis_words::Language::Korean.select();
+        canvas.use_korean_font(&[FontFile::Plain(TEXT_FONT)]).unwrap();
+        let width = |canvas: &mut Canvas, weight| canvas.width("Greenhouse 漢字", Style::new(40.0, weight));
+        assert!(width(&mut canvas, Weight::Bold) > width(&mut canvas, Weight::Regular));
     }
 }

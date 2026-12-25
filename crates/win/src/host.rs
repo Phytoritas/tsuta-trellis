@@ -320,6 +320,7 @@ impl Host {
             }
             Heard::Monitors => self.monitors_at = Some(Instant::now() + CALM),
             Heard::Look => self.look(),
+            Heard::Locked(locked) => self.program.borrow_mut().lock(locked),
             Heard::End => {
                 self.end();
                 self.program.borrow_mut().ended = true;
@@ -337,7 +338,7 @@ impl Host {
             self.place_bars();
         }
         let mut program = self.program.borrow_mut();
-        if self.minute_at <= now {
+        if self.minute_at <= now && program.is_looked_at() {
             let seconds = unsafe { GetLocalTime() }.wSecond;
             self.minute_at = now + Duration::from_secs(60 - u64::from(seconds.min(59))) + Duration::from_millis(5);
             if !matches!(self.options.stand, Stand::Aside { .. }) {
@@ -357,8 +358,10 @@ impl Host {
 
     fn sleep(&mut self, until: Option<Instant>, quit: Option<HANDLE>) -> bool {
         let program = self.program.borrow();
-        let engine = program.engine.next_wake().filter(|_| program.is_looked_at());
-        let times = [until, program.next_wake(), engine, self.monitors_at, Some(self.minute_at)];
+        let looked_at = program.is_looked_at();
+        let engine = program.engine.next_wake().filter(|_| looked_at);
+        let minute = looked_at.then_some(self.minute_at);
+        let times = [until, program.next_wake(), engine, self.monitors_at, minute];
         let next = times.into_iter().flatten().min();
         let time = next.map_or(INFINITE, |next| {
             // Rounded up, so that the time has really come afterwards.

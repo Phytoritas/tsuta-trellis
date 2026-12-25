@@ -28,7 +28,7 @@ pub(crate) struct Mark {
 }
 
 /// More changed folders than this are not worth looking up one by one.
-const FOLDERS: usize = 30_000;
+const FOLDERS: usize = 200_000;
 
 /// The drive a path lies on.
 pub(crate) fn drive_of(path: &[u16]) -> Option<Wide> {
@@ -94,7 +94,13 @@ pub(crate) struct Changes {
 }
 
 /// What changed since a mark. None when the journal no longer reaches back that far.
-pub(crate) fn since(mark: &Mark, stop: &dyn Fn() -> bool) -> Option<Changes> {
+///
+/// The journal tells of the whole drive, and only folders that are wanted are named here.
+pub(crate) fn since(
+    mark: &Mark,
+    stop: &dyn Fn() -> bool,
+    wanted: &dyn Fn(&[u16]) -> bool,
+) -> Option<Changes> {
     let drive = open(&mark.drive)?;
     let data = journal(&drive)?;
     if data.UsnJournalID != mark.journal || mark.next < data.FirstUsn || mark.next > data.NextUsn {
@@ -167,7 +173,7 @@ pub(crate) fn since(mark: &Mark, stop: &dyn Fn() -> bool) -> Option<Changes> {
                 return None;
             }
             // A folder that is gone again was noticed in the one that held it.
-            paths.extend(path_of(drive.0, number));
+            paths.extend(path_of(drive.0, number).filter(|path| wanted(path)));
         }
         Some(paths)
     };
@@ -279,6 +285,11 @@ pub(crate) fn mark_for<'a>(marks: &'a [Mark], drive: &[u16]) -> Option<&'a Mark>
     marks.iter().find(|mark| same_path(&mark.drive, drive))
 }
 
+/// Whether a path lies on the drive of Windows, which nobody takes out.
+pub(crate) fn on_windows_drive(path: &[u16]) -> bool {
+    drive_of(path).is_some() && !on_other_drive(path)
+}
+
 /// Whether a path lies on another drive than Windows itself. Such drives can be taken out.
 pub(crate) fn on_other_drive(path: &[u16]) -> bool {
     let windows: Wide = std::env::var_os("SystemRoot")
@@ -325,7 +336,7 @@ mod tests {
         };
         std::fs::create_dir_all(root.join("새 폴더")).expect("a folder");
         std::fs::write(root.join("새 폴더").join("a.txt"), "a").expect("a file");
-        let Some(changes) = since(&mark, &|| false) else {
+        let Some(changes) = since(&mark, &|| false, &|_| true) else {
             return;
         };
         let has = |list: &[Wide], path: &std::path::Path| {
@@ -338,6 +349,6 @@ mod tests {
             journal: mark.journal ^ 1,
             ..mark
         };
-        assert!(since(&wrong, &|| false).is_none());
+        assert!(since(&wrong, &|| false, &|_| true).is_none());
     }
 }

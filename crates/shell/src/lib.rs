@@ -3,6 +3,7 @@
 //! Nothing here draws. Every service waits on a thread of its own and tells what happened as an Event.
 
 pub mod bars;
+pub mod counts;
 mod courier;
 mod errands;
 mod geometry;

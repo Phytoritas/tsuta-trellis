@@ -1,6 +1,7 @@
 //! Drawing over Direct2D. All lengths are device independent pixels.
 
 use crate::emblems::{self, Emblem, Layer, Place, Ramp};
+use crate::fonts::{FontFile, Fonts};
 use crate::geometry::{Color, Point, Rect};
 use crate::graphics::Device;
 use crate::icons::{self, Icon};
@@ -165,22 +166,6 @@ impl Shape {
     }
 }
 
-/// A font that came with the program.
-struct Title {
-    fonts: IDWriteFontCollection1,
-    family: HSTRING,
-    /// Holds the bytes for as long as the fonts are used.
-    _loader: Loader,
-}
-
-struct Loader(IDWriteFactory5, IDWriteInMemoryFontFileLoader);
-
-impl Drop for Loader {
-    fn drop(&mut self) {
-        let _ = unsafe { self.0.UnregisterFontFileLoader(&self.1) };
-    }
-}
-
 /// Letter, size, weight, font, tabular figures and tracking.
 type Letter = (char, u32, Weight, (bool, bool), bool, u32);
 
@@ -197,7 +182,9 @@ pub struct Canvas {
     language: trellis_words::Language,
     family: HSTRING,
     fixed_family: HSTRING,
-    title: Option<Title>,
+    title: Option<Fonts>,
+    /// Stands in for the font of Korean screens where that is not installed.
+    brought: Option<Fonts>,
     formats: HashMap<(u32, Weight, bool, bool), Rc<Format>>,
     layouts: HashMap<u64, Rc<Layout>>,
     advances: HashMap<Letter, f32>,
@@ -264,6 +251,7 @@ impl Canvas {
                 family,
                 fixed_family,
                 title: None,
+                brought: None,
                 formats: HashMap::new(),
                 layouts: HashMap::new(),
                 advances: HashMap::new(),
@@ -283,9 +271,7 @@ impl Canvas {
         if language != self.language {
             self.language = language;
             self.family = ui_font(&self.device.dwrite, language);
-            self.formats.clear();
-            self.layouts.clear();
-            self.advances.clear();
+            self.forget_text();
         }
         self.scale = scale;
         self.frame += 1;
@@ -739,36 +725,33 @@ const PIXELS: D2D1_PIXEL_FORMAT =
 impl Canvas {
     /// The font for texts in a [Style::titled] style. It stays in memory and nothing is installed.
     pub fn use_title_font(&mut self, bytes: &'static [u8]) -> Result<()> {
-        unsafe {
-            let factory: IDWriteFactory5 = self.device.dwrite.cast()?;
-            let memory = factory.CreateInMemoryFontFileLoader()?;
-            factory.RegisterFontFileLoader(&memory)?;
-            let loader = Loader(factory.clone(), memory);
-            let length = bytes.len() as u32;
-            let file = loader.1.CreateInMemoryFontFileReference(&factory, bytes.as_ptr().cast(), length, None)?;
-            let builder = factory.CreateFontSetBuilder()?;
-            builder.AddFontFile(&file)?;
-            let fonts = factory.CreateFontCollectionFromFontSet(&builder.CreateFontSet()?)?;
-            let names = fonts.cast::<IDWriteFontCollection>()?.GetFontFamily(0)?.GetFamilyNames()?;
-            let mut name = vec![0u16; names.GetStringLength(0)? as usize + 1];
-            names.GetString(0, &mut name)?;
-            let family = HSTRING::from_wide(&name[..name.len() - 1]);
-            self.title = Some(Title { fonts, family, _loader: loader });
-        }
-        self.formats.clear();
-        self.layouts.clear();
-        self.advances.clear();
+        self.title = Some(Fonts::new(&self.device.dwrite, &[FontFile::Plain(bytes)])?);
+        self.forget_text();
         Ok(())
     }
 
     /// Whether the title font can write a letter. Others are borrowed from the usual font.
     pub fn title_font_has(&self, letter: char) -> bool {
-        let Some(title) = &self.title else { return false };
-        let font = || unsafe {
-            let family = title.fonts.cast::<IDWriteFontCollection>()?.GetFontFamily(0)?;
-            family.GetFont(0)?.HasCharacter(letter.into())
-        };
-        font().is_ok_and(|has| has.as_bool())
+        self.title.as_ref().is_some_and(|title| title.has(letter))
+    }
+
+    /// Whether the font the Korean screens are drawn for is installed.
+    pub fn has_korean_font(&self) -> bool {
+        KOREAN[..2].contains(&first_font(&self.device.dwrite, &KOREAN).to_string_lossy().as_str())
+    }
+
+    /// Writes Korean screens in a font that came with the program. Meant for a PC without
+    /// [Canvas::has_korean_font]. Letters it lacks come from the fonts of Windows, one by one.
+    pub fn use_korean_font(&mut self, files: &[FontFile]) -> Result<()> {
+        self.brought = Some(Fonts::new(&self.device.dwrite, files)?);
+        self.forget_text();
+        Ok(())
+    }
+
+    fn forget_text(&mut self) {
+        self.formats.clear();
+        self.layouts.clear();
+        self.advances.clear();
     }
 
     /// Several areas with round corners as one shape, such as the panes of a window that stand apart.
@@ -1544,21 +1527,22 @@ impl Canvas {
         if let Some(format) = self.formats.get(&key) {
             return Ok(format.clone());
         }
-        let family = match title {
-            Some(title) => &title.family,
+        let korean = self.language == trellis_words::Language::Korean;
+        let brought = title.or(self.brought.as_ref().filter(|_| korean && !style.fixed));
+        let family = match brought {
+            Some(fonts) => fonts.family(),
             None if style.fixed => &self.fixed_family,
             None => &self.family,
         };
-        let fonts = title.map(|title| title.fonts.cast::<IDWriteFontCollection>()).transpose()?;
         let format = unsafe {
             let format = self.device.dwrite.CreateTextFormat(
                 family,
-                fonts.as_ref(),
+                brought.map(Fonts::collection),
                 DWRITE_FONT_WEIGHT(style.weight as i32),
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
                 style.size,
-                if self.language == trellis_words::Language::Korean { w!("ko-KR") } else { w!("en-US") },
+                if korean { w!("ko-KR") } else { w!("en-US") },
             )?;
             format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
             format.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, style.size * LINE, style.size * BASELINE)?;
@@ -1570,9 +1554,12 @@ impl Canvas {
     }
 }
 
+/// The first two are the same font.
+const KOREAN: [&str; 4] = ["Pretendard", "Pretendard Variable", "Noto Sans KR", "Malgun Gothic"];
+
 fn ui_font(dwrite: &IDWriteFactory3, language: trellis_words::Language) -> HSTRING {
     if language == trellis_words::Language::Korean {
-        first_font(dwrite, &["Pretendard", "Pretendard Variable", "Noto Sans KR", "Malgun Gothic"])
+        first_font(dwrite, &KOREAN)
     } else {
         first_font(dwrite, &["Segoe UI Variable Text", "Segoe UI"])
     }

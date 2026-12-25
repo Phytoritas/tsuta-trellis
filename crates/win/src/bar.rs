@@ -18,9 +18,10 @@ use tsuta_shell::system::quiet::Quiet;
 use tsuta_ui::canvas::{Align, Canvas};
 use tsuta_ui::desk::ROW_RADIUS;
 use tsuta_ui::emblems::{Emblem, Tone};
+use tsuta_ui::figures::{Figures, Number};
 use tsuta_ui::geometry::{Point, Rect};
 use tsuta_ui::icons::Icon;
-use tsuta_ui::layers::{Layer, Motion};
+use tsuta_ui::layers::{Layer, Motion, Ring};
 use tsuta_ui::motion::Curve;
 
 /// Parts of the bar.
@@ -74,6 +75,23 @@ const NOTCH: f32 = 0.02;
 
 /// Between the time and the day.
 const DAY_GAP: f32 = 8.0;
+const GAUGES: [Piece; 3] = [Piece::Processor, Piece::Memory, Piece::Graphics];
+
+/// What changes while nobody touches the bar. It lies above the painted picture, and Windows moves it, so that a new
+/// minute or another load paints nothing.
+struct Dials {
+    small: Figures,
+    large: Figures,
+    gauges: Vec<Dial>,
+    clock: Number,
+}
+
+struct Dial {
+    ring: Layer,
+    number: Number,
+    /// The middle and how full the ring is.
+    shown: Option<(Point, f32)>,
+}
 
 pub struct Bar {
     /// Only windows, clock and bell, for the other monitors.
@@ -83,6 +101,7 @@ pub struct Bar {
     rest: Vec<String>,
     over: Option<Piece>,
     touch: Option<Layer>,
+    dials: Option<Dials>,
     /// Where the touch lies and whether it is pressed.
     touched: Option<(Rect, bool)>,
     pressed: Option<(Piece, Button)>,
@@ -103,6 +122,7 @@ impl Bar {
             rest: Vec::new(),
             over: None,
             touch: None,
+            dials: None,
             touched: None,
             pressed: None,
             from: Point::default(),
@@ -210,9 +230,10 @@ impl Bar {
                 sizes.push((Piece::Sharing, 15.0 + 7.0 + canvas.width(words::sharing(), bold(13.0)) + 22.0));
             }
             if state.settings.gauges && less < 1 {
-                for piece in [Piece::Processor, Piece::Memory, Piece::Graphics] {
-                    if let Some((_, words)) = gauge(&piece, state) {
-                        sizes.push((piece, 22.0 + 7.0 + canvas.width(&words, text(12.0))));
+                for piece in GAUGES {
+                    if let Some(gauge) = gauge(&piece, state) {
+                        let words = canvas.width(&gauge.name, text(12.0)) + canvas.width(gauge.room(), text(12.0));
+                        sizes.push((piece, 22.0 + 7.0 + words));
                     }
                 }
             }
@@ -227,9 +248,9 @@ impl Bar {
             }
             sizes.push((Piece::Sound, 17.0));
         }
-        let (time, day) = clock_words(state);
-        let day = if less >= 4 { 0.0 } else { DAY_GAP + canvas.width(&day, text(13.0)) };
-        sizes.push((Piece::Clock, canvas.width(&time, bold(13.0)) + day));
+        let clock = Clock::of(state);
+        let day = if less >= 4 { 0.0 } else { DAY_GAP + canvas.width(&clock.day, text(13.0)) };
+        sizes.push((Piece::Clock, clock.width(canvas) + day));
         sizes.push((Piece::Alerts, 17.0));
         let mut x = view.area.right() - 16.0;
         let mut areas = Vec::new();
@@ -269,7 +290,7 @@ impl Bar {
                     (app.icon.as_ref().map(address), app.windows.len().min(1), app.is_active(), app.wants_attention()).hash(hash);
                 }
             }
-            Piece::Processor | Piece::Memory | Piece::Graphics => gauge(&piece, state).map(|(_, words)| words).hash(hash),
+            Piece::Processor | Piece::Memory | Piece::Graphics => gauge(&piece, state).map(|gauge| gauge.name).hash(hash),
             Piece::Typing => typing(state).hash(hash),
             Piece::Network => (network(state) as usize).hash(hash),
             Piece::Battery => {
@@ -277,7 +298,10 @@ impl Bar {
                 battery.map(|battery| (battery.percent, battery.charging)).hash(hash);
             }
             Piece::Sound => (state.sounds.muted, self.is_lit(&piece, state)).hash(hash),
-            Piece::Clock => clock_words(state).hash(hash),
+            Piece::Clock => {
+                let clock = Clock::of(state);
+                (clock.before, clock.figures.len(), clock.after, clock.day).hash(hash);
+            }
             Piece::Alerts => is_quiet(state).hash(hash),
             _ => self.is_lit(&piece, state).hash(hash),
         }
@@ -344,6 +368,46 @@ impl Bar {
         }
         (self.spots, self.rest) = (spots, rest);
         self.touch(cx);
+        self.turn_dials(cx);
+    }
+
+    fn turn_dials(&mut self, cx: &mut Cx) {
+        let Some(mut dials) = self.dials.take() else { return };
+        let body = |piece: &Piece| self.spots.iter().find(|spot| spot.piece == *piece).map(|spot| spot.body);
+        let area = cx.area;
+        let top = |size: f32| area.y + (area.h - text(size).line_height()) / 2.0;
+        // While somebody watches, the numbers come every second and the rings glide.
+        let motion = if self.watching { Motion::new(400, Curve::EVEN) } else { Motion::AT_ONCE };
+        for (dial, piece) in dials.gauges.iter_mut().zip(&GAUGES) {
+            let (Some(body), Some(gauge)) = (body(piece), gauge(piece, cx.state)) else {
+                if dial.shown.take().is_some() {
+                    dial.ring.fade_to(0.0, Motion::AT_ONCE);
+                    dial.number.hide();
+                }
+                continue;
+            };
+            let middle = Point { x: body.x + 11.0, y: area.center().y };
+            if dial.shown.is_none_or(|(known, _)| known != middle) {
+                dial.ring.move_to(middle, Motion::AT_ONCE);
+            }
+            if dial.shown.is_none_or(|(_, known)| known != gauge.part) {
+                dial.ring.part_to(gauge.part, motion);
+                // Its round ends would leave a dot.
+                dial.ring.fade_to(if gauge.part > 0.0 { 1.0 } else { 0.0 }, Motion::AT_ONCE);
+            }
+            dial.shown = Some((middle, gauge.part));
+            let x = body.x + 29.0 + cx.canvas.width(&gauge.name, text(12.0));
+            dials.small.show(cx.stage, &mut dial.number, &gauge.number, Point { x, y: top(12.0) });
+        }
+        match body(&Piece::Clock) {
+            Some(body) => {
+                let clock = Clock::of(cx.state);
+                let x = body.x + cx.canvas.width(&clock.before, bold(13.0));
+                dials.large.show(cx.stage, &mut dials.clock, &clock.figures, Point { x, y: top(13.0) });
+            }
+            None => dials.clock.hide(),
+        }
+        self.dials = Some(dials);
     }
 
     fn point_to(&mut self, piece: Option<Piece>, cx: &mut Cx) {
@@ -452,11 +516,10 @@ impl Bar {
             Piece::Song => return state.song.as_ref().map_or(String::new(), |song| song.title.clone()),
             Piece::App(key) => return state.app(key).map_or(String::new(), |app| app.name.clone()),
             Piece::Processor | Piece::Memory | Piece::Graphics => {
-                return gauge(piece, state).map_or(String::new(), |(_, words)| words);
+                return gauge(piece, state).map_or(String::new(), |gauge| gauge.name + &gauge.number);
             }
             Piece::Clock => {
-                let (time, day) = clock_words(state);
-                return format!("{time} {day}");
+                return format!("{} {}", words::clock(state.now.minute), words::day_short(state.now.date));
             }
             Piece::Battery => {
                 let battery = state.power.as_ref().and_then(|power| power.battery.as_ref());
@@ -558,9 +621,10 @@ impl Bar {
                 canvas.text(words::sharing(), line(chip.x + 33.0, chip.w - 41.0), bold(13.0), desk.chosen_ink);
             }
             Piece::Processor | Piece::Memory | Piece::Graphics => {
-                let Some((part, words)) = gauge(&spot.piece, state) else { return };
-                canvas.gauge(Point { x: body.x + 11.0, y: middle }, part, desk);
-                canvas.text(&words, line(body.x + 29.0, body.w - 29.0), text(12.0), desk.ink_soft);
+                // The rest of it moves, see [Dials].
+                let Some(gauge) = gauge(&spot.piece, state) else { return };
+                canvas.gauge(Point { x: body.x + 11.0, y: middle }, 0.0, desk);
+                canvas.text(&gauge.name, line(body.x + 29.0, body.w - 29.0), text(12.0), desk.ink_soft);
             }
             Piece::More => {
                 sign(canvas, if view.room.at_bottom { Icon::Down } else { Icon::Up }, square(body.x, 13.0), desk.ink_soft)
@@ -582,12 +646,14 @@ impl Bar {
                 sign(canvas, icon, square(body.x, 17.0), desk.ink);
             }
             Piece::Clock => {
-                let (time, day) = clock_words(state);
-                let width = canvas.width(&time, bold(13.0));
-                canvas.text(&time, line(body.x, width), bold(13.0), desk.ink);
+                let clock = Clock::of(state);
+                let width = clock.width(canvas);
+                let after = canvas.width(&clock.after, bold(13.0));
+                canvas.text(&clock.before, line(body.x, width), bold(13.0), desk.ink);
+                canvas.text(&clock.after, line(body.x + width - after, after), bold(13.0), desk.ink);
                 let x = body.x + width + DAY_GAP;
                 if body.right() > x {
-                    canvas.text(&day, line(x, body.right() - x), text(13.0), desk.ink_soft);
+                    canvas.text(&clock.day, line(x, body.right() - x), text(13.0), desk.ink_soft);
                 }
             }
             Piece::Alerts => {
@@ -617,6 +683,20 @@ impl Panel for Bar {
         touch.fade_to(0.0, Motion::AT_ONCE);
         cx.stage.above.add(&touch);
         (self.touch, self.touched) = (Some(touch), None);
+        let (stage, desk) = (cx.stage, cx.desk);
+        let small = Figures::new(stage, cx.canvas, text(12.0), desk.ink_soft);
+        let large = Figures::new(stage, cx.canvas, bold(13.0), desk.ink);
+        let dial = |_: &Piece| {
+            let (ring, number) = (stage.ring(Ring::new(8.0, 3.0, desk.accent)), small.number(stage));
+            ring.fade_to(0.0, Motion::AT_ONCE);
+            stage.above.add(&ring);
+            stage.above.add(number.layer());
+            Dial { ring, number, shown: None }
+        };
+        let gauges = if self.slim { Vec::new() } else { GAUGES.iter().map(dial).collect() };
+        let clock = large.number(stage);
+        stage.above.add(clock.layer());
+        self.dials = Some(Dials { small, large, gauges, clock });
         self.settle(cx);
         cx.orders.repaint();
     }
@@ -752,12 +832,52 @@ fn weather_words(state: &State) -> (Option<String>, String) {
     }
 }
 
-fn clock_words(state: &State) -> (String, String) {
-    (words::clock(state.now.minute), words::day_short(state.now.date))
+/// The time with its figures apart from the words, and the day.
+struct Clock {
+    before: String,
+    figures: String,
+    after: String,
+    day: String,
 }
 
-/// How full a ring is, and the words beside it.
-fn gauge(piece: &Piece, state: &State) -> Option<(f32, String)> {
+impl Clock {
+    fn of(state: &State) -> Clock {
+        let time = words::clock(state.now.minute);
+        let is_figure = |letter: char| letter.is_ascii_digit() || letter == ':';
+        let begin = time.find(is_figure).unwrap_or(time.len());
+        let end = time.rfind(is_figure).map_or(begin, |place| place + 1);
+        let part = |range: std::ops::Range<usize>| time[range].to_owned();
+        Clock {
+            before: part(0..begin),
+            figures: part(begin..end),
+            after: part(end..time.len()),
+            day: words::day_short(state.now.date),
+        }
+    }
+
+    /// Without the day.
+    fn width(&self, canvas: &mut Canvas) -> f32 {
+        [&self.before, &self.figures, &self.after].map(|text| canvas.width(text, bold(13.0))).iter().sum()
+    }
+}
+
+/// A ring with its words.
+struct Gauge {
+    /// How full it is.
+    part: f32,
+    /// With the space behind it.
+    name: String,
+    number: String,
+}
+
+impl Gauge {
+    /// The widest number of this length. One figure takes the room of two, so that the parts beside it stand still.
+    fn room(&self) -> &str {
+        if self.number.chars().count() < 3 { "00" } else { &self.number }
+    }
+}
+
+fn gauge(piece: &Piece, state: &State) -> Option<Gauge> {
     let load = state.load.as_ref();
     let (name, part) = match piece {
         Piece::Processor => (words::processor(), load.map(|load| load.processor)),
@@ -768,7 +888,7 @@ fn gauge(piece: &Piece, state: &State) -> Option<(f32, String)> {
     };
     let part = part.map(words::percent);
     let number = part.map_or("–".to_owned(), |percent| percent.to_string());
-    Some((part.unwrap_or(0) as f32 / 100.0, format!("{name} {number}")))
+    Some(Gauge { part: part.unwrap_or(0) as f32 / 100.0, name: format!("{name} "), number })
 }
 
 /// 가 or A, and for languages without the two states their short name.

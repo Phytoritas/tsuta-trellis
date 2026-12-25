@@ -45,7 +45,10 @@ impl Job {
         set_priority(THREAD_PRIORITY_BELOW_NORMAL);
         let mut whole = self.whole;
         for mark in &self.since {
-            let Some(changes) = journal::since(mark, &|| desk.closed()) else {
+            let wanted = |path: &[u16]| {
+                plan.holds(path) || plan.roots.iter().any(|root| starts_with_path(root, path))
+            };
+            let Some(changes) = journal::since(mark, &|| desk.closed(), &wanted) else {
                 let drive =
                     |root: &&Wide| journal::drive_of(root).is_some_and(|drive| drive == mark.drive);
                 for root in plan.roots.iter().filter(drive) {

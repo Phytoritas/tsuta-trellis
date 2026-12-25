@@ -99,6 +99,8 @@ pub(crate) struct Follower {
     lost: Vec<usize>,
     /// Roots whose entries are still to be removed.
     forget: Vec<usize>,
+    /// Whether the index may hold entries of a root, by the number of the root.
+    known: Vec<bool>,
     wanted: Job,
     gathered: Gathered,
     scan: Option<JoinHandle<()>>,
@@ -127,6 +129,7 @@ impl Follower {
             _ => (0, Vec::new()),
         };
         Follower {
+            known: vec![true; plan.roots.len()],
             plan: Arc::new(plan),
             desk,
             port,
@@ -210,6 +213,7 @@ impl Follower {
                 for root in std::mem::take(&mut self.lost) {
                     self.begin(root);
                 }
+                self.desk.tell_missing(!self.lost.is_empty());
                 if wake == Wake::Bell && !self.desk.closed() {
                     self.settle();
                 }
@@ -316,6 +320,7 @@ impl Follower {
                 self.watch(&path, Reach::Below);
             }
         }
+        self.known[number] = true;
         // A root that was away may have become another one. Only at the start the journal can tell.
         if !self.begun && self.was_lost & bit(number) == 0 {
             self.catch_up(root);
@@ -341,7 +346,11 @@ impl Follower {
             .retain(|path| !starts_with_path(path, root));
         if !self.lost.contains(&number) {
             self.lost.push(number);
-            self.forget.push(number);
+            self.desk.tell_missing(true);
+            // Looking for it again and again does not remove anything again.
+            if std::mem::take(&mut self.known[number]) {
+                self.forget.push(number);
+            }
         }
     }
 
@@ -549,6 +558,7 @@ impl Follower {
                 self.lose(number);
             } else if !missing && (added || lost) {
                 self.lost.retain(|&known| known != number);
+                self.desk.tell_missing(!self.lost.is_empty());
                 self.begin(number);
             }
         }

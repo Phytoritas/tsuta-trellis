@@ -2,6 +2,7 @@
 
 use super::rules::Facts;
 use super::{Entry, List, Program, WindowChange};
+use crate::counts::{Woke, woke};
 use crate::monitors::monitor_of;
 use crate::pump::{Ear, Listener, Pump, WM_SEEN, Watch, lock};
 use crate::{Trouble, WindowId};
@@ -47,6 +48,8 @@ pub(crate) struct Tracker {
     young: Vec<WindowId>,
     renamed: HashMap<WindowId, Instant>,
     late: HashSet<WindowId>,
+    /// Somebody reads the titles now.
+    titles: bool,
     calming: Vec<WindowId>,
     _watch: Watch,
 }
@@ -83,6 +86,7 @@ impl Tracker {
             young: Vec::new(),
             renamed: HashMap::new(),
             late: HashSet::new(),
+            titles: true,
             calming: Vec::new(),
             _watch: watch,
         };
@@ -175,7 +179,9 @@ impl Tracker {
             self.calming.push(id);
             unsafe { SetTimer(Some(self.window), CALM, CALM_AFTER, None) };
         }
-        if self
+        if !self.titles {
+            self.late.insert(id);
+        } else if self
             .renamed
             .get(&id)
             .is_some_and(|last| last.elapsed() < TITLE_PAUSE)
@@ -193,6 +199,20 @@ impl Tracker {
             self.late.insert(id);
         } else {
             self.refresh(window, false);
+        }
+    }
+
+    /// Reads the titles that changed meanwhile, or only notes from now on which ones do.
+    pub fn follow_titles(&mut self, on: bool) {
+        if on && !self.titles {
+            self.read_late();
+        }
+        self.titles = on;
+    }
+
+    fn read_late(&mut self) {
+        for id in std::mem::take(&mut self.late) {
+            self.refresh(id.handle(), false);
         }
     }
 
@@ -249,9 +269,7 @@ impl Tracker {
             YOUNG => std::mem::take(&mut self.young)
                 .into_iter()
                 .for_each(|id| self.refresh(id.handle(), true)),
-            TITLES => std::mem::take(&mut self.late)
-                .into_iter()
-                .for_each(|id| self.refresh(id.handle(), false)),
+            TITLES if self.titles => self.read_late(),
             CALM => std::mem::take(&mut self.calming)
                 .into_iter()
                 .for_each(|id| self.flash(id, false)),
@@ -270,9 +288,18 @@ impl Listener for Tracker {
     ) -> Option<LRESULT> {
         let window = HWND(lparam.0 as *mut _);
         match message {
-            WM_SEEN => self.seen(wparam.0 as u32, window),
-            WM_TIMER => self.timer(wparam.0),
-            message if message == self.shell_hook => self.hooked(wparam.0 as u32, window),
+            WM_SEEN => {
+                woke(Woke::Window);
+                self.seen(wparam.0 as u32, window);
+            }
+            WM_TIMER => {
+                woke(Woke::Timer);
+                self.timer(wparam.0);
+            }
+            message if message == self.shell_hook => {
+                woke(Woke::Hook);
+                self.hooked(wparam.0 as u32, window);
+            }
             _ => return None,
         }
         Some(LRESULT(0))
