@@ -1,8 +1,12 @@
+//! The sheet as a whole, driven like the program drives it. No window is shown and no engine runs.
+
+use super::places::{Deed, Way};
 use super::*;
 use crate::demo::{self, Demo};
 use crate::engine::Engine;
 use crate::screens::Screen;
 use crate::shown::{Pressed, Shown};
+use crate::words;
 use trellis_words::Language;
 use tsuta_ui::desk::BAR_HEIGHT;
 use tsuta_ui::graphics::Device;
@@ -18,10 +22,10 @@ struct Table {
 }
 
 impl Table {
-    fn new(part: Part, width: f32) -> Table {
+    fn new(part: Part, width: f32, height: f32) -> Table {
         let mut state = demo::state_of(Some(Screen::Sheet), part, false);
         state.open.push(Screen::Sheet);
-        let screen = Rect::new(0.0, 0.0, width, 900.0);
+        let screen = Rect::new(0.0, 0.0, width, height);
         let bar = Rect { h: BAR_HEIGHT, ..screen };
         let room = Room { screen, work: screen, bar, monitor: 1, ..Room::default() };
         let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
@@ -55,11 +59,22 @@ impl Table {
         pressed
     }
 
-    /// Lets the lists glide to their places.
-    fn glide(&mut self) {
-        for _ in 0..40 {
-            std::thread::sleep(Duration::from_millis(8));
-            self.shown.ask(&self.state, &mut self.canvas, |panel, cx| panel.woke(cx));
+    fn keys(&mut self, keys: &[Key]) {
+        keys.iter().for_each(|key| assert_eq!(self.key(*key), Pressed::Done, "{key:?}"));
+    }
+
+    fn press_name(&mut self, name: &str) {
+        let at = self.find(name);
+        self.press(at.x, at.y);
+    }
+
+    fn chosen(&self) -> Vec<String> {
+        self.names().into_iter().filter(|named| named.role == Role::Entry(true)).map(|named| named.name).collect()
+    }
+
+    fn everything_changed(&mut self) {
+        for what in [What::Song, What::Sounds, What::Clips, What::Notes, What::Weather, What::Desks, What::Day, What::Settings] {
+            self.shown.ask(&self.state, &mut self.canvas, |panel, cx| panel.changed(what, cx));
         }
     }
 
@@ -96,70 +111,175 @@ impl Table {
     }
 }
 
-#[test]
-fn every_state_can_be_painted() {
-    let _turn = words::speak(Language::Korean);
-    for width in [1080.0, 1280.0, 1600.0, 2560.0] {
-        let mut table = Table::new(Part::Usual, width);
-        table.paint();
-        table.state.sounds.muted = true;
-        table.state.song.iter_mut().for_each(|song| (song.length, song.cover) = (Duration::ZERO, None));
-        table.state.weather.iter_mut().for_each(|weather| weather.hours.truncate(1));
-        table.paint();
-        table.state.weather = None;
-        table.paint();
-        table.state.settings.city = None;
-        (table.state.song, table.state.sounds) = (None, Default::default());
-        table.state.clips.clear();
-        (table.state.notes.todos, table.state.notes.plans) = (Vec::new(), Vec::new());
-        table.shown.ask(&table.state, &mut table.canvas, |panel, cx| panel.changed(What::Settings, cx));
-        table.paint();
-        assert!(table.names().iter().any(|named| named.name.trim() == words::pick_city()));
+const SECTIONS: [Section; 7] = Section::ALL;
+
+/// Opens each section with its key and does something there.
+fn in_every_section(table: &mut Table, mut act: impl FnMut(&mut Table, Section)) {
+    for section in SECTIONS {
+        let digit = char::from(b'1' + section.index() as u8);
+        let mods = Mods { ctrl: true, ..Mods::default() };
+        table.shown.key(&table.state, &mut table.canvas, Key::Letter(digit), mods);
+        table.settle();
+        assert!(table.chosen().contains(&section.name().to_owned()), "{section:?}");
+        act(table, section);
     }
 }
 
 #[test]
-fn tab_goes_through_all_sections() {
+fn every_state_can_be_painted_in_every_size() {
     let _turn = words::speak(Language::Korean);
-    let mut table = Table::new(Part::Usual, 1600.0);
-    let near = |table: &mut Table| {
-        table.key(Key::Tab);
-        table.paint();
+    for (width, height) in [(1600.0, 900.0), (1280.0, 720.0), (1000.0, 560.0), (800.0, 480.0)] {
+        let mut table = Table::new(Part::Usual, width, height);
+        in_every_section(&mut table, |table, _| table.paint());
+        table.state.sounds.muted = true;
+        table.state.song.iter_mut().for_each(|song| (song.length, song.cover) = (Duration::ZERO, None));
+        if let Some(weather) = &mut table.state.weather {
+            weather.day = None;
+            weather.hours.truncate(1);
+        }
+        table.everything_changed();
+        in_every_section(&mut table, |table, _| table.paint());
+        table.state.weather = None;
+        table.everything_changed();
+        in_every_section(&mut table, |table, _| table.paint());
+        table.state.settings.city = None;
+        (table.state.song, table.state.sounds) = Default::default();
+        table.state.clips.clear();
+        table.state.desks.clear();
+        (table.state.notes.todos, table.state.notes.plans) = Default::default();
+        table.everything_changed();
+        in_every_section(&mut table, |table, _| {
+            table.paint();
+            table.keys(&[Key::Down, Key::Up, Key::Tab]);
+        });
+    }
+}
+
+#[test]
+fn the_keys_reach_everything_and_everything_has_a_name() {
+    for language in [Language::Korean, Language::English] {
+        let _turn = words::speak(language);
+        let mut table = Table::new(Part::Usual, 1600.0, 900.0);
+        for section in SECTIONS {
+            let mut sheet = Sheet { section, ..Sheet::default() };
+            table.shown.ask(&table.state, &mut table.canvas, |_, cx| sheet.layers(cx));
+            let view = table.shown.view(&table.state);
+            for place in &sheet.places {
+                let name = sheet.name(&place.spot, &view);
+                assert!(name.is_some_and(|(name, _)| !name.trim().is_empty()), "{:?} has no name", place.spot);
+            }
+            // Within a part the arrows go from each place to each other one.
+            for zone in sheet.zones() {
+                // The box of a task lies on its row and is ticked with Space.
+                let is_mine = |place: &places::Place, zone| {
+                    place.zone == zone && !place.seen.is_empty() && !matches!(place.spot, Spot::Tick(_))
+                };
+                let mine: Vec<places::Place> = sheet.places.iter().filter(|place| is_mine(place, *zone)).cloned().collect();
+                let Some(first) = sheet.first_of(*zone) else { continue };
+                let mut reached = vec![first];
+                let mut index = 0;
+                while index < reached.len() {
+                    let area = sheet.area_of(&reached[index]).unwrap();
+                    for way in [Way::Left, Way::Right, Way::Up, Way::Down] {
+                        let others = mine.iter().filter(|place| place.spot != reached[index]);
+                        if let Some(next) = places::next(others, area, way).filter(|next| !reached.contains(&next.spot)) {
+                            reached.push(next.spot.clone());
+                        }
+                    }
+                    index += 1;
+                }
+                let missing: Vec<&Spot> = mine.iter().map(|place| &place.spot).filter(|spot| !reached.contains(spot)).collect();
+                assert!(missing.is_empty(), "{section:?} {zone:?} {missing:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_outline_follows_the_choice_and_the_list() {
+    let _turn = words::speak(Language::Korean);
+    let mut table = Table::new(Part::Usual, 1600.0, 900.0);
+    let clip = table.state.clips[1].clone();
+    let more = (1..40).map(|number| crate::state::Clip { id: 1000 + number, ..clip.clone() });
+    table.state.clips.extend(more);
+    let mut sheet = Sheet { section: Section::Clips, ..Sheet::default() };
+    let mut ask = |act: &mut dyn FnMut(&mut Sheet, &mut Cx)| {
+        table.shown.ask(&table.state, &mut table.canvas, |_, cx| act(&mut sheet, cx));
     };
-    (0..5).for_each(|_| near(&mut table));
+    let band = |sheet: &Sheet| sheet.vine.entry_band().unwrap();
+    ask(&mut |sheet, cx| {
+        sheet.layers(cx);
+        assert_eq!(band(sheet), (INSET, 38.0));
+        sheet.answer(Key::Down, Mods::default(), cx);
+        assert!(band(sheet).0 < 40.0 && sheet.vine.is_moving());
+    });
+    std::thread::sleep(Duration::from_millis(16));
+    ask(&mut |sheet, cx| {
+        sheet.keep_time(cx);
+        assert!(band(sheet).0 > INSET && band(sheet).0 < 40.0 + INSET);
+        sheet.answer(Key::End, Mods::default(), cx);
+    });
+    for _ in 0..60 {
+        std::thread::sleep(Duration::from_millis(8));
+        ask(&mut |sheet, cx| sheet.keep_time(cx));
+    }
+    ask(&mut |sheet, _| {
+        let last = sheet.entries.len() as f32 - 1.0;
+        assert_eq!((band(sheet).0, sheet.list.at), (last * 40.0 + INSET, sheet.list.most));
+        assert!(!sheet.vine.is_moving() && sheet.list.most > 0.0);
+    });
+}
+
+#[test]
+fn the_bar_opens_the_part_it_names() {
+    let _turn = words::speak(Language::Korean);
+    let parts = [
+        (Part::Usual, Section::Glance),
+        (Part::Clips, Section::Clips),
+        (Part::Notes, Section::Notes),
+        (Part::Calendar, Section::Plans),
+        (Part::Weather, Section::Sky),
+        (Part::Desks, Section::Desks),
+    ];
+    for (part, section) in parts {
+        let table = Table::new(part, 1600.0, 900.0);
+        assert_eq!(table.chosen()[0], section.name(), "{part:?}");
+    }
+}
+
+#[test]
+fn escape_goes_back_one_step_after_the_other() {
+    let _turn = words::speak(Language::Korean);
+    let mut table = Table::new(Part::Notes, 1600.0, 900.0);
+    table.write("화분");
+    // First the line is empty, then the keys are in the list, then everything is there at a glance.
+    table.keys(&[Key::Escape, Key::Escape]);
+    assert!(table.shown.caret().is_none());
+    assert_eq!(table.chosen()[0], Section::Notes.name());
+    table.keys(&[Key::Escape]);
+    assert_eq!(table.chosen()[0], Section::Glance.name());
     assert_eq!(table.key(Key::Escape), Pressed::Leave);
 }
 
 #[test]
-fn arrows_reach_everything_that_can_be_seen() {
+fn a_part_opens_when_it_is_pressed_and_the_pane_stays() {
     let _turn = words::speak(Language::Korean);
-    let mut table = Table::new(Part::Usual, 1600.0);
-    let mut sheet = Sheet::default();
-    let view = table.shown.view(&table.state);
-    sheet.lay(&mut table.canvas, &view);
-    let seen: Vec<Spot> = sheet.places.iter().map(|place| place.spot.clone()).collect();
-    let mut reached = vec![sheet.first_of(Section::Weather).unwrap()];
-    let mut index = 0;
-    while index < reached.len() {
-        let area = sheet.place_of(&reached[index]).unwrap().area;
-        for way in [Way::Left, Way::Right, Way::Up, Way::Down] {
-            if let Some(next) = places::next(&sheet.places, area, way).filter(|next| !reached.contains(&next.spot)) {
-                reached.push(next.spot.clone());
-            }
-        }
-        index += 1;
-    }
-    let missing: Vec<&Spot> = seen.iter().filter(|spot| !reached.contains(spot)).collect();
-    assert!(missing.is_empty(), "{missing:?}");
-    for spot in &seen {
-        assert!(sheet.name(spot, &view).is_some_and(|(name, _)| !name.trim().is_empty()), "{spot:?} has no name");
-    }
+    let mut table = Table::new(Part::Usual, 1600.0, 900.0);
+    let area = table.shown.area;
+    table.press_name("클립보드 열기");
+    assert_eq!(
+        table.chosen(),
+        ["클립보드".to_owned(), format!("모두 {}", table.state.clips.len()), table.state.clips[0].title.clone()]
+    );
+    table.press_name("지금 한눈에");
+    assert_eq!(table.chosen()[0], "지금 한눈에");
+    assert_eq!(table.shown.area, area);
 }
 
 #[test]
-fn tasks_are_written_ticked_and_removed() {
+fn tasks_are_written_changed_ticked_and_removed() {
     let _turn = words::speak(Language::Korean);
-    let mut table = Table::new(Part::Notes, 1600.0);
+    let mut table = Table::new(Part::Notes, 1600.0, 900.0);
     let count = table.state.notes.todos.len();
     // The first word comes from the Korean input method, syllable by syllable.
     assert!(table.shown.compose(&table.state, &mut table.canvas, "화"));
@@ -167,59 +287,107 @@ fn tasks_are_written_ticked_and_removed() {
     assert!(table.shown.compose(&table.state, &mut table.canvas, "화부"));
     assert!(table.shown.commit(&table.state, &mut table.canvas, "화분"));
     table.write(" 옮기기");
-    table.key(Key::Enter);
+    table.keys(&[Key::Enter]);
     assert_eq!(table.state.notes.todos.len(), count + 1);
-    table.glide();
-    let at = table.find("화분 옮기기");
-    table.press(at.x, at.y);
-    assert!(table.state.notes.todos.last().unwrap().done);
-    table.point(Pointer::Move(at));
-    let at = table.find("지우기 화분 옮기기");
-    table.press(at.x, at.y);
+    assert!(table.chosen().contains(&"화분 옮기기".to_owned()));
+    let last = |table: &Table| table.state.notes.todos.iter().max_by_key(|todo| todo.id).unwrap().clone();
+
+    // From the line to the row, and into its words.
+    table.keys(&[Key::Down, Key::Enter, Key::End]);
+    table.write(" 둘");
+    table.keys(&[Key::Enter]);
+    assert_eq!(last(&table).text, "화분 옮기기 둘");
+    table.keys(&[Key::Enter]);
+    table.write("아니");
+    table.keys(&[Key::Escape]);
+    assert_eq!(last(&table).text, "화분 옮기기 둘");
+
+    table.keys(&[Key::Space]);
+    assert!(last(&table).done);
+    table.press_name("끝낸 일");
+    table.keys(&[Key::End]);
+    assert!(table.chosen().contains(&"화분 옮기기 둘".to_owned()));
+    table.keys(&[Key::Delete]);
     assert_eq!(table.state.notes.todos.len(), count);
 }
 
 #[test]
-fn appointments_are_written_on_the_shown_day() {
+fn appointments_are_written_changed_and_removed() {
     let _turn = words::speak(Language::Korean);
-    let mut table = Table::new(Part::Calendar, 1600.0);
+    let mut table = Table::new(Part::Calendar, 1600.0, 900.0);
     let count = table.state.notes.plans.len();
-    let at = table.find("12월 26일");
-    table.press(at.x, at.y);
-    let at = table.find("일정 적기");
-    table.press(at.x, at.y);
+    table.press_name("12월 26일");
+    table.press_name("일정 적기");
     table.write("오후 3시 온실 회의");
-    table.key(Key::Enter);
+    table.keys(&[Key::Enter]);
+    let plan = |table: &Table| table.state.notes.plans.iter().find(|plan| plan.title == "온실 회의").cloned();
+    assert_eq!(plan(&table).map(|plan| (plan.date.day, plan.begin)), Some((26, Some(900))));
+
+    // A time that says nothing is asked for again, and Escape leaves everything as it was.
+    table.keys(&[Key::Down, Key::Enter, Key::Tab]);
+    let all = Mods { ctrl: true, ..Mods::default() };
+    table.shown.key(&table.state, &mut table.canvas, Key::Letter('A'), all);
+    table.write("언젠가");
+    table.keys(&[Key::Enter]);
+    assert!(table.shown.caret().is_some() && plan(&table).unwrap().begin == Some(900));
+    table.shown.key(&table.state, &mut table.canvas, Key::Letter('A'), all);
+    table.write("12월 28일 오후 5시");
+    table.keys(&[Key::Enter]);
+    assert_eq!(plan(&table).map(|plan| (plan.date.day, plan.begin)), Some((28, Some(1020))));
     assert_eq!(table.state.notes.plans.len(), count + 1);
-    let plan = table.state.notes.plans.iter().find(|plan| plan.title == "온실 회의").unwrap();
-    assert_eq!((plan.date.day, plan.begin), (26, Some(900)));
-    // Escape clears the line first and folds the sheet up after that.
-    table.write("또");
-    assert_eq!(table.key(Key::Escape), Pressed::Done);
-    assert_eq!(table.key(Key::Escape), Pressed::Leave);
+    assert!(table.chosen().contains(&"온실 회의".to_owned()));
+    table.keys(&[Key::Delete]);
+    assert_eq!((plan(&table), table.state.notes.plans.len()), (None, count));
 }
 
 #[test]
-fn a_copied_piece_is_copied_again_and_kept() {
+fn a_copied_piece_is_copied_again_kept_and_removed() {
     let _turn = words::speak(Language::Korean);
-    let mut table = Table::new(Part::Clips, 1600.0);
+    let mut table = Table::new(Part::Clips, 1600.0, 900.0);
     let clip = table.state.clips.iter().find(|clip| !clip.pinned).unwrap().clone();
-    let at = table.find(&format!("{} {}", clips::kind_name(&clip.kind), clip.title));
-    table.press(at.x, at.y);
+    table.press_name(&clip.title);
+    assert!(!table.sent.iter().any(|command| matches!(command, Command::CopyAgain(_))));
+    table.keys(&[Key::Enter]);
     assert!(table.sent.iter().any(|command| matches!(command, Command::CopyAgain(id) if *id == clip.id)));
-    let at = table.find(&format!("{} {}", words::pin(), clip.title));
-    table.press(at.x, at.y);
+    table.press_name("고정하기");
     assert!(table.state.clips.iter().any(|known| known.id == clip.id && known.pinned));
+    table.press_name("삭제");
+    assert!(!table.state.clips.iter().any(|known| known.id == clip.id));
+    // The next piece has taken its place.
+    assert_eq!(table.chosen().len(), 3);
 }
 
 #[test]
 fn the_song_is_sought_when_the_slider_is_let_go() {
     let _turn = words::speak(Language::Korean);
-    let mut table = Table::new(Part::Music, 1600.0);
-    let at = table.find("재생 위치");
-    table.point(Pointer::Down(at, Button::Left, 1));
-    table.point(Pointer::Move(Point { x: at.x + 40.0, ..at }));
-    assert!(!table.sent.iter().any(|command| matches!(command, Command::Media(_))));
-    table.point(Pointer::Up(Point { x: at.x + 40.0, ..at }, Button::Left));
-    assert_eq!(table.sent.iter().filter(|command| matches!(command, Command::Media(MediaWish::Seek(_)))).count(), 1);
+    for part in [Part::Usual, Part::Clips] {
+        let mut table = Table::new(part, 1600.0, 900.0);
+        let at = table.find("재생 위치");
+        table.point(Pointer::Down(at, Button::Left, 1));
+        table.point(Pointer::Move(Point { x: at.x + 40.0, ..at }));
+        assert!(!table.sent.iter().any(|command| matches!(command, Command::Media(_))));
+        table.point(Pointer::Up(Point { x: at.x + 40.0, ..at }, Button::Left));
+        let sought = |command: &&Command| matches!(command, Command::Media(tsuta_shell::system::media::MediaWish::Seek(_)));
+        assert_eq!(table.sent.iter().filter(sought).count(), 1);
+    }
+}
+
+#[test]
+fn the_buttons_do_what_they_say() {
+    let _turn = words::speak(Language::Korean);
+    let mut table = Table::new(Part::Usual, 1600.0, 900.0);
+    in_every_section(&mut table, |table, section| {
+        let mut sheet = Sheet { section, ..Sheet::default() };
+        table.shown.ask(&table.state, &mut table.canvas, |_, cx| {
+            sheet.layers(cx);
+            let deeds = sheet.deeds(&cx.view);
+            assert_eq!(deeds.iter().filter(|(_, button)| button.main).count(), usize::from(section != Section::Glance));
+            for (deed, _) in deeds.into_iter().filter(|(deed, _)| *deed != Deed::Edit) {
+                cx.orders.commands.clear();
+                sheet.do_deed(deed, cx);
+                assert!(!cx.orders.commands.is_empty(), "{section:?} {deed:?}");
+            }
+            cx.orders.commands.clear();
+        });
+    });
 }
