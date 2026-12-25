@@ -68,6 +68,7 @@ pub enum Command {
     Copy,
     Paste,
     CopyPath,
+    Gather,
     Rename,
     Recycle,
     DeleteForever,
@@ -138,6 +139,7 @@ pub enum Command {
 /// Everything that reacts to the mouse.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
+    Names(crate::names::Button),
     /// Covers what lies below it.
     Blank,
     /// Outside of an open menu or panel.
@@ -330,6 +332,7 @@ impl Context {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Purpose {
+    Names,
     Path,
     Find,
     Rename {
@@ -377,6 +380,7 @@ pub struct Menu {
 }
 
 pub enum Dialog {
+    Held(Box<crate::held::Held>),
     Delete {
         items: Vec<actions::Doomed>,
         no_bin: bool,
@@ -397,7 +401,8 @@ impl Dialog {
     fn first_button(&self) -> usize {
         match self {
             Dialog::Conflict { .. } | Dialog::Delete { no_bin: true, .. } => 1,
-            Dialog::Delete { .. } | Dialog::Failures(_) | Dialog::Leave => 0,
+            Dialog::Held(h) if !h.enabled(0) => self.last_button(),
+            Dialog::Held(_) | Dialog::Delete { .. } | Dialog::Failures(_) | Dialog::Leave => 0,
         }
     }
 
@@ -408,6 +413,7 @@ impl Dialog {
             Dialog::Leave => 2,
             Dialog::Delete { .. } => 1,
             Dialog::Failures(_) => 0,
+            Dialog::Held(h) => h.labels().len() - 1,
         }
     }
 }
@@ -451,6 +457,7 @@ impl Job {
 /// What was asked of the write engine, for telling and showing the result.
 #[derive(Default)]
 pub struct Asked {
+    pub retry: Option<actions::Request>,
     pub count: usize,
     pub renamed: Option<PathBuf>,
     pub rename_after: bool,
@@ -688,6 +695,9 @@ pub struct App {
     pub subject: Subject,
     pub find: Option<Find>,
     pub editing: Option<Editing>,
+    pub batch: Option<Box<crate::names::Names>>,
+    pub(crate) win: crate::companion::Reports,
+    pub(crate) spoken: Option<Vec<crate::aloud::Named>>,
     /// How many fields there were so far.
     pub fields: u64,
     pub looking: Option<Looking>,
@@ -757,19 +767,24 @@ impl App {
         App::begin(engine, settings, start, None, now)
     }
 
-    pub fn begin(
+    pub fn begin(engine: Engine, settings: Settings, start: Option<PathBuf>, choosing: Option<Choosing>, now: Instant) -> App {
+        Self::with_tags(engine, settings, start, choosing, now, None)
+    }
+
+    pub(crate) fn with_tags(
         mut engine: Engine,
         settings: Settings,
         start: Option<PathBuf>,
         choosing: Option<Choosing>,
         now: Instant,
-    ) -> App {
+        tags: Option<Tags>,
+    ) -> Self {
         let language = settings.language.unwrap_or_else(trellis_words::Language::windows);
         if language != trellis_words::Language::current() {
             language.select();
             engine.files.refresh_drives();
         }
-        let tags = Tags::load(&mut engine.store);
+        let tags = tags.unwrap_or_else(|| Tags::load(&mut engine.store));
         let mut app = App {
             engine,
             settings,
@@ -806,6 +821,9 @@ impl App {
             subject: Subject::default(),
             find: None,
             editing: None,
+            batch: None,
+            win: Default::default(),
+            spoken: None,
             fields: 0,
             looking: None,
             line: None,
@@ -985,8 +1003,9 @@ impl App {
 
     /// A question is open or a name is half typed, so what is shown has to stay.
     pub fn is_occupied(&self) -> bool {
-        let naming =
-            |editing: &Editing| matches!(editing.purpose, Purpose::Rename { .. } | Purpose::Favorite(_) | Purpose::Tag { .. });
+        let naming = |editing: &Editing| {
+            matches!(editing.purpose, Purpose::Names | Purpose::Rename { .. } | Purpose::Favorite(_) | Purpose::Tag { .. })
+        };
         !self.dialogs.is_empty() || self.editing.as_ref().is_some_and(naming)
     }
 
@@ -1171,6 +1190,31 @@ impl App {
             self.dirty = true;
             match event {
                 Event::Files(event) => self.files_event(event),
+                Event::Names { field, pattern, plan } => self.names_checked(field, pattern, plan),
+                Event::Holders(retry, holders) if !holders.is_empty() => {
+                    self.ask_user(Dialog::Held(Box::new(crate::held::Held::new(*retry, holders))))
+                }
+                Event::Holders(_, _) => (),
+                Event::Waiting(id, wait) => self.waiting_for(id, wait.0),
+                Event::Released(id, release) => self.released(id, release),
+                Event::Changed(id) => {
+                    if let Some(index) = self.dialogs.iter().position(|d| matches!(d,Dialog::Held(h) if h.retry.id==id)) {
+                        self.dialogs.remove(index);
+                        if index == 0 {
+                            self.next_dialog();
+                        }
+                        self.say(words().changed, None, true);
+                    }
+                }
+                Event::NoWindow(id, process) => {
+                    if let Some(Dialog::Held(held)) = self.dialogs.front_mut()
+                        && held.retry.id == id
+                        && held.holder().process == process
+                        && held.waiting.is_none()
+                    {
+                        held.message = Some(words().no_window);
+                    }
+                }
                 Event::Actions(actions::ActionEvent::Status(status)) => self.action_status(status),
                 Event::Actions(actions::ActionEvent::UndoAvailable(next)) => {
                     self.undo = next;
@@ -1400,6 +1444,16 @@ impl App {
         if !self.asked.contains_key(&id) {
             return;
         }
+        self.win.status(&status, self.now);
+        // A reserved deed is temporarily absent from history. Its own final
+        // status tells us whether it was taken back, even when other jobs finish first.
+        if ended
+            && self.win.connected()
+            && (status.undoes.is_some() || !self.asked.iter().any(|(work, asked)| *work != id && asked.undoes.is_some()))
+        {
+            let success = status.failures.is_empty() && status.state == actions::ActionState::Finished;
+            self.win.history(self.engine.actions.history(), status.undoes.map(|id| (id, success)));
+        }
         if !matches!(status.state, actions::ActionState::Asking(_)) {
             let obsolete = |dialog: &Dialog| matches!(dialog, Dialog::Conflict { id: asked, .. } if *asked == id);
             let in_front = self.dialogs.front().is_some_and(obsolete);
@@ -1432,6 +1486,9 @@ impl App {
     fn action_ended(&mut self, status: actions::ActionStatus, quick: bool) {
         let mut asked = self.asked.remove(&status.id).unwrap_or_default();
         let count = asked.count.max(status.results.len()).max(1);
+        if let Some(retry) = crate::held::Retry::of(&status, &mut asked) {
+            self.find_holder(retry);
+        }
         if let (Some(old), Some(new)) = (&asked.renamed, status.results.first()) {
             self.follow_rename(old, new);
         }
@@ -1531,6 +1588,7 @@ impl App {
                 };
                 self.say(text, None, false);
             }
+            Rename if count > 1 => self.say((words().renamed_many)(count as u64), undo, false),
             Rename | NewFolder => {}
         }
     }

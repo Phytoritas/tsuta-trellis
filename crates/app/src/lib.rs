@@ -4,16 +4,20 @@
 
 pub use tsuta_ui::{canvas, geometry, glass, graphics, icons, store, text_field, theme};
 
+mod aloud;
 pub mod app;
 pub mod band;
 pub mod choosing;
 pub mod commands;
+mod companion;
 pub mod engine;
 pub mod format;
 pub mod goal;
+pub mod held;
 pub mod input;
 pub mod lines;
 pub mod model;
+pub mod names;
 pub mod paper;
 pub mod settings;
 pub mod sheet;

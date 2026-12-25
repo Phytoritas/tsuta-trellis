@@ -18,11 +18,27 @@ pub const WM_RESULTS: u32 = WM_APP + 1;
 /// So many questions to the world outside may wait for an answer at the same time.
 const QUESTIONS: usize = 8;
 
+pub struct Waiting(pub trellis_actions::locks::Waiting);
+impl std::fmt::Debug for Waiting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Waiting")
+    }
+}
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)] // Never many at the same time, and the app takes them by value.
 pub enum Event {
     Files(FilesEvent),
     Actions(ActionEvent),
+    Names {
+        field: u64,
+        pattern: trellis_actions::naming::Pattern,
+        plan: Vec<trellis_actions::naming::Planned>,
+    },
+    Holders(Box<crate::held::Retry>, Vec<trellis_actions::locks::Holder>),
+    Waiting(trellis_actions::api::ActionId, Waiting),
+    Released(trellis_actions::api::ActionId, trellis_actions::locks::Release),
+    NoWindow(trellis_actions::api::ActionId, u32),
+    Changed(trellis_actions::api::ActionId),
     LookedUp(LookedUp),
     /// The files on the clipboard, for a folder.
     Pasted {

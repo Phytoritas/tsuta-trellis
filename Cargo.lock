@@ -2694,8 +2694,10 @@ dependencies = [
  "trellis-actions",
  "trellis-files",
  "trellis-words",
+ "tsuta-shell",
  "tsuta-ui",
  "windows",
+ "windows-core 0.101.0",
  "windows-numerics",
  "winresource",
 ]

@@ -227,6 +227,29 @@ impl Stage {
             "open" if self.film.is_some() => return self.run("row", value),
             "open" => self.open(value),
             "visit" => self.app.open_at(value, None),
+            // A fictitious holder for pictures. Never asks a real program to close.
+            "held" => {
+                use trellis_actions::{api, locks};
+                use tsuta_trellis::held::{Held, Retry};
+                let paths = self.app.context().expect("column").paths();
+                let retry = Retry {
+                    id: api::ActionId(0),
+                    request: api::Request::Recycle { paths: paths.clone() },
+                    paths,
+                    deleted: Vec::new(),
+                    renamed: None,
+                };
+                let holder = locks::Holder {
+                    name: "Word".into(),
+                    process: 0,
+                    started: 0,
+                    program: Some(value.into()),
+                    windows: vec![locks::Window { handle: 0, title: String::new() }],
+                    sure: true,
+                    own: false,
+                };
+                self.app.ask_user(tsuta_trellis::app::Dialog::Held(Box::new(Held::new(retry, vec![holder]))));
+            }
             // Files held over a place, given as the path of one of them.
             "hold" => {
                 let mut parts = value.splitn(3, ',');

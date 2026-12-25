@@ -47,6 +47,8 @@ pub enum FromTrellis {
     Done(Deed),
     /// A deed was taken back, by whomever, or can no longer be.
     Undone { deed: u64, worked: bool },
+    /// Adds a selection to the drawer, leaving all originals in place.
+    Gather { paths: Vec<PathBuf> },
     #[serde(other)]
     Unknown,
 }

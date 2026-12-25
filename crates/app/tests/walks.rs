@@ -954,6 +954,154 @@ fn only_a_chosen_file_gets_another_name() {
 }
 
 #[test]
+fn all_the_new_names_are_checked_before_one_action_and_one_undo() {
+    let mut walk = Walk::new("all-names", &["a.txt", "b.txt", "trial 010.txt"]);
+    walk.click(0, "a.txt", NONE);
+    walk.click(0, "b.txt", CTRL);
+    walk.key(VK_F2, NONE);
+    walk.letters("trial 009");
+    walk.until("collision", |app| app.batch.as_ref().is_some_and(|names| names.problem == Some(1)));
+    walk.key(VK_RETURN, NONE);
+    assert!(walk.path("a.txt").exists());
+    assert!(!walk.path("trial 009.txt").exists());
+    walk.key(VK_A, CTRL);
+    walk.letters("관찰 009");
+    walk.until("preview", |app| app.batch.as_ref().is_some_and(|names| names.valid()));
+    let plan = &walk.app.batch.as_ref().unwrap().plan;
+    assert_eq!(plan[0].name, "관찰 009.txt");
+    assert_eq!(plan[1].name, "관찰 010.txt");
+    assert!(walk.path("a.txt").exists());
+    walk.key(VK_RETURN, NONE);
+    walk.until("both renames", |app| app.asked.is_empty());
+    assert!(walk.path("관찰 009.txt").exists());
+    assert!(walk.path("관찰 010.txt").exists());
+    assert_eq!(walk.app.engine.actions.history().len(), 1);
+    walk.key(VK_Z, CTRL);
+    walk.until("undo", |app| app.asked.is_empty());
+    assert!(walk.path("a.txt").exists());
+    assert!(walk.path("b.txt").exists());
+    assert!(walk.path("trial 010.txt").exists());
+}
+
+#[test]
+fn replace_moves_between_fields_and_never_applies_on_escape() {
+    let mut walk = Walk::new("replace-names", &["one-a.txt", "one-b.txt"]);
+    walk.key(VK_A, CTRL);
+    walk.key(VK_F2, NONE);
+    walk.key(VK_R, CTRL);
+    walk.letters("one");
+    walk.key(VK_TAB, NONE);
+    walk.letters("two");
+    walk.until("replacement", |app| app.batch.as_ref().is_some_and(|n| n.valid() && n.plan[1].name == "two-b.txt"));
+    walk.key(VK_E, CTRL);
+    assert!(!walk.app.batch.as_ref().unwrap().keep);
+    walk.key(VK_ESCAPE, NONE);
+    assert!(walk.app.batch.is_none() && walk.app.editing.is_none());
+    assert!(walk.path("one-a.txt").exists());
+    assert!(walk.path("one-b.txt").exists());
+}
+
+#[test]
+fn a_closed_file_is_renamed_only_after_release_and_never_after_cancel() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::sync::atomic::AtomicBool;
+    use trellis_actions::locks::Release;
+
+    let mut walk = Walk::new("held-name", &["draft.txt"]);
+    let original = walk.path("draft.txt");
+    let changed = walk.path("complete.txt");
+    let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&original).unwrap();
+    let request = actions::Request::Rename { path: original.clone(), name: "complete.txt".into() };
+    walk.app.ask(request.clone(), Asked::default());
+    walk.until("owner of the file", |app| matches!(app.dialogs.front(), Some(Dialog::Held(_))));
+    let Some(Dialog::Held(dialog)) = walk.app.dialogs.front_mut() else { unreachable!() };
+    assert!(dialog.holders.iter().any(|h| h.own));
+    let id = dialog.retry.id;
+    dialog.waiting = Some(Arc::new(AtomicBool::new(false)));
+    walk.app.events(vec![Event::Released(id, Release::Held)]);
+    assert!(matches!(walk.app.dialogs.front(),Some(Dialog::Held(h)) if h.message.is_some() && h.waiting.is_none()));
+    let last = walk.app.dialogs.front().unwrap().last_button();
+    walk.app.answer(last);
+    walk.app.events(vec![Event::Released(id, Release::Free)]);
+    assert!(walk.app.asked.is_empty() && original.exists());
+    walk.app.ask(request, Asked::default());
+    walk.until("second question", |app| matches!(app.dialogs.front(), Some(Dialog::Held(_))));
+    let Some(Dialog::Held(dialog)) = walk.app.dialogs.front_mut() else { unreachable!() };
+    let id = dialog.retry.id;
+    dialog.waiting = Some(Arc::new(AtomicBool::new(false)));
+    drop(held);
+    walk.app.events(vec![Event::Released(id, Release::Free)]);
+    walk.until("retried rename", |app| app.asked.is_empty());
+    assert!(changed.exists() && !original.exists());
+    assert!(walk.app.dialogs.is_empty());
+}
+
+/// Two processes are needed: Trellis must never ask one of its own windows to close.
+#[test]
+#[ignore = "creates a minimized test window in a child process"]
+fn asking_the_holder_to_close_retries_the_requested_move() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    use windows::core::w;
+    const CHILD: &str = "TRELLIS_WALK_HOLDER";
+    if let Some(folder) = std::env::var_os(CHILD) {
+        let folder = PathBuf::from(folder);
+        assert!(folder.starts_with(env!("CARGO_TARGET_TMPDIR")));
+        let _lock = std::fs::OpenOptions::new().read(true).share_mode(1).open(folder.join("draft.txt")).unwrap();
+        unsafe {
+            let window = CreateWindowExW(
+                WS_EX_NOACTIVATE,
+                w!("STATIC"),
+                w!("draft.txt - Trellis test holder"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                420,
+                140,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let _ = ShowWindow(window, SW_SHOWMINNOACTIVE);
+            assert!(IsIconic(window).as_bool());
+            assert_ne!(SetTimer(Some(window), 1, 20000, None), 0);
+            std::fs::write(folder.join("ready"), b"").unwrap();
+            let mut message = MSG::default();
+            while GetMessageW(&mut message, None, 0, 0).as_bool() {
+                if message.hwnd == window && matches!(message.message, WM_CLOSE | WM_TIMER) {
+                    DestroyWindow(window).unwrap();
+                    assert_eq!(message.message, WM_CLOSE);
+                    return;
+                }
+                DispatchMessageW(&message);
+            }
+        }
+        panic!("holder did not see WM_CLOSE");
+    }
+    let mut walk = Walk::new("real-holder", &["draft.txt", "into\\"]);
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "asking_the_holder_to_close_retries_the_requested_move"])
+        .env(CHILD, &walk.folder)
+        .spawn()
+        .unwrap();
+    let ready = walk.path("ready");
+    walk.until("minimized holder", |_| ready.exists());
+    let source = walk.path("draft.txt");
+    let destination = walk.path("into");
+    walk.app.ask(actions::Request::Move { sources: vec![source.clone()], into: destination.clone() }, Asked::default());
+    walk.until("holder of move source", |app| matches!(app.dialogs.front(), Some(Dialog::Held(_))));
+    let Some(Dialog::Held(dialog)) = walk.app.dialogs.front() else { unreachable!() };
+    assert_eq!(dialog.holder().process, child.id());
+    assert!(dialog.enabled(1));
+    walk.app.answer(1);
+    walk.until("automatically retried move", |app| app.dialogs.is_empty() && app.asked.is_empty());
+    assert!(child.wait().unwrap().success());
+    assert!(destination.join("draft.txt").exists() && !source.exists());
+}
+
+#[test]
 fn a_half_typed_name_is_kept_when_going_elsewhere() {
     let mut walk = Walk::new("elsewhere", &["폴더\\b.txt", "a.txt"]);
     let inner = walk.path("폴더");

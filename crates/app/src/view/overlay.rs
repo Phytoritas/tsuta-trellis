@@ -14,7 +14,7 @@ const TEXT: Style = Style::new(13.5, Weight::Medium);
 
 impl App {
     /// The ground of everything that floats.
-    fn paint_card(&mut self, canvas: &mut Canvas, frost: Option<Frost>, area: Rect, radius: f32, spread: f32) {
+    pub(super) fn paint_card(&mut self, canvas: &mut Canvas, frost: Option<Frost>, area: Rect, radius: f32, spread: f32) {
         let theme = self.theme;
         canvas.shadow(area, radius, spread, theme.shadow.alpha(if theme.dark { 0.6 } else { 0.3 }));
         match frost {
@@ -304,6 +304,7 @@ impl App {
                 };
                 self.paint_question(canvas, &title, &text, &[(words().delete_forever, true), (words().cancel, false)]);
             }
+            Dialog::Held(_) => self.paint_held(canvas),
             Dialog::Failures(failures) => {
                 let lines: Vec<String> = failures
                     .iter()
