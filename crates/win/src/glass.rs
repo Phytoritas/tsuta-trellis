@@ -8,6 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, Once, PoisonError};
 use trellis_actions::window::clipboard_text;
+use tsuta_shell::system::clipboard::{Content, Destination, drag};
 use tsuta_shell::{Rect as Pixels, WindowId};
 use tsuta_ui::canvas::{Canvas, Shape};
 use tsuta_ui::geometry::{Point, Rect};
@@ -259,17 +260,31 @@ fn composition(window: HWND, part: IME_COMPOSITION_STRING) -> String {
     }
 }
 
-/// The list of Chinese characters opens at the caret.
-pub fn place_input_method(window: HWND, caret: Rect, scale: f32) {
-    let pixels = |length: f32| (length * scale) as i32;
+fn input_area(caret: Rect, scale: f32) -> (POINT, RECT) {
+    let pixels = |length: f32| (length * scale).round() as i32;
     let at = POINT { x: pixels(caret.x), y: pixels(caret.y) };
-    let line = RECT { left: at.x, top: at.y, right: at.x + 2, bottom: pixels(caret.bottom()) };
+    let line = RECT { left: at.x, top: at.y, right: pixels(caret.right()).max(at.x + 1), bottom: pixels(caret.bottom()) };
+    (at, line)
+}
+
+/// The candidate window excludes the text at the caret, in physical client pixels.
+fn place_input_method(window: HWND, caret: Rect, scale: f32) {
+    let (at, line) = input_area(caret, scale);
     unsafe {
         let input = ImmGetContext(window);
         let _ = ImmSetCompositionWindow(input, &COMPOSITIONFORM { dwStyle: CFS_POINT, ptCurrentPos: at, rcArea: line });
         let list = CANDIDATEFORM { dwIndex: 0, dwStyle: CFS_EXCLUDE, ptCurrentPos: at, rcArea: line };
         let _ = ImmSetCandidateWindow(input, &list);
         let _ = ImmReleaseContext(window, input);
+    }
+}
+
+#[test]
+fn candidates_follow_the_caret_in_client_pixels() {
+    for (scale, x, y, bottom) in [(1.0, 21, 15, 33), (1.25, 26, 18, 41), (1.5, 31, 22, 49), (2.0, 41, 29, 65)] {
+        let (at, area) = input_area(Rect::new(20.5, 14.5, 0.25, 18.), scale);
+        assert_eq!((at.x, at.y, area.bottom), (x, y, bottom));
+        assert!(area.right > area.left);
     }
 }
 
@@ -305,6 +320,7 @@ pub fn listener() -> Result<HWND> {
 
 /// What other threads made for a panel.
 pub enum Made {
+    Dropped(Option<(Content, String)>),
     Done(u64, Box<dyn Any + Send>),
     Pasted(u64, String),
 }
@@ -315,23 +331,25 @@ pub struct Glass {
     /// Never takes the keyboard and stays outside the screens, for measuring.
     aside: bool,
     /// Who had the keyboard before one of our screens took it.
-    before: HWND,
+    before: Destination,
 }
 
 pub struct Frame {
     pub window: HWND,
     pub surface: Surface,
+    drops: Option<drag::Registration>,
 }
 
 impl Drop for Frame {
     fn drop(&mut self) {
+        self.drops.take();
         let _ = unsafe { DestroyWindow(self.window) };
     }
 }
 
 impl Glass {
     pub fn new(listener: HWND, aside: bool) -> Glass {
-        Glass { listener, made: Arc::default(), aside, before: HWND::default() }
+        Glass { listener, made: Arc::default(), aside, before: Destination::default() }
     }
 
     pub fn take(&self) -> Vec<Made> {
@@ -377,7 +395,7 @@ impl Frames for Glass {
         let surface = Surface::without_pictures(window, size).inspect_err(|_| {
             let _ = unsafe { DestroyWindow(window) };
         })?;
-        let frame = Frame { window, surface };
+        let frame = Frame { window, surface, drops: None };
         let stage = frame.surface.stage(device)?;
         Ok((frame, stage))
     }
@@ -444,8 +462,8 @@ impl Frames for Glass {
     fn hide(&mut self, frame: &mut Frame) {
         unsafe {
             let had = GetForegroundWindow() == frame.window;
-            if had && !self.before.is_invalid() && IsWindow(Some(self.before)).as_bool() {
-                let _ = SetForegroundWindow(self.before);
+            if had && let Some(before) = self.before.window() {
+                let _ = SetForegroundWindow(before);
             }
             let _ = ShowWindow(frame.window, SW_HIDE);
         }
@@ -458,9 +476,61 @@ impl Frames for Glass {
         unsafe {
             let front = GetForegroundWindow();
             if !is_ours(front) {
-                self.before = front;
+                self.before = Destination::remember(front);
             }
             let _ = SetForegroundWindow(frame.window);
+        }
+    }
+
+    fn take_drops(&mut self, frame: &mut Frame) {
+        if self.aside {
+            return;
+        }
+        let made = self.made.clone();
+        let listener = WindowId::from(self.listener);
+        frame.drops = drag::register(frame.window, move |item| {
+            made.lock().unwrap_or_else(PoisonError::into_inner).push(Made::Dropped(item));
+            let _ = unsafe { PostMessageW(Some(listener.handle()), WM_RESULT, WPARAM(0), LPARAM(0)) };
+        })
+        .ok();
+    }
+
+    fn drag(&mut self, things: Vec<crate::drawer::Thing>) {
+        if self.aside || things.is_empty() {
+            return;
+        }
+        let _ = unsafe { ReleaseCapture() };
+        self.send(move || {
+            let paths = match crate::drawer::sources(&things) {
+                Ok(paths) => paths,
+                Err(_) => return Some(Made::Dropped(None)),
+            };
+            let mut text = None;
+            let mut png = None;
+            if let [item] = things.as_slice() {
+                use crate::drawer::Kind;
+                match item.kind {
+                    Kind::Text => text = std::fs::read_to_string(&paths[0]).ok(),
+                    Kind::Link => text = Some(item.words.clone()),
+                    Kind::Picture
+                        if paths.len() == 1
+                            && paths[0].extension().is_some_and(|e| e.eq_ignore_ascii_case("png"))
+                            && paths[0].metadata().is_ok_and(|m| m.len() <= 160 << 20) =>
+                    {
+                        png = std::fs::read(&paths[0]).ok();
+                    }
+                    _ => {}
+                }
+            }
+            drag::carry(&paths, text.as_deref(), png).err().map(|_| Made::Dropped(None))
+        });
+    }
+    fn recipient(&self) -> Destination {
+        self.before
+    }
+    fn ime(&self, frame: &Frame, caret: Rect, scale: f32) {
+        if !self.aside && unsafe { GetForegroundWindow() } == frame.window {
+            place_input_method(frame.window, caret, scale);
         }
     }
 

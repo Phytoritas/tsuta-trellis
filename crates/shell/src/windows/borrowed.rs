@@ -53,6 +53,14 @@ fn value(key: PCWSTR, name: PCWSTR, kind: REG_ROUTINE_FLAGS) -> Vec<u8> {
     bytes
 }
 
+/// Installed or beside Tsuta Win. Call on a worker.
+pub fn trellis_path() -> Option<PathBuf> {
+    let sibling = || {
+        Some(std::env::current_exe().ok()?.with_file_name(TRELLIS)).filter(|path| path.is_file())
+    };
+    installed(TRELLIS).or_else(sibling)
+}
+
 /// Where a program is that told Windows its name.
 fn installed(program: &str) -> Option<PathBuf> {
     let key = wide(format!(

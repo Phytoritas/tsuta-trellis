@@ -1,9 +1,12 @@
 //! The history of the clipboard. What password managers mark as private is never looked at.
 
+pub mod drag;
 mod formats;
 mod history;
 mod kinds;
 mod open;
+mod paste;
+pub use paste::{Destination, Paste};
 
 pub use history::Clip;
 pub use kinds::{Content, CopiedPicture};
@@ -48,6 +51,25 @@ impl Clipboard {
                 keeper.write(content);
             }
         });
+    }
+
+    /// Copies without making a new history entry. Only the original recipient may get the keys.
+    pub fn paste(&self, id: u64, to: Destination, report: impl FnOnce(Paste) + Send + 'static) {
+        self.0.run(move |keeper| {
+            let content = keeper.history.get(id).map(|clip| clip.content.clone());
+            let result = paste::deliver(
+                || content.is_some_and(|content| keeper.put(&content, false)),
+                || to.ready(keeper.window),
+                paste::keys,
+            );
+            report(result);
+        });
+    }
+
+    /// Gives the drawer the full content without touching the system clipboard.
+    pub fn get(&self, id: u64, report: impl FnOnce(Option<Clip>) + Send + 'static) {
+        self.0
+            .run(move |keeper| report(keeper.history.get(id).cloned()));
     }
 
     /// Copies something new, for example letters that were read from a picture.
@@ -158,15 +180,22 @@ impl Keeper {
     }
 
     fn write(&mut self, content: Content) {
+        if self.put(&content, true) {
+            self.history.add(content, None, SystemTime::now());
+            self.tell();
+        }
+    }
+
+    fn put(&self, content: &Content, keep: bool) -> bool {
         // Decoded before the clipboard is opened, for the same reason.
-        let bitmap = match &content {
+        let bitmap = match content {
             Content::Picture(picture) => Picture::decode(&picture.file, u32::MAX).ok(),
             _ => None,
         };
         let Some(opened) = Opened::new(self.window) else {
-            return;
+            return false;
         };
-        let written = opened.empty().and_then(|()| match &content {
+        let written = opened.empty().and_then(|()| match content {
             Content::Text(text)
             | Content::Colour { text, .. }
             | Content::Link { address: text, .. } => opened.put_text(text),
@@ -182,11 +211,11 @@ impl Keeper {
                 })
             }
         });
-        drop(opened);
-        if written.is_ok() {
-            self.history.add(content, None, SystemTime::now());
-            self.tell();
+        if !keep && written.is_ok() {
+            let _ = opened.put(self.formats.history, &0u32.to_le_bytes());
         }
+        drop(opened);
+        written.is_ok()
     }
 }
 

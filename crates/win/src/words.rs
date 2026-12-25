@@ -2,6 +2,14 @@
 //! [either].
 
 use trellis_words::Language;
+
+pub fn paste_copied() -> &'static str {
+    either("붙여넣을 수 없어 클립보드에 복사했어요", "Couldn’t paste. Copied to the clipboard.")
+}
+pub fn copy_failed() -> &'static str {
+    either("클립보드에 복사하지 못했어요", "Couldn’t copy to the clipboard.")
+}
+
 use tsuta_index::{Date, Moment};
 
 /// The text in the language of the program.
@@ -20,6 +28,34 @@ macro_rules! words {
 }
 
 words! {
+    drawer: "모음 서랍", "Drawer";
+    collect: "폴더로 모으기", "Collect in folder";
+    pack: "ZIP으로 묶기", "Create ZIP";
+    empty_drawer: "비우기", "Empty drawer";
+    gather: "서랍에 담기", "Add to drawer";
+    missing_item: "찾을 수 없는 항목이 있어요", "An item is no longer available";
+    gather_failed: "서랍에 담지 못했어요", "Couldn’t add to the drawer";
+    no_space: "디스크에 빈 공간이 부족해요", "Not enough disk space";
+    move_failed: "작업을 마치지 못했어요", "Couldn’t finish the operation";
+    moments: "그때그때", "Moments";
+    received: "받은 파일 제자리로", "File this download";
+    moving: "옮기는 중", "Moving";
+    copying: "복사하는 중", "Copying";
+    packing: "ZIP으로 묶는 중", "Creating ZIP";
+    undoing: "되돌리는 중", "Undoing";
+    recent_deeds: "방금 한 일", "Recent actions";
+    take_back: "되돌리기", "Undo";
+    undo_failed: "지금은 되돌릴 수 없어요", "Can’t undo this now";
+    hold_work: "잠시 멈추기", "Pause";
+    continue_work: "이어서 하기", "Resume";
+    read_screen: "화면에서 글자 뽑기", "Read text on screen";
+    no_letters: "글자가 없어요", "No text found";
+    read_failed: "글자를 읽지 못했어요", "Couldn’t read the text";
+    drop_source: "끌어다 놓은 항목", "Dropped item";
+    drawer_picture: "그림", "Picture";
+    drawer_text: "글", "Text";
+    drawer_link: "링크", "Link";
+
     // The bar.
     start: "한 줄 찾기", "Find in one line";
     weather: "날씨", "Weather";

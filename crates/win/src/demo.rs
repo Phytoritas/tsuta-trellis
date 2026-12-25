@@ -84,6 +84,8 @@ pub fn path_of(name: &str) -> PathBuf {
 pub fn state_of(screen: Option<Screen>, part: Part, dark: bool) -> State {
     let mut state = state(dark);
     match (screen, part) {
+        (Some(Screen::Drawer), _) => drawer(&mut state),
+        (Some(Screen::Moments), _) => moments(&mut state),
         (Some(Screen::Resume), Part::Day) => run(&mut state, &[TRELLIS, "word", "excel", "ppt", "code"]),
         (Some(Screen::Resume), _) => {
             state.now.minute = 542;
@@ -294,6 +296,113 @@ fn clips() -> Vec<Clip> {
     ]
 }
 
+fn drawer(state: &mut State) {
+    use crate::drawer::{Kind, Thing};
+    let now = when::seconds(state.now) as u64;
+    let photos = vec!["오후의 온실.jpg", "어린 모종.jpg", "수확한 열매.jpg"];
+    for (kind, title, from, paths, words) in [
+        (Kind::Picture, "발표용 사진 3장", "온실 폴더에서", photos, ""),
+        (
+            Kind::Text,
+            "그림 2. 아침 두 시간 동안 오르는 잎 온도",
+            "참고 문헌.pdf에서 복사",
+            vec!["잎 온도.txt"],
+            "그림 2. 아침 두 시간 동안 오르는 잎 온도",
+        ),
+        (Kind::File, "12월 온실 기록.xlsx", "관찰 기록 폴더에서", vec!["12월 온실 기록.xlsx"], ""),
+        (Kind::Picture, "기온 그래프", "오후 5:48에 잘라 냄", vec!["기온 그래프.png"], ""),
+        (
+            Kind::Link,
+            "온실 토마토의 착색과 온도",
+            "Edge에서 복사한 학술지 링크",
+            vec!["착색과 온도.url"],
+            "https://example.org/tomato",
+        ),
+    ] {
+        let id = state.drawer.len() as u64 + 1;
+        state.drawer.push(Thing {
+            id,
+            kind,
+            title: title.into(),
+            source: from.into(),
+            when: now - id * 540,
+            paths: paths.into_iter().map(path_of).collect(),
+            words: words.into(),
+            pictures: vec![],
+            missing: false,
+            stamp: None,
+        });
+    }
+}
+
+/// Thumbnail in the drawer sketch. The night of the twentieth has no reading.
+fn chart() -> Picture {
+    const DAY: [f32; 11] = [23.4, 22.8, 24.1, 23.6, 21.9, 22.4, 24.8, 25.2, 24.4, 22., 21.6];
+    const NIGHT: [f32; 11] = [16.1, 15.9, 16.2, 16., 15.8, 15.9, 16.4, 16.7, f32::NAN, 15.7, 15.5];
+    let mut pixels = [248, 254, 255, 255].repeat(240 * 160);
+    let y = |temp: f32| (144. - (temp - 14.) * 128. / 12.).round() as usize;
+    for x in 12..228 {
+        let mut mark = |at: usize, colour: [u8; 4]| {
+            let start = (at * 240 + x) * 4;
+            pixels[start..start + 4].copy_from_slice(&colour);
+        };
+        for line in [15., 20., 25.] {
+            mark(y(line), [223, 231, 223, 255]);
+        }
+        let place = (x - 12) as f32 / 21.6;
+        let i = place.floor() as usize;
+        for (data, ink) in [(&DAY, [31, 80, 200, 255]), (&NIGHT, [75, 122, 11, 255])] {
+            let value = data[i] + (data[i + 1] - data[i]) * place.fract();
+            if value.is_finite() {
+                for at in y(value) - 2..=y(value) + 2 {
+                    mark(at, ink)
+                }
+            }
+        }
+    }
+    Picture { width: 240, height: 160, pixels }
+}
+
+fn moments(state: &mut State) {
+    use crate::moments::{Id, Moment};
+    use tsuta_shell::workspace::{
+        downloads::Received,
+        link::{Deed, Work as Transfer, WorkState},
+    };
+    let now = when::seconds(state.now) as u64;
+    let m = &mut state.moments;
+    let folder = path_of("관찰 기록");
+    let path = path_of("다운로드").join("수확한 열매.jpg");
+    m.moved(&path, &folder);
+    m.offer(Received { path, bytes: 3_565_158, from: None });
+    let total = 12_455_405_158;
+    for speed in [62, 69, 75, 68, 71, 81, 83, 85, 76, 74, 86, 88, 79, 82, 84, 86] {
+        m.update(
+            Id::Trellis(1),
+            Transfer {
+                id: 1,
+                title: "온실 영상 12개".into(),
+                text: "관찰 기록으로 옮기는 중".into(),
+                done: total * 64 / 100,
+                total,
+                bytes_per_second: speed << 20,
+                state: WorkState::Running,
+                window: 0,
+            },
+        );
+    }
+    m.enqueue(Moment::Reading("방울토마토\n씨 뿌린 날 11월 28일\n옮겨 심는 날 1월 6일".into()));
+    for (id, title, text, minutes) in
+        [(1, "파일 12개 옮김", "관찰 기록", 2), (2, "이름 5개 바꿈", "온실", 6), (3, "휴지통으로 보냄", "온실 통로.jpg", 9)]
+    {
+        m.done(
+            Id::Trellis(id),
+            Deed { id, title: title.into(), text: text.into(), when: now - 60 * minutes, files: vec![path_of(text)] },
+        );
+    }
+    m.enqueue(Moment::Deeds);
+}
+
 fn notes() -> Notes {
     let mut notes = Notes::default();
     let todos = [
@@ -324,6 +433,15 @@ fn notes() -> Notes {
     ];
     for (day, begin, title) in plans {
         notes.add_plan(Date { day, ..DAY }, begin, 60, title);
+    }
+    let _ =
+        notes.add_memo("표지 사진", "해가 들기 전에 찍은 온실 사진을 고르기", when::seconds(Moment { date: DAY, minute: 836 }));
+    if let Some(task) = notes.todos.get_mut(2) {
+        task.date = Some(DAY);
+        task.minute = Some(870);
+    }
+    if let Some(plan) = notes.plans.get_mut(5) {
+        plan.memo = "표지와 3장에 쓸 사진".into();
     }
     notes
 }
@@ -537,6 +655,20 @@ impl Demo {
                 state.icons.insert(key.to_owned(), icon);
             }
         }
+        for item in &mut state.drawer {
+            if item.id == 4 {
+                item.pictures = vec![Arc::new(chart())];
+                continue;
+            }
+            item.pictures = item
+                .paths
+                .iter()
+                .filter_map(|path| {
+                    let p = self.photo(art_of(path)?, "jpg", Some((112, 90)))?;
+                    Some(Arc::new(Picture { width: p.width, height: p.height, pixels: p.pixels.clone() }))
+                })
+                .collect();
+        }
         for app in &mut state.apps {
             app.icon = state.icons.get(&app.key).cloned();
         }
@@ -625,6 +757,29 @@ impl Engine for Demo {
             reply.change(what);
         }
         match command {
+            Command::ClearDrawer => {
+                state.drawer.clear();
+                reply.change(What::Drawer);
+            }
+            Command::RemoveThing(id) => {
+                state.drawer.retain(|t| t.id != id);
+                reply.change(What::Drawer);
+            }
+            Command::OrderThing(id, at) => {
+                crate::drawer::reorder(&mut state.drawer, id, at);
+                reply.change(What::Drawer);
+            }
+            Command::HoldWork(id, hold) => {
+                use tsuta_shell::workspace::link::WorkState;
+                if let Some(r) = state.moments.works.iter_mut().find(|r| r.id == id) {
+                    r.work.state = if hold { WorkState::Held } else { WorkState::Running };
+                    reply.change(What::Moments);
+                }
+            }
+            Command::UndoDeed(id) => {
+                state.moments.deeds.retain(|(key, _)| *key != id);
+                reply.change(What::Moments);
+            }
             Command::Find { text, limit } => {
                 self.find(state, &text, limit);
                 reply.change(What::Find);

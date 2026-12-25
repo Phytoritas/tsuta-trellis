@@ -47,6 +47,8 @@ impl Reading {
     /// Reads what the screen shows here now.
     pub fn read_screen(&self, area: Rect, answer: impl FnOnce(Result<Vec<Line>>) + Send + 'static) {
         self.0.run(move || {
+            // Let the compositor retire the selection overlay before taking the picture.
+            let _ = unsafe { windows::Win32::Graphics::Dwm::DwmFlush() };
             answer(picture_of_screen(area).and_then(|picture| read_now(&picture, None)))
         });
     }

@@ -53,6 +53,12 @@ pub trait Frames {
     fn hide(&mut self, frame: &mut Self::Frame);
     /// Gives the keyboard to the window.
     fn focus(&mut self, frame: &Self::Frame);
+    fn take_drops(&mut self, _frame: &mut Self::Frame) {}
+    fn drag(&mut self, _things: Vec<crate::drawer::Thing>) {}
+    fn recipient(&self) -> tsuta_shell::system::clipboard::Destination {
+        Default::default()
+    }
+    fn ime(&self, _frame: &Self::Frame, _caret: Rect, _scale: f32) {}
     /// Does something slow and gives the result to [Program::done].
     fn work(&mut self, pane: u64, job: Job);
     /// Reads the text of the clipboard and gives it to [Program::pasted].
@@ -202,9 +208,11 @@ impl<F: Frames> Program<F> {
         self.panes.iter().find(|pane| pane.shown.screen == Some(screen))
     }
 
-    /// Whether anything but the bars can be seen.
+    /// A passive edge or notification needs no extra title tracking or live tray refreshes.
     pub fn is_busy(&self) -> bool {
-        self.panes.iter().any(|pane| !pane.is_bar() && pane.is_seen())
+        self.panes
+            .iter()
+            .any(|pane| !pane.is_bar() && !matches!(pane.shown.screen, Some(Screen::Handle | Screen::Moments)) && pane.is_seen())
     }
 
     // Monitors.
@@ -245,7 +253,7 @@ impl<F: Frames> Program<F> {
         self.panes.push(pane);
         let index = self.panes.len() - 1;
         self.place(index, true);
-        if self.panes[index].is_bar() && site.covered {
+        if (self.panes[index].is_bar() || self.panes[index].shown.screen == Some(Screen::Handle)) && site.covered {
             self.frames.hide(&mut self.panes[index].frame);
         } else {
             self.show(index);
@@ -263,7 +271,7 @@ impl<F: Frames> Program<F> {
             if pane.shown.room.monitor != monitor || !pane.is_seen() {
                 continue;
             }
-            match (pane.is_bar(), covered) {
+            match (pane.is_bar() || pane.shown.screen == Some(Screen::Handle), covered) {
                 (true, true) => self.frames.hide(&mut pane.frame),
                 (true, false) => {
                     pane.paint = Some(Paint::All);
@@ -286,7 +294,10 @@ impl<F: Frames> Program<F> {
         let mut shown = Shown::new(screen, panel, draft, site.room, site.scale, part);
         shown.place(&self.state, &mut self.canvas);
         let made = self.frames.make(&device, manners, site.pixels(shown.area));
-        let (frame, stage) = made.inspect_err(|_| self.trouble = true).ok()?;
+        let (mut frame, stage) = made.inspect_err(|_| self.trouble = true).ok()?;
+        if matches!(screen, Some(Screen::Drawer | Screen::Handle)) {
+            self.frames.take_drops(&mut frame);
+        }
         shown.window = self.frames.window(&frame);
         shown.stage = stage;
         shown.layers(&self.state, &mut self.canvas);
@@ -357,7 +368,9 @@ impl<F: Frames> Program<F> {
         let pane = &mut self.panes[index];
         pane.phase = Phase::Open;
         pane.shown.ask(&self.state, &mut self.canvas, |panel, cx| panel.opened(cx));
-        self.warm.wake();
+        if !matches!(screen, Screen::Handle | Screen::Moments) {
+            self.warm.wake();
+        }
         // The newest one lies on top and gets the keys.
         let pane = self.panes.remove(index);
         self.panes.push(pane);
@@ -370,6 +383,10 @@ impl<F: Frames> Program<F> {
         }
         if manners.focus {
             self.frames.focus(&self.panes[index].frame);
+            if let Some(caret) = self.panes[index].shown.caret() {
+                let pane = &self.panes[index];
+                self.frames.ime(&pane.frame, caret, pane.shown.scale);
+            }
         }
         self.note_open();
     }
@@ -490,7 +507,7 @@ impl<F: Frames> Program<F> {
         if (&open, melted) != (&self.state.open, self.state.melted) {
             // A preview or a menu is nothing the other screens have to paint for.
             let matters = |screens: &[Screen]| -> Vec<Screen> {
-                let small = [Screen::Preview, Screen::Menu, Screen::Volume, Screen::Notice];
+                let small = [Screen::Handle, Screen::Moments, Screen::Preview, Screen::Menu, Screen::Volume, Screen::Notice];
                 screens.iter().filter(|screen| !small.contains(screen)).copied().collect()
             };
             let differs = matters(&open) != matters(&self.state.open) || melted != self.state.melted;
@@ -544,8 +561,43 @@ impl<F: Frames> Program<F> {
                 self.state.apply(&command);
                 self.open(Screen::Notice, Part::Usual, None);
             }
+            Command::DragThings(ids) => {
+                let things = self.state.drawer.iter().filter(|item| ids.contains(&item.id)).cloned().collect();
+                self.frames.drag(things);
+            }
+            Command::ReadScreen => {
+                self.close(Screen::Moments);
+                self.open(Screen::Select, Part::Usual, origin);
+            }
+            Command::ReadArea(area) => {
+                if let Some(site) = self.sites.get(origin.map_or(self.home, |origin| origin.site)) {
+                    let pixels = site.pixels(area);
+                    self.queue.push_back((Command::ReadPixels(pixels), None));
+                }
+            }
+            Command::ShowMoment(_) | Command::DismissMoment => {
+                let reply = self.engine.carry_out(&mut self.state, command);
+                self.take_over(reply);
+                if self.state.moments.front().is_none() {
+                    self.close(Screen::Moments)
+                } else if !self.state.is_open(Screen::Moments) {
+                    self.open(Screen::Moments, Part::Usual, origin)
+                }
+            }
             Command::Quit => self.ended = true,
             _ => {
+                if matches!(command, Command::PasteClip(_)) {
+                    self.engine.destination(self.frames.recipient());
+                    for index in 0..self.panes.len() {
+                        if self.panes[index].manners.focus {
+                            if matches!(self.panes[index].phase, Phase::Leaving(_)) {
+                                self.put_away(index)
+                            } else {
+                                self.leave(index, false);
+                            }
+                        }
+                    }
+                }
                 let display = matches!(command, Command::VolumeBy(_));
                 let reply = self.engine.carry_out(&mut self.state, command);
                 self.take_over(reply);
@@ -671,6 +723,17 @@ impl<F: Frames> Program<F> {
     pub fn key(&mut self, number: u64, key: Key, mods: Mods) -> bool {
         let Some(index) = self.at(number).filter(|index| self.panes[*index].is_open()) else { return false };
         let pressed = self.panes[index].shown.key(&self.state, &mut self.canvas, key, mods);
+        if pressed == Pressed::Unused && key == Key::Letter('D') && mods.ctrl && !mods.alt && !mods.shift {
+            let command = if self.panes[index].shown.screen == Some(Screen::Drawer)
+                && let Some(clip) = self.state.clips.iter().max_by_key(|c| c.copied)
+            {
+                Command::AddClip(clip.id)
+            } else {
+                Command::Open(Screen::Drawer, Part::Usual)
+            };
+            self.command(command);
+            return true;
+        }
         match &pressed {
             Pressed::Leave => self.leave(index, true),
             Pressed::Copy(text) => self.queue.push_back((Command::CopyText(text.clone()), None)),
@@ -822,6 +885,11 @@ impl<F: Frames> Program<F> {
             pane.paint = Some(Paint::All);
             self.trouble = true;
             return;
+        }
+        if pane.manners.focus
+            && let Some(caret) = pane.shown.caret()
+        {
+            self.frames.ime(&pane.frame, caret, scale);
         }
         if change == Paint::All {
             let glass = state.ground == Ground::Glass;

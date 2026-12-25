@@ -139,6 +139,7 @@ pub struct Bar {
     over: Option<Piece>,
     touch: Option<Layer>,
     dials: Option<Dials>,
+    progress: Vec<(Piece, Layer)>,
     /// Where the touch lies and whether it is pressed.
     touched: Option<(Rect, bool)>,
     pressed: Option<(Piece, Button)>,
@@ -160,6 +161,7 @@ impl Bar {
             over: None,
             touch: None,
             dials: None,
+            progress: Vec::new(),
             touched: None,
             pressed: None,
             from: Point::default(),
@@ -391,6 +393,40 @@ impl Bar {
         (self.spots, self.rest) = (spots, rest);
         self.touch(cx);
         self.turn_dials(cx);
+        self.progress(cx);
+    }
+
+    /// One ring per visible program. Our work, and work whose program is hidden, belongs on Start.
+    fn progress(&mut self, cx: &mut Cx) {
+        let mut next = Vec::new();
+        for spot in &self.spots {
+            if !matches!(spot.piece, Piece::App(_) | Piece::Start) {
+                continue;
+            }
+            let mut part = None;
+            for running in &cx.state.moments.works {
+                let piece = work_piece(cx.state, &self.spots, running);
+                if piece == spot.piece {
+                    let value = running.fraction().unwrap_or(0.18).max(0.01);
+                    part = Some(part.map_or(value, |known: f32| known.min(value)));
+                }
+            }
+            let Some(part) = part else { continue };
+            let ring = if let Some(i) = self.progress.iter().position(|(piece, _)| *piece == spot.piece) {
+                self.progress.swap_remove(i).1
+            } else {
+                let ring = cx.stage.ring(Ring::new(13.3, 1.9, cx.desk.accent));
+                cx.stage.above.add(&ring);
+                ring
+            };
+            ring.move_to(spot.body.center(), Motion::AT_ONCE);
+            ring.part_to(part, Motion::new(150, Curve::EVEN));
+            next.push((spot.piece.clone(), ring));
+        }
+        for (_, old) in self.progress.drain(..) {
+            cx.stage.above.remove(&old);
+        }
+        self.progress = next;
     }
 
     fn turn_dials(&mut self, cx: &mut Cx) {
@@ -711,6 +747,23 @@ impl Bar {
     }
 }
 
+fn work_piece(state: &State, spots: &[Spot], run: &crate::moments::Running) -> Piece {
+    if let crate::moments::Id::Trellis(_) = run.id {
+        let window = run.work.window as isize;
+        let target = state
+            .apps
+            .iter()
+            .find(|app| app.windows.iter().any(|w| w.id.0 == window))
+            .or_else(|| state.apps.iter().find(|app| app.is_trellis()));
+        if let Some(app) = target
+            && let Some(spot) = spots.iter().find(|s| matches!(&s.piece,Piece::App(key) if *key==app.key))
+        {
+            return spot.piece.clone();
+        }
+    }
+    Piece::Start
+}
+
 impl Panel for Bar {
     fn place(&mut self, room: &Room, _: &State, _: &mut Canvas) -> Rect {
         room.bar
@@ -726,6 +779,7 @@ impl Panel for Bar {
 
     fn layers(&mut self, cx: &mut Cx) {
         self.spots.clear();
+        self.progress.clear();
         let touch = cx.stage.plate(PLATE, PLATE, PLATE_RADIUS, cx.desk.fill_strong);
         touch.fade_to(0.0, Motion::AT_ONCE);
         cx.stage.above.add(&touch);
@@ -750,6 +804,7 @@ impl Panel for Bar {
 
     fn changed(&mut self, what: What, cx: &mut Cx) {
         match what {
+            What::Moments => self.progress(cx),
             // The bar changes its ground when a sheet opens, and all colours with the theme.
             What::Screens | What::Settings => {
                 self.settle(cx);
@@ -1076,9 +1131,15 @@ pub fn own_menu(state: &State) -> Menu {
         theme(words::dark(), ThemeChoice::Dark),
         Entry::new(words::gauges(), None, Command::Gauges(!state.settings.gauges)).ticked(state.settings.gauges).apart(),
         Entry::new(words::share(), None, Command::Share(!share)).ticked(share),
+        Entry::new(words::drawer(), None, Command::Open(Screen::Drawer, Part::Usual)).apart(),
+        Entry::new(words::read_screen(), None, Command::ReadScreen),
+        Entry::new(words::recent_deeds(), None, Command::ShowMoment(crate::moments::Moment::Deeds)),
         Entry::new(words::tidy(), Some(Icon::Desktops), Command::Open(Screen::Tidy, Part::Usual)).apart(),
         Entry::new(words::pick_city(), Some(Icon::Sunny), Command::Menu(city_menu(state))),
     ];
+    for running in &state.moments.works {
+        items.push(Entry::new(&running.work.title, None, Command::ShowMoment(crate::moments::Moment::Work(running.id))));
+    }
     if state.settings.city.is_some() {
         items.push(Entry::note(words::weather_source()));
     }
@@ -1126,6 +1187,18 @@ mod tests {
     fn laid_out(state: &State, width: f32, slim: bool, canvas: &mut Canvas) -> (Vec<Spot>, Vec<String>) {
         let shown = shown(state, width, slim, canvas);
         Bar::new(slim).lay_out(canvas, &shown.view(state))
+    }
+
+    #[test]
+    fn the_ring_follows_trellis_or_falls_back_to_start() {
+        let state = demo::state_of(Some(Screen::Moments), Part::Usual, false);
+        let mut running = state.moments.works[0].clone();
+        let spot = Spot { piece: Piece::App(demo::TRELLIS.into()), area: Rect::default(), body: Rect::default(), look: 0 };
+        let spots = std::slice::from_ref(&spot);
+        assert_eq!(work_piece(&state, spots, &running), spot.piece);
+        assert_eq!(work_piece(&state, &[], &running), Piece::Start);
+        running.id = crate::moments::Id::Win(1);
+        assert_eq!(work_piece(&state, spots, &running), Piece::Start);
     }
 
     #[test]

@@ -73,6 +73,13 @@ impl Files {
         std::mem::take(&mut self.store.troubles)
     }
 
+    pub fn download_folders(&mut self) -> std::collections::HashMap<String, PathBuf> {
+        self.store.read("download-folders.json").unwrap_or_default()
+    }
+    pub fn keep_folders(&self, folders: &std::collections::HashMap<String, PathBuf>) {
+        self.store.write("download-folders.json", folders.clone());
+    }
+
     pub fn keep_settings(&self, settings: &Settings) {
         self.store.write(SETTINGS, settings.clone());
     }

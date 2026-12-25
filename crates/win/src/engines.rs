@@ -1,6 +1,7 @@
 //! The real engines. They work on threads of their own and leave their news in mailboxes, and here the news become
 //! the state. Nothing in this file waits for a disk, a network or another program.
 
+mod tasks;
 use crate::engine::{Attention, Engine, Reply};
 use crate::screens::Screen;
 use crate::settings::{Files as Kept, Settings};
@@ -53,7 +54,7 @@ pub const MOST_WORDS: usize = 4_000;
 const LETTERS: usize = 200;
 
 /// Services that listen from the start. The others begin when somebody needs them.
-const SERVICES: [Service; 8] = [
+const SERVICES: [Service; 10] = [
     Service::Windows,
     Service::Media,
     Service::Sound,
@@ -62,6 +63,8 @@ const SERVICES: [Service; 8] = [
     Service::Input,
     Service::Clipboard,
     Service::Quiet,
+    Service::Downloads,
+    Service::Trellis,
 ];
 
 /// News of everything that is no service of the shell.
@@ -84,6 +87,9 @@ enum News {
     Card(Option<f32>),
     /// From the taskbar of Windows, for the first start.
     Pins(Vec<Pin>),
+    Pasted(clipboard::Paste),
+    Task(tasks::Update),
+    ClipForDrawer(Option<clipboard::Clip>),
     NotOpened,
     NotSaved,
 }
@@ -118,6 +124,8 @@ pub struct Engines {
     post: Post,
     shell: Shell,
     kept: Kept,
+    tasks: tasks::Tasks,
+    to: clipboard::Destination,
     pins: Vec<Pin>,
     /// The user never had any, so those of Windows are taken over.
     no_pins_yet: bool,
@@ -183,20 +191,27 @@ impl Engines {
         let post = Post { news: Arc::default(), window, message };
         let (mail, sink) = Mailbox::new(window, message);
         let own = post.clone();
-        let (kept, settings, notes) = Kept::open(home, move || own.put(News::NotSaved));
+        let (mut kept, settings, notes) = Kept::open(home, move || own.put(News::NotSaved));
         let mut state = State::new(local_now(), settings, notes);
+        state.moments.folders = kept.download_folders();
         let pins = Pins::open(home);
         let (errands, waiting) = channel::<Errand>();
-        std::thread::Builder::new()
-            .name("errands".to_owned())
-            .stack_size(512 * 1024)
-            .spawn(move || waiting.into_iter().for_each(|errand| errand()))?;
+        std::thread::Builder::new().name("errands".to_owned()).stack_size(512 * 1024).spawn(move || {
+            use windows::Win32::System::Com::*;
+            let entered = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+            waiting.into_iter().for_each(|errand| errand());
+            if entered {
+                unsafe { CoUninitialize() }
+            }
+        })?;
         let mut engines = Engines {
             home: home.to_owned(),
             mail,
             post,
             shell: Shell::new(home, options, sink),
             kept,
+            tasks: Default::default(),
+            to: Default::default(),
             pins: pins.list().to_vec(),
             no_pins_yet: pins.is_new(),
             errands,
@@ -360,6 +375,35 @@ impl Engines {
         if let Some(windows) = self.shell.windows() {
             windows.start_program(start);
         }
+    }
+
+    fn show_path(&self, path: PathBuf) {
+        use tsuta_shell::workspace::link::ToTrellis;
+        if !path.is_absolute() {
+            self.launch(Start::from(Target::File(path)));
+            return;
+        }
+        if self.shell.trellis(|link| {
+            if !link.is_connected() {
+                return false;
+            }
+            link.say(ToTrellis::Show { paths: vec![path.clone()] });
+            true
+        }) == Some(true)
+        {
+            return;
+        }
+        let post = self.post.clone();
+        self.run(move || {
+            if let Some(exe) = tsuta_shell::windows::trellis_path()
+                && std::process::Command::new(exe).arg(&path).spawn().is_ok()
+            {
+                return;
+            }
+            if !shell_open(&HSTRING::from(path.as_os_str())) {
+                post.put(News::NotOpened);
+            }
+        });
     }
 
     // Sound.
@@ -617,7 +661,12 @@ impl Engines {
                 reply.change(What::Desks);
             }
             Event::Bars(change) => self.bars.push(change),
-            Event::Received(_) | Event::Trellis(_) | Event::Refused { .. } => {}
+            Event::Received(file) => {
+                state.moments.offer(file);
+                reply.change(What::Moments);
+            }
+            Event::Trellis(change) => self.trellis_news(change, state, reply),
+            Event::Refused { .. } => {}
         }
     }
 
@@ -784,6 +833,17 @@ impl Engines {
                 self.change_pins(move |kept| kept.begin_with(pins.clone()));
                 reply.change(What::Windows);
             }
+            News::Task(update) => self.task(update, state, reply),
+            News::ClipForDrawer(Some(clip)) => {
+                let source = self.clip(&clip).from;
+                self.drawer_change(Command::AddContent(clip.content, source));
+            }
+            News::ClipForDrawer(None) => reply.say(words::missing_item()),
+            News::Pasted(result) => match result {
+                clipboard::Paste::Sent => {}
+                clipboard::Paste::Copied => reply.say(words::paste_copied()),
+                clipboard::Paste::Failed => reply.say(words::copy_failed()),
+            },
             News::NotOpened => reply.say(words::not_opened()),
             News::NotSaved => reply.say(words::not_saved()),
         }
@@ -828,6 +888,9 @@ impl Engine for Engines {
         }
     }
 
+    fn destination(&mut self, to: clipboard::Destination) {
+        self.to = to;
+    }
     fn carry_out(&mut self, state: &mut State, command: Command) -> Reply {
         let mut reply = Reply::default();
         if let Some(what) = state.apply(&command) {
@@ -856,10 +919,10 @@ impl Engine for Engines {
                 }
             }
             Command::Start(start) => self.launch(start),
-            Command::OpenFile(path) => self.launch(Start::from(Target::File(path))),
+            Command::OpenFile(path) => self.show_path(path),
             Command::OpenFolderOf(path) => {
                 if let Some(folder) = path.parent() {
-                    self.launch(Start::from(Target::File(folder.to_owned())));
+                    self.show_path(folder.to_owned());
                 }
             }
             Command::OpenHit(path) => {
@@ -867,8 +930,16 @@ impl Engine for Engines {
                     finder.used(&path);
                 }
                 // Programs from the Store have a name in place of a path.
-                let target = if path.is_absolute() { Target::File(path) } else { Target::App(path.to_string_lossy().into()) };
-                self.launch(Start::from(target));
+                if !path.is_absolute() {
+                    self.launch(Start::from(Target::App(path.to_string_lossy().into())));
+                } else if path
+                    .extension()
+                    .is_some_and(|ext| ["exe", "lnk", "appref-ms"].iter().any(|e| ext.eq_ignore_ascii_case(e)))
+                {
+                    self.launch(Start::from(Target::File(path)));
+                } else {
+                    self.show_path(path);
+                }
             }
             Command::Pin(key) => {
                 let name = state.app(&key).map_or(String::new(), |app| app.name.clone());
@@ -924,6 +995,32 @@ impl Engine for Engines {
                 }
             }
 
+            Command::AddToDrawer(_)
+            | Command::AddContent(..)
+            | Command::RefreshDrawer
+            | Command::RemoveThing(_)
+            | Command::OrderThing(..)
+            | Command::ClearDrawer => self.drawer_change(command),
+            Command::AddClip(id) => {
+                if let Some(clipboard) = self.shell.clipboard() {
+                    let post = self.post.clone();
+                    clipboard.get(id, move |clip| post.put(News::ClipForDrawer(clip)));
+                } else {
+                    reply.say(words::missing_item());
+                }
+            }
+            Command::Pack(_) | Command::Collect(_) | Command::MoveDownload { .. } => self.prepare_action(command, state),
+            Command::HoldWork(..) | Command::UndoDeed(_) => self.control(command, &mut reply),
+            Command::ReadPixels(area) => self.read_screen(area),
+            Command::PasteClip(id) => {
+                let to = std::mem::take(&mut self.to);
+                if let Some(clipboard) = self.shell.clipboard() {
+                    let post = self.post.clone();
+                    clipboard.paste(id, to, move |result| post.put(News::Pasted(result)));
+                } else {
+                    reply.say(words::copy_failed());
+                }
+            }
             Command::CopyAgain(id) => self.shell.clipboard().into_iter().for_each(|clipboard| clipboard.copy_again(id)),
             Command::CopyText(text) => {
                 let content = Content::Text(text.into());
@@ -1022,11 +1119,25 @@ impl Engine for Engines {
 
     fn take(&mut self, state: &mut State) -> Reply {
         let mut reply = Reply::default();
+        let previous = state.moments.front().cloned();
         for event in self.mail.take() {
             self.shell_news(state, event, &mut reply);
         }
         for news in self.post.take() {
             self.other_news(state, news, &mut reply);
+        }
+        if reply.changed.contains(&What::Moments) && previous.as_ref() != state.moments.front() {
+            if state.moments.front().is_none() {
+                reply.commands.push(Command::Close(Screen::Moments));
+            } else if !state.is_open(Screen::Moments)
+                && self.screen_on
+                && !self.away
+                && !state.tidying.sharing
+                && state.quiet == tsuta_shell::system::quiet::Quiet::Off
+                && !reply.commands.iter().any(|c| matches!(c, Command::Open(Screen::Moments, _)))
+            {
+                reply.commands.push(Command::Open(Screen::Moments, Part::Usual));
+            }
         }
         if reply.changed.iter().any(|what| matches!(what, What::Windows | What::Icons)) {
             self.list_apps(state);
@@ -1095,6 +1206,12 @@ impl Engine for Engines {
 
     fn rest(&mut self, state: &mut State) {
         (self.files, self.preview, state.preview) = (None, None, None);
+        if !state.is_open(Screen::Drawer) {
+            for t in &mut state.drawer {
+                t.pictures.clear();
+            }
+            self.tasks.release_pictures();
+        }
         state.thumbnails = HashMap::new();
         state.find.answer = None;
         self.finder.iter().for_each(Finder::rest);
@@ -1179,6 +1296,93 @@ mod tests {
         let home = std::env::temp_dir().join(format!("tsuta-win-engines-{}-{number}", std::process::id()));
         let (engines, state) = Engines::start(HWND::default(), 0, &home, Options::default(), false).unwrap();
         (engines, state, home)
+    }
+
+    #[test]
+    fn a_gathered_file_survives_reopening_packing_and_clearing() {
+        use tsuta_shell::workspace::link::{FromTrellis, TrellisChange};
+        fn wait_for(engines: &mut Engines, state: &mut State, done: impl Fn(&State) -> bool) {
+            let until = Instant::now() + Duration::from_secs(10);
+            loop {
+                let reply = engines.take(state);
+                assert!(!reply.commands.iter().any(|c| matches!(c, Command::Say(_))));
+                if done(state) {
+                    break;
+                }
+                assert!(Instant::now() < until);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let (mut engines, mut state, home) = quiet();
+        let original = home.join("leaf.txt");
+        std::fs::write(&original, "tomato").unwrap();
+        let paths = vec![original.clone()];
+        engines.trellis_news(TrellisChange::Said(FromTrellis::Gather { paths }), &mut state, &mut Reply::default());
+        wait_for(&mut engines, &mut state, |state| state.drawer.len() == 1);
+        drop(engines);
+        let (mut engines, mut state) = Engines::start(HWND::default(), 0, &home, Options::default(), false).unwrap();
+        engines.carry_out(&mut state, Command::RefreshDrawer);
+        wait_for(&mut engines, &mut state, |state| state.drawer.len() == 1);
+        engines.carry_out(&mut state, Command::Pack(Some(home.clone())));
+        wait_for(&mut engines, &mut state, |state| !state.moments.deeds.is_empty());
+        assert!(state.moments.works.is_empty());
+        let archive = std::fs::read_dir(&home)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|ext| ext == "zip"))
+            .unwrap();
+        assert!(std::fs::read(archive).unwrap().starts_with(b"PK"));
+        engines.carry_out(&mut state, Command::ClearDrawer);
+        wait_for(&mut engines, &mut state, |state| state.drawer.is_empty());
+        assert_eq!(std::fs::read_to_string(original).unwrap(), "tomato");
+        drop(engines);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn failed_pack_keeps_the_drawer_and_stops_the_ring() {
+        use trellis_actions::api::{ActionId, ActionKind, ActionState, ActionStatus, Failure, Reason};
+        let (mut engines, mut state, home) = quiet();
+        let original = home.join("tomato.txt");
+        std::fs::write(&original, "harvest").unwrap();
+        let mut drawer = crate::drawer::Drawer::default();
+        drawer.change(&home, Command::AddToDrawer(vec![original.clone()])).unwrap();
+        state.drawer = drawer.things;
+        let archive = home.join("pack.zip");
+        // Boundary of trellis_actions. Pack is reported as a copy with the archive as destination.
+        let mut status = ActionStatus {
+            id: ActionId(21),
+            undoes: None,
+            kind: ActionKind::Copy,
+            state: ActionState::Running,
+            items_done: 0,
+            items_total: 1,
+            bytes_done: 4,
+            bytes_total: 7,
+            bytes_per_second: 10,
+            remaining: None,
+            current: Some(original.clone()),
+            into: Some(archive.clone()),
+            results: vec![],
+            arrivals: vec![],
+            stayed: vec![],
+            removed: vec![],
+            failures: vec![],
+        };
+        engines.post.put(News::Task(tasks::Update::Status(Box::new(status.clone()))));
+        engines.take(&mut state);
+        assert_eq!(state.moments.works.len(), 1);
+        status.state = ActionState::Finished;
+        status.failures.push(Failure { path: archive, code: 112, reason: Reason::DiskFull, message: String::new() });
+        engines.post.put(News::Task(tasks::Update::Status(Box::new(status))));
+        let reply = engines.take(&mut state);
+        assert!(reply.commands.iter().any(|c| matches!(c,Command::Say(message) if message==words::no_space())));
+        assert!(state.moments.works.is_empty() && state.moments.deeds.is_empty());
+        assert_eq!(crate::drawer::sources(&state.drawer).unwrap(), std::slice::from_ref(&original));
+        assert_eq!(std::fs::read_to_string(original).unwrap(), "harvest");
+        drop(engines);
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

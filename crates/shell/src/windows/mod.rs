@@ -13,6 +13,7 @@ mod start;
 mod thumbnail;
 mod tracker;
 
+pub use borrowed::trellis_path;
 pub use helper::serve_looks;
 pub use list::{Action, Entry, Group, List, WindowChange};
 pub use looks::Look;

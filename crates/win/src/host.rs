@@ -69,6 +69,7 @@ pub struct Host {
     monitors_at: Option<Instant>,
     placed: Vec<(Monitor, Pixels, bool)>,
     front: Front,
+    _ole: Option<tsuta_shell::system::clipboard::drag::Apartment>,
 }
 
 /// What windows say to programs that read the screen aloud.
@@ -126,6 +127,7 @@ impl Host {
         options: Options,
         make: impl FnOnce(HWND) -> std::io::Result<(Box<dyn Engine>, State)>,
     ) -> std::result::Result<Host, Box<dyn std::error::Error>> {
+        let ole = tsuta_shell::system::clipboard::drag::Apartment::enter().ok();
         let listener = glass::listener()?;
         let (engine, state) = make(listener)?;
         // The hardware is only for comparing, because its driver takes more memory than the whole program.
@@ -145,6 +147,7 @@ impl Host {
             monitors_at: None,
             placed: Vec::new(),
             front: Front::default(),
+            _ole: ole,
         };
         host.look();
         host.place_bars();
@@ -225,13 +228,13 @@ impl Host {
                 pane.map(|pane| (pane.number, pane.shown.scale))
             };
             match pane {
-                Some((number, scale)) => self.of_pane(window, number, scale, heard, time),
+                Some((number, scale)) => self.of_pane(number, scale, heard, time),
                 None => self.of_all(heard),
             }
         }
     }
 
-    fn of_pane(&mut self, window: HWND, number: u64, scale: f32, heard: Heard, time: u32) {
+    fn of_pane(&mut self, number: u64, scale: f32, heard: Heard, time: u32) {
         let at = |at: POINT| Point { x: at.x as f32 / scale, y: at.y as f32 / scale };
         let mods = glass::mods();
         let mut program = self.program.borrow_mut();
@@ -265,11 +268,9 @@ impl Host {
             }
             Heard::Compose(letters) => {
                 program.write(number, |shown, state, canvas| shown.compose(state, canvas, &letters));
-                self.show_input(&mut program, number, window);
             }
             Heard::Commit(letters) => {
                 program.write(number, |shown, state, canvas| shown.commit(state, canvas, &letters));
-                self.show_input(&mut program, number, window);
             }
             Heard::Left => {
                 program.leave_all();
@@ -284,13 +285,6 @@ impl Host {
                 drop(program);
                 self.of_all(other);
             }
-        }
-    }
-
-    fn show_input(&self, program: &mut Program<Glass>, number: u64, window: HWND) {
-        let Some(pane) = program.panes.iter_mut().find(|pane| pane.number == number) else { return };
-        if let Some(caret) = pane.shown.caret() {
-            glass::place_input_method(window, caret, pane.shown.scale);
         }
     }
 
@@ -309,6 +303,8 @@ impl Host {
                 let mut program = self.program.borrow_mut();
                 for made in program.frames.take() {
                     match made {
+                        Made::Dropped(Some((content, source))) => program.command(Command::AddContent(content, source)),
+                        Made::Dropped(None) => program.command(Command::Say(crate::words::gather_failed().into())),
                         Made::Done(pane, result) => program.done(pane, result),
                         Made::Pasted(pane, text) => program.pasted(pane, &text),
                     }
@@ -437,6 +433,12 @@ impl Host {
         let mut program = self.program.borrow_mut();
         program.home = sites.iter().position(|site| !site.slim).unwrap_or(0);
         program.set_sites(sites);
+        if !matches!(self.options.stand, Stand::Aside { .. })
+            && !program.state.is_open(Screen::Handle)
+            && program.sites.get(program.home).is_some_and(|site| !site.covered)
+        {
+            program.command(Command::Open(Screen::Handle, Part::Usual));
+        }
         let program = &mut *program;
         program.engine.icon_side(&mut program.state, side.ceil() as u32);
     }

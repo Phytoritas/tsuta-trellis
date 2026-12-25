@@ -7,8 +7,32 @@ use crate::state::{Command, State, What};
 impl State {
     /// Returns what changed. None when only an engine can tell.
     pub fn apply(&mut self, command: &Command) -> Option<What> {
-        let notes = self.notes.clone();
+        let notes = matches!(
+            command,
+            Command::AddTodo(_)
+                | Command::AddTask { .. }
+                | Command::ChangeTask { .. }
+                | Command::ChangeTodo(..)
+                | Command::TickTodo(..)
+                | Command::RemoveTodo(_)
+                | Command::AddPlan { .. }
+                | Command::AddAppointment { .. }
+                | Command::ChangePlan(_)
+                | Command::RemovePlan(_)
+                | Command::AddMemo { .. }
+                | Command::ChangeMemo { .. }
+                | Command::RemoveMemo(_)
+        )
+        .then(|| self.notes.clone());
         match command {
+            Command::DismissMoment => {
+                self.moments.queue.pop_front()?;
+                return Some(What::Moments);
+            }
+            Command::ShowMoment(m) => {
+                self.moments.show(m.clone());
+                return Some(What::Moments);
+            }
             Command::Menu(menu) => {
                 self.menu = menu.clone();
                 return Some(What::Screens);
@@ -46,6 +70,44 @@ impl State {
                 return Some(What::Weather);
             }
 
+            Command::AddMemo { title, text } => {
+                self.notes.add_memo(title, text, crate::when::seconds(self.now));
+            }
+            Command::ChangeMemo { id, title, text } => {
+                let index = self.notes.memos.iter().position(|memo| memo.id == *id)?;
+                let old = &self.notes.memos[index];
+                if (title.trim().is_empty() && text.trim().is_empty()) || (old.title == title.trim() && old.text == *text) {
+                    return None;
+                }
+                let mut memo = self.notes.memos.remove(index);
+                memo.title = title.trim().into();
+                memo.text = text.clone();
+                memo.changed = crate::when::seconds(self.now);
+                self.notes.memos.insert(0, memo);
+            }
+            Command::RemoveMemo(id) => self.notes.memos.retain(|memo| memo.id != *id),
+            Command::AddTask { text, date, minute } | Command::ChangeTask { text, date, minute, .. } => {
+                if text.trim().is_empty() || minute.is_some_and(|n| n >= 1440) {
+                    return None;
+                }
+                let id = if let Command::ChangeTask { id, .. } = command { *id } else { self.notes.add_todo(text)? };
+                let todo = self.notes.todo(id)?;
+                (todo.text, todo.date, todo.minute) = (text.trim().into(), *date, *minute);
+            }
+            Command::AddAppointment { date, begin, length, title, memo } => {
+                if title.trim().is_empty() || begin.is_some_and(|n| n >= 1440) {
+                    return None;
+                }
+                let id = self.notes.add_plan(*date, *begin, *length, title);
+                self.notes.plans.iter_mut().find(|p| p.id == id)?.memo = memo.clone();
+            }
+            Command::ChangePlan(plan) => {
+                if plan.title.trim().is_empty() || plan.begin.is_some_and(|n| n >= 1440) {
+                    return None;
+                }
+                *self.notes.plans.iter_mut().find(|p| p.id == plan.id)? = plan.clone();
+                self.notes.plans.sort_by_key(|p| (p.date, p.begin));
+            }
             Command::AddTodo(text) => {
                 self.notes.add_todo(text);
             }
@@ -148,7 +210,7 @@ impl State {
             }
             _ => return None,
         }
-        (self.notes != notes).then_some(What::Notes)
+        (self.notes != notes?).then_some(What::Notes)
     }
 
     fn apply_scenery(&mut self, command: &Command) {

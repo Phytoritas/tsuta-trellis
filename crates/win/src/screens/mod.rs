@@ -1,7 +1,11 @@
 //! The table of all panels. A new screen gets a line in [Screen], one in [Screen::panel] and a file here.
 
+pub mod drawer;
+mod edge;
 pub mod find;
+pub mod moments;
 pub mod resume;
+mod select;
 pub mod sheet;
 pub mod sound;
 pub mod tidy;
@@ -23,6 +27,10 @@ pub enum Screen {
     Landing,
     /// 두고 간 책상 and 오늘의 덩굴.
     Resume,
+    Drawer,
+    Moments,
+    Handle,
+    Select,
     /// Small panels that belong to the bar.
     Preview,
     Menu,
@@ -32,13 +40,17 @@ pub enum Screen {
 }
 
 impl Screen {
-    pub const ALL: [Screen; 10] = [
+    pub const ALL: [Screen; 14] = [
         Screen::Sheet,
         Screen::Sound,
         Screen::Find,
         Screen::Tidy,
         Screen::Landing,
         Screen::Resume,
+        Screen::Drawer,
+        Screen::Moments,
+        Screen::Handle,
+        Screen::Select,
         Screen::Preview,
         Screen::Menu,
         Screen::Volume,
@@ -52,6 +64,10 @@ impl Screen {
             Screen::Find => Box::new(find::Find::default()),
             Screen::Tidy => Box::new(tidy::Tidy::default()),
             Screen::Landing => Box::new(tidy::Landing::default()),
+            Screen::Drawer => Box::new(drawer::Drawer::default()),
+            Screen::Moments => Box::new(moments::Moments::default()),
+            Screen::Handle => Box::new(edge::Handle),
+            Screen::Select => Box::new(select::Select::default()),
             Screen::Resume => Box::new(resume::Resume::default()),
             Screen::Preview => Box::new(preview::Preview::default()),
             Screen::Menu => Box::new(menu::Popup::default()),
@@ -69,6 +85,10 @@ impl Screen {
             Screen::Tidy => "tidy",
             Screen::Landing => "landing",
             Screen::Resume => "resume",
+            Screen::Drawer => "drawer",
+            Screen::Moments => "moments",
+            Screen::Handle => "handle",
+            Screen::Select => "select",
             Screen::Preview => "preview",
             Screen::Menu => "menu",
             Screen::Volume => "volume",

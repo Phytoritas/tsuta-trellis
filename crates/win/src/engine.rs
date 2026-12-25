@@ -43,6 +43,9 @@ pub trait Engine {
     /// Changes the state at once where that is possible, and hands the rest on. Never waits.
     fn carry_out(&mut self, state: &mut State, command: Command) -> Reply;
 
+    /// Where the next paste from history is meant to go.
+    fn destination(&mut self, _to: tsuta_shell::system::clipboard::Destination) {}
+
     /// Takes over what was reported since the last time.
     fn take(&mut self, state: &mut State) -> Reply;
 

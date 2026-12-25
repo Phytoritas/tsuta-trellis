@@ -12,7 +12,7 @@ pub(super) struct Formats {
     pub png: u32,
     pub page: u32,
     pub effect: u32,
-    history: u32,
+    pub(super) history: u32,
     private: [u32; 3],
 }
 

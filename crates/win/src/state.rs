@@ -259,6 +259,8 @@ pub struct State {
     /// Pinned clips first, then the newest.
     pub clips: Vec<Clip>,
     pub notes: Notes,
+    pub drawer: Vec<crate::drawer::Thing>,
+    pub moments: crate::moments::Moments,
     pub weather: Option<Weather>,
     pub scenery: Scenery,
     pub find: Find,
@@ -303,6 +305,8 @@ impl State {
             quiet: Quiet::Off,
             clips: Vec::new(),
             notes,
+            drawer: Vec::new(),
+            moments: Default::default(),
             weather: None,
             scenery,
             find: Find::default(),
@@ -375,6 +379,8 @@ pub enum What {
     Quiet,
     Clips,
     Notes,
+    Drawer,
+    Moments,
     Weather,
     Scenery,
     Find,
@@ -462,7 +468,33 @@ pub enum Command {
     Sleep(bool),
     Duck(bool),
 
+    // Drawer. An absent destination asks for a folder.
+    AddToDrawer(Vec<PathBuf>),
+    AddClip(u64),
+    AddContent(tsuta_shell::system::clipboard::Content, String),
+    RefreshDrawer,
+    RemoveThing(u64),
+    OrderThing(u64, usize),
+    ClearDrawer,
+    Collect(Option<PathBuf>),
+    Pack(Option<PathBuf>),
+    DragThings(Vec<u64>),
+
+    // Moments.
+    ShowMoment(crate::moments::Moment),
+    DismissMoment,
+    MoveDownload {
+        path: PathBuf,
+        into: Option<PathBuf>,
+    },
+    HoldWork(crate::moments::Id, bool),
+    UndoDeed(crate::moments::Id),
+    ReadScreen,
+    ReadArea(tsuta_ui::geometry::Rect),
+    ReadPixels(Pixels),
+
     // Clipboard.
+    PasteClip(u64),
     CopyAgain(u64),
     CopyText(String),
     PinClip(u64, bool),
@@ -470,7 +502,28 @@ pub enum Command {
     ClearClips,
 
     // Notes.
+    AddMemo {
+        title: String,
+        text: String,
+    },
+    ChangeMemo {
+        id: u64,
+        title: String,
+        text: String,
+    },
+    RemoveMemo(u64),
     AddTodo(String),
+    AddTask {
+        text: String,
+        date: Option<Date>,
+        minute: Option<u16>,
+    },
+    ChangeTask {
+        id: u64,
+        text: String,
+        date: Option<Date>,
+        minute: Option<u16>,
+    },
     ChangeTodo(u64, String),
     TickTodo(u64, bool),
     RemoveTodo(u64),
@@ -480,6 +533,14 @@ pub enum Command {
         length: u16,
         title: String,
     },
+    AddAppointment {
+        date: Date,
+        begin: Option<u16>,
+        length: u16,
+        title: String,
+        memo: String,
+    },
+    ChangePlan(crate::notes::Plan),
     RemovePlan(u64),
 
     // Weather.

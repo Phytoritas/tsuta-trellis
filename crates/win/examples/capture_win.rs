@@ -116,7 +116,7 @@ fn main() -> Result<()> {
     let sketch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/.desktop-stage-243b/draft2/sketch18/art");
     let art = option("art").map_or(sketch, PathBuf::from);
     let usual = match (screen, dark) {
-        (Some(Screen::Sheet), false) => "roof",
+        (Some(Screen::Sheet | Screen::Drawer), false) => "roof",
         (_, false) => "summer",
         (Some(Screen::Sheet | Screen::Sound | Screen::Tidy | Screen::Landing), true) => "green",
         (_, true) => "cross",
@@ -225,6 +225,28 @@ impl Walk {
                     self.shot(&folder.join(format!("{number:04}.png")))?;
                     self.wait(Duration::from_millis(time));
                 }
+            }
+            "drawer" if rest == "empty" => self.program.command(Command::ClearDrawer),
+            "moments" if matches!(rest, "got" | "move" | "read" | "back") => {
+                use tsuta_win::moments::Moment;
+                let moment = self
+                    .program
+                    .state
+                    .moments
+                    .queue
+                    .iter()
+                    .find(|m| {
+                        matches!(
+                            (rest, m),
+                            ("got", Moment::Download { .. })
+                                | ("move", Moment::Work(_))
+                                | ("read", Moment::Reading(_))
+                                | ("back", Moment::Deeds)
+                        )
+                    })
+                    .expect("start with screen=moments")
+                    .clone();
+                self.program.command(Command::ShowMoment(moment));
             }
             "bar" => assert!(self.program.demo(None, rest), "the bar does not know {rest}"),
             other => {
