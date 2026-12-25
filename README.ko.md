@@ -295,7 +295,7 @@ gh attestation verify .\Tsuta-Win-Setup.exe --repo Phytoritas/tsuta-win
 | 명령 | 하는 일 |
 | --- | --- |
 | `tsuta-trellis [--line N] 경로` | 폴더는 탭으로 엽니다. 파일은 들어 있는 폴더에서 골라 주고, 미리보기는 N번째 줄부터 보여 줍니다. |
-| `tsuta-trellis --choose-folder [--owner 창] [--start 폴더] [--recent 폴더]...` | 폴더를 고르는 창을 띄우고, 고른 경로를 표준 출력에 UTF-8로 씁니다. 종료 코드 0은 고름, 1은 취소입니다. |
+| `tsuta-trellis --choose-folder [--owner 창] [--start 폴더] [--recent 폴더]... [--title 제목] [--button 단추]` | 폴더를 고르는 창을 띄우고, 고른 경로를 표준 출력에 UTF-8로 씁니다. 종료 코드 0은 고름, 1은 취소입니다. 제목에는 무엇을 위한 폴더인지, 단추에는 고른 뒤 할 일을 적습니다. |
 | `tsuta-trellis --tray` | 창 없이 트레이에서 시작합니다. |
 | `tsuta-trellis --last-tabs` | 설정과 상관없이 마지막에 열려 있던 탭으로 시작합니다. `--tray`와 함께 쓰면 트레이에서 기다립니다. |
 | `tsuta-trellis --quit` | 켜져 있는 Trellis를 끝냅니다. 종료 코드 0은 남은 것이 없음, 1은 아직 파일 작업 중입니다. |

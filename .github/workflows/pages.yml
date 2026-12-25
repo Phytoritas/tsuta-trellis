@@ -35,7 +35,9 @@ jobs:
           info=$(jq -ce '
             def size($file): first(.assets[] | select(.name == $file and .size > 0) | .size);
             {
-              version: (.tag_name | ltrimstr("v")), date: .published_at[0:10],
+              version: (.tag_name | ltrimstr("v")),
+              # The day in Seoul, like the days of the measurements on the page.
+              date: (.published_at | fromdate + 32400 | todate | .[0:10]),
               setupBytes: size("Tsuta-Win-Setup.exe"), portableBytes: size("Tsuta-Win-Portable.zip")
             }
           ' "$RUNNER_TEMP/latest.json")
