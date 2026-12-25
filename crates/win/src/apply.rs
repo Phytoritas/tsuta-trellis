@@ -65,6 +65,17 @@ impl State {
                 self.settings.gauges = *on;
                 return Some(What::Settings);
             }
+            Command::PinTray { key, pin } => {
+                let (mut show, mut hide) = (&mut self.settings.tray_pins, &mut self.settings.tray_hidden);
+                if !pin {
+                    std::mem::swap(&mut show, &mut hide);
+                }
+                hide.retain(|known| known != key);
+                if !show.contains(key) {
+                    show.push(key.clone());
+                }
+                return Some(What::Settings);
+            }
             Command::Instead(on) => {
                 self.settings.instead = *on;
                 return Some(What::Settings);

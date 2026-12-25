@@ -235,7 +235,8 @@ pub fn run(state: &mut State, keys: &[&str]) {
 
 /// Programs without a window. They have no pictures here, so signs stand for them.
 fn tray() -> Vec<TrayIcon> {
-    let icons = [Icon::Cloud, Icon::Refresh, Icon::Star, Icon::Tag, Icon::Download, Icon::Disk];
+    let icons =
+        [Icon::Cloud, Icon::Refresh, Icon::Star, Icon::Tag, Icon::Download, Icon::Disk, Icon::Note, Icon::Clock, Icon::Keyboard];
     let names = [
         either("클라우드", "Cloud"),
         either("동기화", "Sync"),
@@ -243,10 +244,23 @@ fn tray() -> Vec<TrayIcon> {
         either("이름표", "Labels"),
         either("내려받기", "Downloads"),
         either("백업", "Backup"),
+        either("음악 재생기", "Music player"),
+        either("집중 타이머", "Focus timer"),
+        either("키보드 도우미", "Keyboard helper"),
     ];
-    let icon =
-        |(name, icon): (&str, Icon)| TrayIcon { id: name.to_owned(), name: name.to_owned(), look: Look::Icon(icon), plain: true };
-    names.into_iter().zip(icons).map(icon).collect()
+    names
+        .into_iter()
+        .zip(icons)
+        .enumerate()
+        .map(|(index, (name, icon))| TrayIcon {
+            id: name.to_owned(),
+            key: Some(format!("tray-{index}")),
+            promoted: index < 6,
+            name: name.to_owned(),
+            look: Look::Icon(icon),
+            plain: true,
+        })
+        .collect()
 }
 
 fn sunny(degrees: i32, now: u16) -> Weather {

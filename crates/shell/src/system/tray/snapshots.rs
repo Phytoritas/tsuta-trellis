@@ -1,0 +1,322 @@
+//! Windows keeps both the identities and the pictures it shows in Settings.
+//! The cache outlives programs, so check each entry with the running shell.
+
+use super::TrayIcon;
+use crate::text::{taken, until_end};
+use crate::windows::{Process, process_of, top_windows};
+use crate::{Picture, Rect};
+use std::collections::HashMap;
+use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Registry::*;
+use windows::Win32::UI::Shell::{
+    KF_FLAG_DONT_VERIFY, NOTIFYICONIDENTIFIER, SHGetKnownFolderPath, Shell_NotifyIconGetRect,
+};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, HWND_MESSAGE};
+use windows::core::{GUID, HSTRING, Owned, PCWSTR, w};
+
+type Owners = HashMap<String, Vec<HWND>>;
+
+pub(super) fn read(mut buttons: Vec<(&mut TrayIcon, Rect)>, arrow: Option<Rect>) {
+    let mut key = Owned::<HKEY>::default();
+    let path = w!("Control Panel\\NotifyIconSettings");
+    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, path, None, KEY_READ, &mut *key) }.is_err() {
+        return;
+    }
+    let order = Entry(*key, HSTRING::new())
+        .bytes(w!("UIOrderList"), RRF_RT_REG_BINARY)
+        .unwrap_or_default();
+    let indices: HashMap<_, _> = order
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .enumerate()
+        .map(|(index, bytes)| (u64::from_le_bytes(*bytes).to_string(), index))
+        .collect();
+    let mut entries = Vec::new();
+    let mut owners = None;
+    let mut name = [0; 256];
+    for index in 0.. {
+        if unsafe { RegEnumKeyW(*key, index, Some(&mut name)) }.is_err() {
+            break;
+        }
+        let name = until_end(&name);
+        let index = indices.get(&name).copied();
+        let entry = Entry(*key, name.into());
+        let tip = entry.text(w!("InitialTooltip")).unwrap_or_default();
+        let exact = !tip.is_empty() && buttons.iter().any(|(icon, _)| icon.name == tip);
+        if let Some((key, area)) = entry.locate(&mut owners, exact) {
+            let promoted = if let Some(arrow) = arrow.filter(|area| !area.is_empty()) {
+                area != arrow
+            } else {
+                entry.number(w!("IsPromoted")) == Some(1)
+            };
+            entries.push(Saved {
+                entry,
+                index,
+                key,
+                tip,
+                area,
+                promoted,
+            });
+        }
+    }
+    match_buttons(&mut buttons, entries);
+}
+
+struct Entry(HKEY, HSTRING);
+
+struct Saved {
+    entry: Entry,
+    index: Option<usize>,
+    key: String,
+    area: Rect,
+    tip: String,
+    promoted: bool,
+}
+
+impl Saved {
+    fn give(self, icon: &mut TrayIcon) {
+        icon.key = Some(self.key);
+        if icon.picture.is_none()
+            && let Some(bytes) = self.entry.bytes(w!("IconSnapshot"), RRF_RT_REG_BINARY)
+            && let Ok(picture) = Picture::decode(&bytes, 64)
+            && let Some(plain) = plain(&picture)
+        {
+            icon.picture = Some(picture);
+            icon.plain = plain;
+        }
+    }
+}
+
+fn match_buttons(buttons: &mut [(&mut TrayIcon, Rect)], mut entries: Vec<Saved>) {
+    // A shell rectangle identifies a single button whenever the panel is open.
+    // When it is folded, all hidden entries report the same arrow rectangle.
+    for (icon, area) in &mut *buttons {
+        if let Some(found) = entries.iter().position(|s| match &icon.key {
+            Some(key) => s.key == *key,
+            None => !area.is_empty() && s.area == *area,
+        }) {
+            entries.remove(found).give(icon);
+        }
+    }
+    // Explorer can put a returning program in a different place. Pick out the
+    // unique names first. Status text may have been appended to the tooltip.
+    for i in (0..entries.len()).rev() {
+        let saved = &entries[i];
+        if saved.tip.is_empty()
+            || !entries
+                .iter()
+                .enumerate()
+                .all(|(other, s)| other == i || s.tip != saved.tip)
+        {
+            continue;
+        }
+        let mut matching = buttons.iter_mut().filter(|(icon, _)| {
+            icon.key.is_none()
+                && icon.promoted == saved.promoted
+                && icon.name.starts_with(&saved.tip)
+        });
+        if let Some((icon, _)) = matching.next()
+            && matching.next().is_none()
+        {
+            entries.remove(i).give(icon);
+        }
+    }
+    // The folded island and UIOrderList use the same order. A partial
+    // provider or a stale list must not shift everyone by one place.
+    entries.sort_by_key(|s| s.index);
+    for promoted in [true, false] {
+        let missing = buttons
+            .iter_mut()
+            .filter(|(icon, _)| icon.key.is_none() && icon.promoted == promoted)
+            .collect::<Vec<_>>();
+        let (group, rest): (Vec<_>, Vec<_>) =
+            entries.into_iter().partition(|s| s.promoted == promoted);
+        entries = rest;
+        if group.len() == missing.len()
+            && (group.len() <= 1 || group.iter().all(|s| s.index.is_some()))
+        {
+            for (saved, (icon, _)) in group.into_iter().zip(missing) {
+                saved.give(icon);
+            }
+        }
+    }
+}
+
+impl Entry {
+    fn bytes(&self, name: PCWSTR, kind: REG_ROUTINE_FLAGS) -> Option<Vec<u8>> {
+        let mut size = 0;
+        unsafe {
+            RegGetValueW(self.0, &self.1, name, kind, None, None, Some(&mut size))
+                .ok()
+                .ok()?;
+            if size == 0 || size > 256 * 1024 {
+                return None;
+            }
+            let mut bytes = vec![0u8; size as usize];
+            let place = Some(bytes.as_mut_ptr().cast());
+            RegGetValueW(self.0, &self.1, name, kind, None, place, Some(&mut size))
+                .ok()
+                .ok()?;
+            bytes.truncate(size as usize);
+            Some(bytes)
+        }
+    }
+
+    fn number(&self, name: PCWSTR) -> Option<u32> {
+        Some(u32::from_le_bytes(
+            self.bytes(name, RRF_RT_REG_DWORD)?.try_into().ok()?,
+        ))
+    }
+
+    fn text(&self, name: PCWSTR) -> Option<String> {
+        let bytes = self.bytes(name, RRF_RT_REG_SZ)?;
+        let letters = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(u16::from_le_bytes)
+            .collect::<Vec<_>>();
+        Some(until_end(&letters))
+    }
+
+    fn locate(&self, owners: &mut Option<Owners>, exact: bool) -> Option<(String, Rect)> {
+        let mut id = NOTIFYICONIDENTIFIER {
+            cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
+            ..Default::default()
+        };
+        let locate =
+            |id: &NOTIFYICONIDENTIFIER| unsafe { Shell_NotifyIconGetRect(id) }.ok().map(Rect::from);
+        if let Some(guid) = self.text(w!("IconGuid")) {
+            id.guidItem = GUID::try_from(guid.trim_matches(['{', '}'])).ok()?;
+            return Some((format!("guid:{:?}", id.guidItem), locate(&id)?));
+        }
+        id.uID = self.number(w!("UID"))?;
+        let path = executable(&self.text(w!("ExecutablePath"))?)?;
+        let owners = owners.get_or_insert_with(by_program);
+        // Some processes refuse even a path query. Only check their windows
+        // if this exact initial tooltip is still on a live button.
+        let windows = owners
+            .get(&path)
+            .or_else(|| if exact { owners.get("") } else { None })?;
+        let area = windows.iter().find_map(|&window| {
+            id.hWnd = window;
+            locate(&id)
+        })?;
+        Some((format!("{}:{path}", id.uID), area))
+    }
+}
+
+fn executable(stored: &str) -> Option<String> {
+    if let Some((folder, rest)) = stored
+        .strip_prefix('{')
+        .and_then(|path| path.split_once('}'))
+    {
+        let folder = GUID::try_from(folder).ok()?;
+        let base = unsafe { SHGetKnownFolderPath(&folder, KF_FLAG_DONT_VERIFY, None) }.ok()?;
+        Some(format!("{}{rest}", taken(base)?).to_lowercase())
+    } else {
+        Some(stored.to_lowercase())
+    }
+}
+
+/// An icon may belong to a message-only window. Look up each program just once.
+fn by_program() -> Owners {
+    let mut paths = HashMap::new();
+    let mut windows = Owners::new();
+    let next = |after| unsafe { FindWindowExW(Some(HWND_MESSAGE), after, None, None) }.ok();
+    let messages = std::iter::successors(next(None), |&window| next(Some(window)));
+    for window in top_windows().into_iter().chain(messages) {
+        let process = process_of(window);
+        let path = paths.entry(process).or_insert_with(|| {
+            let file = Process::open(process)?.path()?;
+            Some(file.to_str()?.to_lowercase())
+        });
+        windows
+            .entry(path.clone().unwrap_or_default())
+            .or_default()
+            .push(window);
+    }
+    windows
+}
+
+/// A single dark or light glyph needs the bar's ink on a different background.
+fn plain(picture: &Picture) -> Option<bool> {
+    let mut visible = picture
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|pixel| pixel[3] >= 48)
+        .peekable();
+    visible.peek()?;
+    let dark = visible
+        .clone()
+        .all(|pixel| pixel[..3].iter().all(|&part| part <= 36));
+    let light = visible.all(|pixel| {
+        pixel[..3]
+            .iter()
+            .all(|&part| pixel[3].saturating_sub(part) <= 36)
+    });
+    Some(dark || light)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn button(name: &str) -> TrayIcon {
+        TrayIcon {
+            id: name.into(),
+            name: name.into(),
+            promoted: false,
+            key: None,
+            picture: Some(Picture {
+                width: 1,
+                height: 1,
+                pixels: [0, 0, 0, 255].into(),
+            }),
+            plain: true,
+        }
+    }
+
+    fn folded(index: usize, tip: &str) -> Saved {
+        Saved {
+            entry: Entry(HKEY::default(), HSTRING::new()),
+            index: Some(index),
+            key: index.to_string(),
+            tip: tip.into(),
+            area: Rect::new(460, 0, 40, 40),
+            promoted: false,
+        }
+    }
+
+    #[test]
+    fn folded_buttons_share_a_rectangle_and_one_program_returned_out_of_order() {
+        let mut icons = [button("A"), button("B"), button("Back again")];
+        let mut buttons: Vec<_> = icons
+            .iter_mut()
+            .map(|icon| (icon, Rect::default()))
+            .collect();
+        match_buttons(
+            &mut buttons,
+            vec![folded(4, ""), folded(1, "Back"), folded(3, "")],
+        );
+        assert_eq!(icons.map(|icon| icon.key.unwrap()), ["3", "4", "1"]);
+    }
+
+    #[test]
+    fn a_partial_provider_does_not_shift_the_remaining_pins() {
+        let mut icons = [button("A"), button("B")];
+        let mut buttons: Vec<_> = icons
+            .iter_mut()
+            .map(|icon| (icon, Rect::default()))
+            .collect();
+        match_buttons(
+            &mut buttons,
+            vec![folded(3, ""), folded(7, ""), folded(2, "B")],
+        );
+        assert_eq!(icons.map(|icon| icon.key), [None, Some("2".into())]);
+    }
+}

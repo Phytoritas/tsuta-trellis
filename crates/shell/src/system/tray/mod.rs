@@ -8,6 +8,7 @@
 
 mod overflow;
 mod pictures;
+mod snapshots;
 mod trace;
 
 use trace::trace;
@@ -30,7 +31,7 @@ use windows::core::{BOOL, Interface, Result, w};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TrayState {
-    /// The icons that are shown beside the clock, from the left.
+    /// From the left of the taskbar, then those behind its arrow.
     pub icons: Vec<TrayIcon>,
     /// Windows hides others behind an arrow.
     pub hidden: bool,
@@ -40,9 +41,13 @@ pub struct TrayState {
 pub struct TrayIcon {
     /// Stays the same as long as the icon is there.
     pub id: String,
+    /// The shell's GUID or executable and UID. Only for preferences, never for pressing.
+    pub key: Option<String>,
+    /// Windows would show it beside the clock.
+    pub promoted: bool,
     /// What the program says about itself.
     pub name: String,
-    /// None when the taskbar draws nothing that could be cut out.
+    /// None when neither a live picture nor a saved one is available.
     pub picture: Option<Picture>,
     /// It is a sign in one grey tone, made for the ground of the taskbar. On another one it needs another colour.
     pub plain: bool,
@@ -267,9 +272,11 @@ impl Keeper {
             hidden: self.arrow.is_some(),
         };
         trace(format_args!(
-            "visible={} icons={} pictures={} arrow={} retries={}",
+            "visible={} icons={} promoted={} keys={} pictures={} arrow={} retries={}",
             unsafe { IsWindowVisible(self.taskbar) }.as_bool(),
             state.icons.len(),
+            state.icons.iter().filter(|i| i.promoted).count(),
+            state.icons.iter().filter(|i| i.key.is_some()).count(),
             state.icons.iter().filter(|i| i.picture.is_some()).count(),
             state.hidden,
             self.retries
@@ -303,8 +310,8 @@ impl Keeper {
         }
     }
 
-    fn search(&mut self) -> Result<Buttons<IUIAutomationElement>> {
-        let below = |part: &IUIAutomationElement| unsafe {
+    fn below(&self, part: &IUIAutomationElement) -> Result<Buttons<IUIAutomationElement>> {
+        unsafe {
             let found =
                 part.FindAllBuildCache(TreeScope_Descendants, &self.either, &self.request)?;
             let count = found.Length()?;
@@ -324,10 +331,13 @@ impl Keeper {
                 buttons.is_some()
             ));
             buttons.ok_or_else(|| windows::core::Error::from(E_FAIL))
-        };
+        }
+    }
+
+    fn search(&mut self) -> Result<Buttons<IUIAutomationElement>> {
         // An apparently healthy provider may have lost all but the clock and network.
         if let Some(home) = self.home.take()
-            && let Ok(buttons) = below(&home)
+            && let Ok(buttons) = self.below(&home)
         {
             self.home = Some(home);
             return Ok(buttons);
@@ -337,7 +347,10 @@ impl Keeper {
         let mut last = windows::core::Error::from(E_FAIL);
         for root in std::iter::once(self.taskbar).chain(islands(self.taskbar)) {
             let part = unsafe { self.automation.ElementFromHandle(root) };
-            let result = part.as_ref().map_err(Clone::clone).and_then(below);
+            let result = part
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|part| self.below(part));
             trace(format_args!(
                 "parent={} result={:?}",
                 root == self.taskbar,
@@ -356,47 +369,77 @@ impl Keeper {
     }
 
     fn find(&mut self) -> Result<()> {
-        let Buttons { icons, arrow } = self.search()?;
+        let Buttons { mut icons, arrow } = self.search()?;
         self.arrow = arrow;
+        let promoted = icons.len();
         let print = self.print(&icons);
+        if let Some(popup) =
+            overflow::Opening::find(crate::windows::process_of(self.taskbar), false)
+        {
+            for root in std::iter::once(popup).chain(islands(popup)) {
+                if let Ok(part) = unsafe { self.automation.ElementFromHandle(root) }
+                    && let Ok(hidden) = self.below(&part)
+                    && !hidden.icons.is_empty()
+                {
+                    icons.extend(hidden.icons);
+                    break;
+                }
+            }
+        }
         let old = std::mem::take(&mut self.known);
         for (index, (button, area)) in icons.iter().enumerate() {
             let id = button_id(unsafe { id_of(button) });
             let name =
                 String::from_utf16_lossy(&unsafe { button.CachedName() }.unwrap_or_default());
             // The buttons overlap a little.
-            let next = icons
+            let next = icons[..promoted]
                 .get(index + 1)
                 .map_or(area.right, |(_, next)| next.left);
-            let area = Rect {
+            let cut_area = Rect {
                 right: area.right.min(next),
                 ..*area
             };
             let before = old.iter().find(|known| known.icon.id == id);
-            let now = print.as_ref().map(|print| print.mark(area));
-            let kept = |known: &Known| (known.icon.picture.clone(), known.icon.plain);
-            let (mark, (picture, plain)) = match (now, before) {
-                (Some(now), Some(before)) if before.print == Some(now) => (Some(now), kept(before)),
-                (Some(now), _) => {
-                    let cut = print.as_ref().and_then(|print| cut_out(print, area));
-                    (
-                        Some(now),
-                        cut.map_or((None, false), |(picture, plain)| (Some(picture), plain)),
-                    )
-                }
-                (None, Some(before)) => (before.print, kept(before)),
-                (None, None) => (None, (None, false)),
-            };
+            let print = print.as_ref().filter(|_| index < promoted);
+            let mark = print.map(|print| print.mark(cut_area));
+            let changed = mark != before.and_then(|known| known.print);
+            // A hidden taskbar can report success and still print a single solid colour.
+            // Keep the last picture for the same button, even when that happens.
+            let cut = print
+                .filter(|_| changed)
+                .and_then(|print| cut_out(print, cut_area));
+            let last =
+                before.and_then(|known| Some((known.icon.picture.clone()?, known.icon.plain)));
+            let (picture, plain) = cut
+                .or(last)
+                .map_or((None, false), |(image, plain)| (Some(image), plain));
             self.known.push(Known {
                 icon: TrayIcon {
                     id,
+                    key: before.and_then(|known| known.icon.key.clone()),
+                    promoted: index < promoted,
                     name,
                     picture,
                     plain,
                 },
-                print: mark,
+                print: mark.or_else(|| before.and_then(|known| known.print)),
                 button: button.clone(),
             });
+        }
+        // Registration can lag behind the button after Explorer restarts.
+        // An unresolved identity gets another chance on the next look.
+        if self.known.iter().any(|known| known.icon.key.is_none()) {
+            let arrow = self
+                .arrow
+                .as_ref()
+                .and_then(|button| unsafe { button.CachedBoundingRectangle() }.ok())
+                .map(Rect::from);
+            let icons = self
+                .known
+                .iter_mut()
+                .zip(icons)
+                .map(|(known, (_, area))| (&mut known.icon, area));
+            snapshots::read(icons.collect(), arrow);
         }
         Ok(())
     }
@@ -620,7 +663,7 @@ impl<T> Buttons<T> {
         // Hidden buttons can still be invoked. With no coordinates keep provider order
         // and use a generic icon (or the last picture) until Explorer draws them.
         if icons.iter().all(|(_, area)| !area.is_empty()) {
-            icons.sort_by_key(|(_, area)| area.left);
+            icons.sort_by_key(|(_, area)| (area.top, area.left));
         }
         let arrow = arrow.or_else(|| {
             let first = icons

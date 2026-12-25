@@ -728,7 +728,14 @@ impl Engines {
             (None, Some(picture)) => Look::Picture(shared(picture)),
             (None, None) => Look::Icon(Icon::Program),
         };
-        TrayIcon { id: icon.id.clone(), name: icon.name.clone(), look, plain: icon.plain }
+        TrayIcon {
+            id: icon.id.clone(),
+            key: icon.key.clone(),
+            promoted: icon.promoted,
+            name: icon.name.clone(),
+            look,
+            plain: icon.plain,
+        }
     }
 
     /// The icons beside the clock of Windows tell nothing by themselves.

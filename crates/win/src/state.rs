@@ -77,6 +77,8 @@ impl App {
 #[derive(Clone, Debug)]
 pub struct TrayIcon {
     pub id: String,
+    pub key: Option<String>,
+    pub promoted: bool,
     pub name: String,
     pub look: Look,
     /// Its picture has only one grey tone, so it is shown in the colour of the text.
@@ -248,7 +250,7 @@ pub struct State {
     pub apps: Vec<App>,
     /// Icons by the key of their program.
     pub icons: HashMap<String, Arc<Picture>>,
-    /// The icons Windows shows beside its clock, in its order.
+    /// The programs beside the clock, including those behind the arrow.
     pub tray: Vec<TrayIcon>,
     /// Windows has more of them behind an arrow.
     pub hides_icons: bool,
@@ -287,6 +289,26 @@ pub struct State {
 }
 
 impl State {
+    /// Keep deliberate pins in the order chosen, followed by Windows' defaults.
+    pub fn tray_pins(&self) -> Vec<&TrayIcon> {
+        let pins = &self.settings.tray_pins;
+        let mut shown: Vec<_> = self
+            .tray
+            .iter()
+            .filter(|icon| {
+                icon.key
+                    .as_ref()
+                    .map_or(icon.promoted, |key| pins.contains(key) || icon.promoted && !self.settings.tray_hidden.contains(key))
+            })
+            .collect();
+        if !pins.is_empty() {
+            shown.sort_by_key(|icon| {
+                icon.key.as_ref().and_then(|key| pins.iter().position(|pin| pin == key)).unwrap_or(pins.len())
+            });
+        }
+        shown
+    }
+
     /// Nobody has answered the card of the first start yet. A program that is only tried does not ask.
     pub fn is_new(&self) -> bool {
         self.starts.is_some() && !self.settings.welcomed
@@ -598,6 +620,10 @@ pub enum Command {
 
     // Windows itself.
     Tray(TrayWish),
+    PinTray {
+        key: String,
+        pin: bool,
+    },
     Capture,
     Alerts,
     NetworkSettings,
