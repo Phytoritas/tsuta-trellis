@@ -1,7 +1,7 @@
 //! The small panel under a part of the bar. It shows the windows of a program as they are right now, or a few words.
 
 use crate::panel::*;
-use crate::parts::{self, SHADOW, bold, text, touch};
+use crate::parts::{self, bold, text, touch};
 use crate::state::{App, Command, Hint, Open, State, What};
 use crate::words;
 use std::time::Duration;
@@ -101,7 +101,7 @@ impl Panel for Preview {
             0 => (canvas.width(&self.words, text(12.5)).min(320.0) + 24.0, 32.0),
             count => (TILE * count as f32 + EDGE * 2.0, TITLE + PICTURE + 8.0 + EDGE * 2.0),
         };
-        room.beside_bar(width, height, 6.0).inset(-SHADOW, -SHADOW)
+        parts::around(room.beside_bar(width, height, 6.0))
     }
 
     fn manners(&self) -> Manners {
@@ -220,7 +220,9 @@ impl Panel for Preview {
     fn holds(&self, at: Point) -> bool {
         // The shadow lets the pointer through to the bar.
         let count = self.windows.len() as f32;
-        let pane = Rect::new(SHADOW, SHADOW, TILE * count + EDGE * 2.0, TITLE + PICTURE + 8.0 + EDGE * 2.0);
+        let pane = Rect::new(0.0, 0.0, TILE * count + EDGE * 2.0, TITLE + PICTURE + 8.0 + EDGE * 2.0);
+        let window = parts::around(pane);
+        let pane = pane.moved(-window.x, -window.y);
         count > 0.0 && pane.inset(-6.0, -6.0).contains(at)
     }
 

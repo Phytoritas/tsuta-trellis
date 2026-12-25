@@ -17,6 +17,7 @@ use trellis_files::api::Picture;
 use trellis_words::Language;
 use tsuta_shell::{Rect as Pixels, WindowId};
 use tsuta_ui::canvas::Canvas;
+use tsuta_ui::desk::BAR_HEIGHT;
 use tsuta_ui::geometry::{Point, Rect};
 use tsuta_ui::graphics::Device;
 use tsuta_ui::layers::{self, Stage};
@@ -30,6 +31,9 @@ use tsuta_win::shown::Shown;
 use tsuta_win::state::{Command, Part};
 use tsuta_win::{assets, words};
 use windows::core::Result;
+
+/// The blur of Windows behind glass, as a standard deviation.
+const BLUR: f32 = 20.0;
 
 /// Stands in for the windows.
 #[derive(Default)]
@@ -127,7 +131,7 @@ fn main() -> Result<()> {
     let mut program = Program::new(state, Box::new(demo), Device::quick()?, Paper::default())?;
     let whole = Rect::new(0.0, 0.0, width, height);
     let at_bottom = option("edge") == Some("bottom");
-    let bar = Rect::new(0.0, if at_bottom { height - 44.0 } else { 0.0 }, width, 44.0);
+    let bar = Rect::new(0.0, if at_bottom { height - BAR_HEIGHT } else { 0.0 }, width, BAR_HEIGHT);
     let room = Room { screen: whole, work: whole, bar, at_bottom, anchor: None, monitor: 1 };
     program.windows_dark = dark;
     program.set_sites(vec![Site { room, scale, corner: (0, 0), slim: false, covered: false }]);
@@ -373,7 +377,7 @@ impl Walk {
                     area.right().min(whole.w) - area.x.max(0.0),
                     area.bottom().min(whole.h) - area.y.max(0.0),
                 );
-                let frost = canvas.frost(seen);
+                let frost = canvas.frost_in(seen, BLUR, Some(shown.view(state).desk.light));
                 let backdrop = shown.backdrop(state);
                 let shape = match &backdrop {
                     Backdrop::Shape(corners) => canvas.shape_of(corners),

@@ -410,7 +410,7 @@ impl Frames for Glass {
             }
         };
         frame.surface.shape_backdrop(shape.as_ref().map(Shape::geometry))?;
-        frame.surface.show_backdrop(Some(desk.theme.light))
+        frame.surface.show_backdrop(Some(desk.light))
     }
 
     fn is_ready(&self, frame: &Frame) -> bool {

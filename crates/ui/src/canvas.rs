@@ -3,6 +3,7 @@
 use crate::emblems::{self, Emblem, Layer, Place, Ramp};
 use crate::fonts::{FontFile, Fonts};
 use crate::geometry::{Color, Point, Rect};
+use crate::glass::Light;
 use crate::graphics::Device;
 use crate::icons::{self, Icon};
 use crate::outline::{self, Corner, Stem};
@@ -491,6 +492,11 @@ impl Canvas {
 
     /// A soft light that fades out towards the given radius.
     pub fn glow(&self, area: Rect, center: Point, radius: Point, value: Color) {
+        self.glow_in(area, 0.0, center, radius, value);
+    }
+
+    /// The same in an area with round corners.
+    pub fn glow_in(&self, area: Rect, corner: f32, center: Point, radius: Point, value: Color) {
         if area.is_empty() || value.a <= 0.0 {
             return;
         }
@@ -508,7 +514,12 @@ impl Canvas {
             )
         });
         if let Ok(brush) = made {
-            unsafe { self.context.FillRectangle(&edges(area), &brush) };
+            unsafe {
+                match corner > 0.0 {
+                    true => self.context.FillRoundedRectangle(&rounded(area, corner), &brush),
+                    false => self.context.FillRectangle(&edges(area), &brush),
+                }
+            };
         }
     }
 
@@ -525,17 +536,30 @@ impl Canvas {
 
     /// The fine grain of frosted glass. It also hides the steps in very soft colour changes.
     pub fn grain(&self, area: Rect, opacity: f32) {
+        self.grain_in(area, 0.0, opacity);
+    }
+
+    /// The same in an area with round corners.
+    pub fn grain_in(&self, area: Rect, corner: f32, opacity: f32) {
         let pixel = 1.0 / self.scale;
         unsafe {
             self.grain.SetOpacity(opacity);
             self.grain.SetTransform(&Matrix3x2 { m11: pixel, m12: 0.0, m21: 0.0, m22: pixel, m31: 0.0, m32: 0.0 });
-            self.context.FillRectangle(&edges(area), &self.grain);
+            match corner > 0.0 {
+                true => self.context.FillRoundedRectangle(&rounded(area, corner), &self.grain),
+                false => self.context.FillRectangle(&edges(area), &self.grain),
+            }
         }
     }
 
     /// Copies and blurs what was drawn inside the area so far. Nothing may be clipped at that time.
     pub fn frost(&self, area: Rect) -> Option<Frost> {
-        const BLUR: f32 = 15.0;
+        self.frost_in(area, 15.0, None)
+    }
+
+    /// The same with another blur, a standard deviation in units of length, and in the light of a pane of glass. It
+    /// shows in a picture what Windows does behind a real window.
+    pub fn frost_in(&self, area: Rect, blur: f32, light: Option<Light>) -> Option<Frost> {
         let area = self.snapped(area);
         let pixel = |value: f32| (value.max(0.0) * self.scale).round() as u32;
         let from =
@@ -553,14 +577,23 @@ impl Canvas {
         let brush = unsafe {
             let copy = self.context.CreateBitmap(size, None, 0, &about).ok()?;
             copy.CopyFromRenderTarget(None, &self.context, Some(&from)).ok()?;
-            let blur = self.context.CreateEffect(&CLSID_D2D1GaussianBlur).ok()?;
-            blur.SetInput(0, &copy, true);
+            let effect = self.context.CreateEffect(&CLSID_D2D1GaussianBlur).ok()?;
+            effect.SetInput(0, &copy, true);
             let (spread, edge) =
                 (D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32);
-            blur.SetValue(spread, D2D1_PROPERTY_TYPE_FLOAT, &BLUR.to_ne_bytes()).ok()?;
-            blur.SetValue(edge, D2D1_PROPERTY_TYPE_ENUM, &D2D1_BORDER_MODE_HARD.0.to_ne_bytes()).ok()?;
+            effect.SetValue(spread, D2D1_PROPERTY_TYPE_FLOAT, &blur.to_ne_bytes()).ok()?;
+            effect.SetValue(edge, D2D1_PROPERTY_TYPE_ENUM, &D2D1_BORDER_MODE_HARD.0.to_ne_bytes()).ok()?;
             let ink = D2D1_BRUSH_PROPERTIES { opacity: 1.0, transform };
-            self.context.CreateImageBrush(&blur.GetOutput().ok()?, &part, Some(&ink)).ok()?
+            let mut seen = effect.GetOutput().ok()?;
+            if let Some(light) = light {
+                let matrix = self.context.CreateEffect(&CLSID_D2D1ColorMatrix).ok()?;
+                matrix.SetInput(0, &seen, true);
+                let values: Vec<u8> = light.matrix().iter().flat_map(|value| value.to_ne_bytes()).collect();
+                let name = D2D1_COLORMATRIX_PROP_COLOR_MATRIX.0 as u32;
+                matrix.SetValue(name, D2D1_PROPERTY_TYPE_MATRIX_5X4, &values).ok()?;
+                seen = matrix.GetOutput().ok()?;
+            }
+            self.context.CreateImageBrush(&seen, &part, Some(&ink)).ok()?
         };
         Some(Frost(brush))
     }
@@ -850,10 +883,6 @@ impl Canvas {
 
     pub(crate) fn within_shape<R>(&mut self, area: Rect, shape: Option<ID2D1Geometry>, draw: impl FnOnce(&mut Canvas) -> R) -> R {
         if shape.is_some() { self.masked(area, 1.0, None, shape, draw) } else { draw(self) }
-    }
-
-    pub(crate) fn outline_geometry(&self, shape: &ID2D1Geometry, width: f32, value: Color) {
-        unsafe { self.context.DrawGeometry(shape, self.paint(value), width, None) };
     }
 
     /// A part of a ring, from the top and with the clock. Dashes and the spaces between them are parts of the width.

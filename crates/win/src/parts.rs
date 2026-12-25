@@ -1,14 +1,19 @@
 //! Small parts several panels are made of.
 
 use crate::panel::View;
+use std::time::Duration;
 use tsuta_ui::canvas::{Canvas, Style, Weight};
 use tsuta_ui::desk::PANE_RADIUS;
-use tsuta_ui::geometry::{Color, Rect};
+use tsuta_ui::geometry::{Color, Point, Rect};
 use tsuta_ui::icons::Icon;
+use tsuta_ui::layers::{self, Motion, Stage};
+use tsuta_ui::motion::Curve;
 use tsuta_ui::text_field::TextField;
 
-/// Room around a small floating pane for its shadow.
-pub const SHADOW: f32 = 44.0;
+/// Room around a floating pane for its shadow, which falls downwards. Use [around] and [inner] where it is possible.
+pub const SHADOW: f32 = 48.0;
+const SHADOW_ABOVE: f32 = 24.0;
+const SHADOW_BELOW: f32 = 72.0;
 
 /// The usual text of the design at a size.
 pub const fn text(size: f32) -> Style {
@@ -19,16 +24,67 @@ pub const fn bold(size: f32) -> Style {
     Style::new(size, Weight::Semibold).tracked(-0.012).tabular()
 }
 
-/// The pane of a window that is larger by [SHADOW] on every side. Goes with [crate::panel::Backdrop::Rounds] of
-/// [inner].
+/// The texts of the screens. Bright letters on a dark ground look bolder than they are, so they are set lighter.
+pub fn body(dark: bool) -> Style {
+    plain(13.5, dark)
+}
+
+pub const fn strong() -> Style {
+    Style::new(13.5, Weight::Bold).tabular()
+}
+
+/// Facts beside a name, and the smallest text.
+pub fn fact(dark: bool) -> Style {
+    plain(12.5, dark)
+}
+
+pub fn small(dark: bool) -> Style {
+    plain(12.0, dark)
+}
+
+/// Text of any size in the usual strength.
+pub fn plain(size: f32, dark: bool) -> Style {
+    Style::new(size, if dark { Weight::Regular } else { Weight::Medium }).tabular()
+}
+
+/// The pane of a window made with [around]. Goes with [pane_backdrop].
 pub fn floating(canvas: &mut Canvas, view: &View) {
     canvas.pane(inner(view.area), view.desk, view.state.ground);
 }
 
-/// The pane within the window of [floating].
-pub fn inner(area: Rect) -> Rect {
-    area.inset(SHADOW, SHADOW)
+/// The same with a rail at the left.
+pub fn floating_with_rail(canvas: &mut Canvas, rail: f32, view: &View) {
+    canvas.pane_with_rail(inner(view.area), Some(rail), view.desk, view.state.ground);
 }
+
+/// The window for a pane, with room for its shadow.
+pub fn around(pane: Rect) -> Rect {
+    Rect::new(pane.x - SHADOW, pane.y - SHADOW_ABOVE, pane.w + SHADOW * 2.0, pane.h + SHADOW_ABOVE + SHADOW_BELOW)
+}
+
+/// The pane within a window made with [around].
+pub fn inner(area: Rect) -> Rect {
+    let height = area.h - SHADOW_ABOVE - SHADOW_BELOW;
+    Rect::new(area.x + SHADOW, area.y + SHADOW_ABOVE, area.w - SHADOW * 2.0, height)
+}
+
+/// A floating screen comes down a little while it appears. Also turns one around that was going.
+pub fn appear(stage: &Stage) {
+    if stage.all.opacity(layers::now()) < 0.001 {
+        stage.all.move_to(HIGHER, Motion::AT_ONCE);
+    }
+    stage.all.move_to(Point::default(), Motion::new(180, Curve::SETTLE));
+    stage.all.fade_to(1.0, Motion::new(180, Curve::SETTLE));
+}
+
+/// The way back, with the time it takes for [crate::panel::Panel::closing].
+pub fn vanish(stage: &Stage) -> Duration {
+    stage.all.move_to(HIGHER, Motion::new(130, Curve::LEAVE));
+    stage.all.fade_to(0.0, Motion::new(130, Curve::LEAVE));
+    Duration::from_millis(130)
+}
+
+const HIGHER: Point = Point { x: 0.0, y: -10.0 };
 
 pub fn pane_backdrop(view: &View) -> crate::panel::Backdrop {
     crate::panel::Backdrop::Rounds(vec![(inner(view.area), PANE_RADIUS)])

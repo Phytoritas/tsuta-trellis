@@ -3,10 +3,8 @@
 
 use crate::canvas::Canvas;
 use crate::geometry::{Color, Point, Rect};
-use crate::glass::GlassShape;
 use crate::graphics::Device;
 use crate::motion::Curve;
-use crate::wave::{Wave, unfolding};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::mem::ManuallyDrop;
 use std::rc::Rc;
@@ -71,21 +69,19 @@ struct Track {
     to: f32,
     start: Option<Instant>,
     motion: Motion,
-    /// Places it passes in equal times, for ways no curve describes.
-    steps: Option<Rc<[f32]>>,
     /// Windows still has an animation that holds the value.
     held: bool,
 }
 
 impl Track {
     fn still(value: f32) -> Track {
-        Track { from: value, to: value, start: None, motion: Motion::AT_ONCE, steps: None, held: false }
+        Track { from: value, to: value, start: None, motion: Motion::AT_ONCE, held: false }
     }
 
     fn go(&mut self, to: f32, now: Instant, motion: Motion) {
         let from = self.at(now);
         let moves = !motion.time.is_zero();
-        *self = Track { from, to, start: moves.then_some(now), motion, steps: None, held: self.held || moves };
+        *self = Track { from, to, start: moves.then_some(now), motion, held: self.held || moves };
     }
 
     fn at(&self, now: Instant) -> f32 {
@@ -97,11 +93,6 @@ impl Track {
             part = part.fract();
         } else if part >= 1.0 {
             return self.to;
-        }
-        if let Some(steps) = &self.steps {
-            let place = part * (steps.len() - 1) as f32;
-            let index = (place as usize).min(steps.len() - 2);
-            return steps[index] + (steps[index + 1] - steps[index]) * (place - index as f32);
         }
         self.from + (self.to - self.from) * self.motion.curve.at(part)
     }
@@ -332,20 +323,6 @@ impl Layer {
         }
     }
 
-    /// Goes through these heights in equal times.
-    pub fn sink_through(&self, heights: Rc<[f32]>, motion: Motion) {
-        let (Some(first), Some(last)) = (heights.first(), heights.last()) else { return };
-        let mut tracks = self.0.tracks.borrow_mut();
-        let start = (!motion.time.is_zero() && heights.len() > 1).then(self::now);
-        let held = tracks.y.held || start.is_some();
-        tracks.y = Track { from: *first, to: *last, start, motion, steps: Some(heights), held };
-        if let Some(visual) = &self.0.visual {
-            let (back, unit) = (self.middle(), self.0.unit.get());
-            let x = (tracks.x.to - back) * unit;
-            give(visual, [(h!("Offset.Y"), &mut tracks.y)], -back, unit, |[y]| visual.SetOffset(Vector3 { x, y, z: 0.0 }));
-        }
-    }
-
     /// Changes the size of a plate or of a picture, whose pixels are stretched.
     pub fn size_to(&self, width: f32, height: f32, motion: Motion) {
         let now = self::now();
@@ -418,6 +395,10 @@ impl Layer {
     }
 
     /// Where it is now.
+    pub fn opacity(&self, now: Instant) -> f32 {
+        self.0.tracks.borrow().opacity.at(now)
+    }
+
     pub fn place(&self, now: Instant) -> Point {
         let tracks = self.0.tracks.borrow();
         Point { x: tracks.x.at(now), y: tracks.y.at(now) }
@@ -493,7 +474,6 @@ impl Layer {
     }
 }
 
-/// Lets Windows carry out what the track says.
 /// Hands new values to Windows, which moves them there. Values that just change are set without an animation, because
 /// each of those costs time at its beginning and wakes the program at its end.
 fn give<const N: usize>(
@@ -518,22 +498,15 @@ fn give<const N: usize>(
     let _ = set(values);
 }
 
+/// Lets Windows carry out what the track says.
 fn start(what: &impl Interface, name: &HSTRING, track: &Track, shift: f32, unit: f32) {
     let value = |at: f32| (at + shift) * unit;
     let begin = || -> Result<()> {
         let what: CompositionObject = what.cast()?;
         let compositor = what.Compositor()?;
         let animation = compositor.CreateScalarKeyFrameAnimation()?;
-        if let Some(steps) = &track.steps {
-            let even = compositor.CreateLinearEasingFunction()?;
-            for (index, step) in steps.iter().enumerate() {
-                let part = index as f32 / (steps.len() - 1) as f32;
-                animation.InsertKeyFrameWithEasingFunction(part, value(*step), &even)?;
-            }
-        } else {
-            animation.InsertKeyFrame(0.0, value(track.from))?;
-            animation.InsertKeyFrameWithEasingFunction(1.0, value(track.to), &easing(&compositor, track.motion.curve)?)?;
-        }
+        animation.InsertKeyFrame(0.0, value(track.from))?;
+        animation.InsertKeyFrameWithEasingFunction(1.0, value(track.to), &easing(&compositor, track.motion.curve)?)?;
         animation.SetDuration(span(track.motion.time))?;
         if !track.motion.delay.is_zero() {
             animation.SetDelayTime(span(track.motion.delay))?;
@@ -557,44 +530,6 @@ fn easing(compositor: &Compositor, curve: Curve) -> Result<CompositionEasingFunc
     compositor.CreateCubicBezierEasingFunction(point(from), point(to))?.cast()
 }
 
-/// How many places of the wave Windows gets for one way. It draws straight ways between them.
-const STEPS: usize = 24;
-
-/// A sheet that hangs from the bar with a wavy edge.
-struct Fold {
-    wave: Wave,
-    path: Option<CompositionPathGeometry>,
-    clip: Option<CompositionGeometricClip>,
-    /// The line of light along the edge.
-    rim: Option<(f32, Color)>,
-    line: Option<ShapeVisual>,
-    /// The soft shadow under the edge, and how far down it lies when the sheet is open.
-    shadow: Option<(Layer, f32)>,
-    opens: bool,
-    /// Where this way began, how far open and with how much sway, and how far open it ends.
-    from: (f32, f32),
-    goal: f32,
-    start: Option<Instant>,
-    time: Duration,
-}
-
-impl Fold {
-    /// How far it is open and how much it sways.
-    fn at(&self, now: Instant) -> (f32, f32) {
-        let since = self.start.map_or(self.time, |start| now.saturating_duration_since(start));
-        self.step(if self.time.is_zero() { 1.0 } else { since.as_secs_f32() / self.time.as_secs_f32() })
-    }
-
-    /// The same after a part of the way. A way that begins in the middle takes the sway along and lets it fade.
-    fn step(&self, part: f32) -> (f32, f32) {
-        let (open, sway) = unfolding(self.opens, part);
-        let done = if self.opens { open } else { 1.0 - open };
-        let way = self.goal - self.from.0;
-        let rest = 1.0 - part.clamp(0.0, 1.0);
-        (self.from.0 + way * done, sway * way.abs().min(1.0) + self.from.1 * rest * rest * rest)
-    }
-}
-
 /// The layers of one window. From below there are the shadow of the window, the body with the blurred desktop, what
 /// lies under the painted picture, the painted picture itself, and what lies above it. Lengths are device independent
 /// pixels.
@@ -604,14 +539,13 @@ pub struct Stage {
     scale: Cell<f32>,
     /// Everything in the window, for moving it as a whole.
     pub all: Layer,
-    /// Under the body. The wave does not cut it.
+    /// Under the body, for what surrounds it.
     pub behind: Layer,
     pub body: Layer,
     pub below: Layer,
     /// The painted picture. Its size is that of the window.
     pub content: Layer,
     pub above: Layer,
-    fold: RefCell<Option<Fold>>,
 }
 
 impl Stage {
@@ -628,25 +562,13 @@ impl Stage {
             below: group(),
             content: group(),
             above: group(),
-            fold: RefCell::default(),
         }
     }
 
     pub(crate) fn in_window(device: &Device, visuals: [&ContainerVisual; 6]) -> Result<Stage> {
         let [all, behind, body, below, content, above] = visuals.map(|visual| Layer::of(visual.clone()));
         let compositor = Some(compositor()?);
-        Ok(Stage {
-            device: device.clone(),
-            compositor,
-            scale: Cell::new(1.0),
-            all,
-            behind,
-            body,
-            below,
-            content,
-            above,
-            fold: RefCell::default(),
-        })
+        Ok(Stage { device: device.clone(), compositor, scale: Cell::new(1.0), all, behind, body, below, content, above })
     }
 
     pub fn scale(&self) -> f32 {
@@ -665,9 +587,6 @@ impl Stage {
             layer.0.unit.set(scale);
             layer.turn_about(layer.0.center.get());
         }
-        if let Some(clip) = self.fold.borrow().as_ref().and_then(|fold| fold.clip.as_ref()) {
-            let _ = clip.SetScale(Vector2 { x: scale, y: scale });
-        }
     }
 
     /// Takes everything away that was added, and lets the window stand still.
@@ -681,14 +600,6 @@ impl Stage {
         }
         for layer in [&self.all, &self.body, &self.content] {
             layer.scale_to(1.0, Motion::AT_ONCE);
-        }
-        if let Some(fold) = self.fold.take() {
-            if let Some(visual) = &self.body.0.visual {
-                let _ = visual.SetClip(None);
-            }
-            if let (Some(line), Some(above)) = (&fold.line, &self.above.0.visual) {
-                let _ = above.Children().and_then(|children| children.Remove(line));
-            }
         }
     }
 
@@ -852,78 +763,6 @@ impl Stage {
         let _ = work();
     }
 
-    /// Gives the body a wavy lower edge with a line of light on it. It is folded until [Stage::unfold].
-    pub fn hang(&self, wave: Wave, rim: Option<(f32, Color)>) {
-        let still = Duration::ZERO;
-        let mut fold = Fold {
-            wave,
-            path: None,
-            clip: None,
-            rim,
-            line: None,
-            shadow: None,
-            opens: false,
-            from: (0.0, 0.0),
-            goal: 0.0,
-            start: None,
-            time: still,
-        };
-        if let Some(compositor) = &self.compositor {
-            let mut make = || -> Result<()> {
-                let geometry = compositor.CreatePathGeometryWithPath(&self.path(&wave, 0.0, 0.0)?)?;
-                let clip = compositor.CreateGeometricClipWithGeometry(&geometry)?;
-                clip.SetScale(Vector2 { x: self.scale(), y: self.scale() })?;
-                if let Some(visual) = &self.body.0.visual {
-                    visual.SetClip(&clip)?;
-                    visual.SetBorderMode(CompositionBorderMode::Soft)?;
-                }
-                if let Some((width, color)) = rim {
-                    let shape = compositor.CreateSpriteShapeWithGeometry(&geometry)?;
-                    shape.SetStrokeThickness(width)?;
-                    shape.SetStrokeBrush(&brush(compositor, color)?)?;
-                    let line = shapes(compositor, &shape, wave.width, wave.lowest + 40.0)?;
-                    if let Some(above) = &self.above.0.visual {
-                        above.Children()?.InsertAtBottom(&line)?;
-                    }
-                    fold.line = Some(line);
-                }
-                (fold.path, fold.clip) = (Some(geometry), Some(clip));
-                Ok(())
-            };
-            let _ = make();
-        }
-        *self.fold.borrow_mut() = Some(fold);
-    }
-
-    /// Lays a soft shadow below the edge that [Stage::hang] made. It goes along with the sheet. The blur is that of
-    /// a style sheet, half of the width of the soft border.
-    pub fn shade_edge(&self, down: f32, blur: f32, color: Color) {
-        // So soft a picture needs few pixels. The compositor makes them larger.
-        const COARSE: f32 = 8.0;
-        const HIDDEN: f32 = 12.0;
-        let mut kept = self.fold.borrow_mut();
-        let Some(fold) = &mut *kept else { return };
-        let columns = (fold.wave.width / COARSE).ceil().max(1.0) as usize;
-        let edge: Vec<f32> = (0..columns).map(|column| fold.wave.height_at((column as f32 + 0.5) * COARSE, 1.0)).collect();
-        let top = edge.iter().copied().fold(fold.wave.lowest, f32::min) - HIDDEN;
-        let rows = ((fold.wave.lowest + down + blur * 2.2 - top) / COARSE).ceil().max(1.0) as usize;
-        let mut pixels = Vec::with_capacity(columns * rows * 4);
-        for row in 0..rows {
-            let y = top + (row as f32 + 0.5) * COARSE;
-            for edge in &edge {
-                // Close to the soft border a blurred half plane has. Under the sheet it would shine through.
-                let soft = 1.0 / (1.0 + ((y - edge - down) / blur * 1.7).exp());
-                let alpha = color.a * soft * ((y - edge) / HIDDEN + 1.0).clamp(0.0, 1.0);
-                pixels.extend([color.b, color.g, color.r, 1.0].map(|part| (part * alpha * 255.0).round() as u8));
-            }
-        }
-        let picture = Arc::new(Picture { width: columns as u32, height: rows as u32, pixels });
-        let layer = self.photo(&picture, columns as f32 * COARSE, rows as f32 * COARSE);
-        layer.move_to(Point { x: 0.0, y: top - (fold.wave.lowest - fold.wave.bar) }, Motion::AT_ONCE);
-        self.behind.add(&layer);
-        fold.shadow = Some((layer, top));
-    }
-
     /// Paints everything as it is at this moment, for a stage without a window. The area is that of the window, the
     /// ground stands for the blurred desktop, and the content is what the window would paint.
     pub fn paint(
@@ -934,120 +773,22 @@ impl Stage {
         ground: impl FnOnce(&mut Canvas),
         content: impl FnOnce(&mut Canvas),
     ) {
-        let folded = self.fold.borrow().as_ref().map(|fold| (fold.at(now), fold.wave, fold.rim));
-        let shape = folded.and_then(|((open, sway), wave, _)| wave_shape(&self.device, &wave, open, sway).ok());
-        let shape: Option<ID2D1Geometry> = shape.and_then(|shape| shape.cast().ok());
         let faded = |layer: &Layer| layer.0.tracks.borrow().opacity.at(now);
         canvas.faded(area, faded(&self.all), |canvas| {
             canvas.placed(self.all.transform(now), |canvas| {
                 self.behind.paint(canvas, now, 1.0);
-                canvas.within_shape(area, shape.clone(), |canvas| {
-                    canvas.faded(area, faded(&self.body), |canvas| {
-                        canvas.placed(self.body.transform(now), |canvas| {
-                            ground(canvas);
-                            self.below.paint(canvas, now, 1.0);
-                            canvas.faded(area, faded(&self.content), |canvas| {
-                                canvas.placed(self.content.transform(now), content);
-                            });
+                canvas.faded(area, faded(&self.body), |canvas| {
+                    canvas.placed(self.body.transform(now), |canvas| {
+                        ground(canvas);
+                        self.below.paint(canvas, now, 1.0);
+                        canvas.faded(area, faded(&self.content), |canvas| {
+                            canvas.placed(self.content.transform(now), content);
                         });
                     });
                 });
-                if let (Some(shape), Some((_, _, Some((width, color))))) = (&shape, folded) {
-                    canvas.outline_geometry(shape, width, color);
-                }
                 self.above.paint(canvas, now, 1.0);
             });
         });
-    }
-
-    /// How far the sheet is open now, from 0 to 1.
-    pub fn openness(&self) -> f32 {
-        self.fold.borrow().as_ref().map_or(0.0, |fold| fold.at(self::now()).0)
-    }
-
-    /// Holds the sheet at a height, for example while its handle is dragged. A little more than 1 stretches it.
-    pub fn hold(&self, open: f32, rider: Option<&Layer>) {
-        self.go(open >= 1.0, open, Duration::ZERO, rider);
-    }
-
-    /// Unfolds the sheet, or folds it up, from wherever it is now. A layer can ride with its middle on the lowest
-    /// place of the edge, like the handle.
-    pub fn unfold(&self, opens: bool, time: Duration, rider: Option<&Layer>) {
-        self.go(opens, f32::from(opens), time, rider);
-    }
-
-    fn go(&self, opens: bool, goal: f32, time: Duration, rider: Option<&Layer>) {
-        let mut kept = self.fold.borrow_mut();
-        let Some(fold) = &mut *kept else { return };
-        fold.from = fold.at(self::now());
-        (fold.opens, fold.goal, fold.start, fold.time) = (opens, goal, Some(self::now()), time);
-        // Without a time there is only the place where it ends.
-        let count = if time.is_zero() { 0 } else { STEPS };
-        let steps: Vec<(f32, f32)> = (0..=count).map(|step| fold.step(step as f32 / count.max(1) as f32)).collect();
-        let steps = if count == 0 { vec![(goal, 0.0)] } else { steps };
-        if let Some(rider) = rider {
-            let (width, height) = rider.size();
-            let place = |open: f32, sway: f32| {
-                let middle = fold.wave.handle(open, sway);
-                Point { x: middle.x - width / 2.0, y: middle.y - height / 2.0 }
-            };
-            rider.move_to(place(steps[0].0, steps[0].1), Motion::AT_ONCE);
-            if count > 0 {
-                let heights = steps.iter().map(|(open, sway)| place(*open, *sway).y).collect();
-                rider.sink_through(heights, Motion::new(time.as_millis() as u64, Curve::STEADY));
-            }
-        }
-        if let Some((shadow, top)) = &fold.shadow {
-            let lowest = fold.wave.handle(1.0, 0.0).y;
-            let height = |(open, sway): &(f32, f32)| top - lowest + fold.wave.handle(*open, *sway).y;
-            if count > 0 {
-                let heights = steps.iter().map(height).collect();
-                shadow.sink_through(heights, Motion::new(time.as_millis() as u64, Curve::STEADY));
-            } else {
-                shadow.move_to(Point { x: 0.0, y: height(&steps[0]) }, Motion::AT_ONCE);
-            }
-        }
-        let (Some(compositor), Some(path)) = (&self.compositor, &fold.path) else { return };
-        let begin = || -> Result<()> {
-            if time.is_zero() {
-                path.StopAnimation(h!("Path"))?;
-                return path.SetPath(&self.path(&fold.wave, goal, 0.0)?);
-            }
-            let (animation, even) = (compositor.CreatePathKeyFrameAnimation()?, compositor.CreateLinearEasingFunction()?);
-            for (index, (open, sway)) in steps.iter().enumerate() {
-                let shape = self.path(&fold.wave, *open, *sway)?;
-                animation.InsertKeyFrameWithEasingFunction(index as f32 / STEPS as f32, &shape, &even)?;
-            }
-            animation.SetDuration(span(time))?;
-            path.StartAnimation(h!("Path"), &animation)
-        };
-        let _ = begin();
-    }
-
-    fn path(&self, wave: &Wave, open: f32, sway: f32) -> Result<CompositionPath> {
-        GlassShape::path(&wave_shape(&self.device, wave, open, sway)?.cast()?)
-    }
-}
-
-/// The body of a sheet, a little larger than the screen where no edge belongs.
-fn wave_shape(device: &Device, wave: &Wave, open: f32, sway: f32) -> Result<ID2D1PathGeometry> {
-    const OUT: f32 = 8.0;
-    let edge = wave.edge(open, sway).map(|point| Vector2 { x: point.x, y: point.y });
-    let (first, last) = (edge[0], edge[9]);
-    unsafe {
-        let shape = device.d2d_factory.cast::<ID2D1Factory>()?.CreatePathGeometry()?;
-        let sink = shape.Open()?;
-        sink.BeginFigure(Vector2 { x: -OUT, y: -OUT }, D2D1_FIGURE_BEGIN_FILLED);
-        sink.AddLine(Vector2 { x: wave.width + OUT, y: -OUT });
-        sink.AddLine(Vector2 { x: wave.width + OUT, y: first.y });
-        sink.AddLine(first);
-        for pull in edge[1..].as_chunks::<3>().0 {
-            sink.AddBezier(&D2D1_BEZIER_SEGMENT { point1: pull[0], point2: pull[1], point3: pull[2] });
-        }
-        sink.AddLine(Vector2 { x: -OUT, y: last.y });
-        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-        sink.Close()?;
-        Ok(shape)
     }
 }
 
@@ -1094,36 +835,12 @@ mod tests {
     }
 
     #[test]
-    fn steps_and_endless_ways() {
+    fn an_endless_way_begins_again() {
         let start = Instant::now();
-        let steps: Rc<[f32]> = Rc::new([0.0, 10.0, 0.0]);
+        let mut track = Track::still(0.0);
         let motion = Motion::new(200, Curve::STEADY);
-        let mut track = Track { from: 0.0, to: 0.0, start: Some(start), motion, steps: Some(steps), held: true };
-        assert!((track.at(after(start, 50)) - 5.0).abs() < 0.01);
-        assert!((track.at(after(start, 100)) - 10.0).abs() < 0.01);
-        assert_eq!(track.at(after(start, 500)), 0.0);
-        track = Track::still(0.0);
         track.go(1.0, start, motion.forever());
         assert!((track.at(after(start, 500)) - 0.5).abs() < 0.01);
-    }
-
-    #[test]
-    fn a_sheet_turns_back_and_can_be_held() {
-        let stage = Stage::without_window(&Device::quick().unwrap(), 1.0);
-        stage.hang(Wave { width: 800.0, bar: 44.0, lowest: 400.0 }, None);
-        assert_eq!(stage.openness(), 0.0);
-        stage.unfold(true, Duration::from_millis(600), None);
-        pass(Duration::from_millis(150));
-        let open = stage.openness();
-        assert!(open > 0.05 && open < 0.95, "{open}");
-        stage.unfold(false, Duration::from_millis(400), None);
-        assert!((stage.openness() - open).abs() < 0.05);
-        pass(Duration::from_millis(400));
-        assert!(stage.openness().abs() < 0.001);
-        stage.hold(0.4, None);
-        assert!((stage.openness() - 0.4).abs() < 0.001);
-        stage.unfold(true, Duration::ZERO, None);
-        assert!((stage.openness() - 1.0).abs() < 0.001);
     }
 
     #[test]

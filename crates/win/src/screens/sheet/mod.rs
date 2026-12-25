@@ -1,6 +1,6 @@
-//! 가득 펼침. The sheet that unfolds from the bar with weather, music, clipboard, notes and calendar.
+//! 가득 펼침. The pane below the bar with weather, music, clipboard, notes and calendar.
 //!
-//! Here are its movement and everything it answers to. Every section has a file of its own, which lays out its places
+//! Here is everything it answers to. Every section has a file of its own, which lays out its places
 //! and paints them.
 
 mod calendar;
@@ -12,7 +12,6 @@ mod weather;
 
 use crate::panel::*;
 use crate::parts;
-use crate::screens::Screen;
 use crate::state::{Command, Part, State, What};
 use crate::words::{self, either};
 use layout::*;
@@ -20,14 +19,10 @@ use places::{Place, Scroll, Section, Spot, Way};
 use std::time::{Duration, Instant};
 use tsuta_index::Date;
 use tsuta_shell::system::media::MediaWish;
-use tsuta_ui::canvas::{Align, Canvas, Shade, Style};
-use tsuta_ui::desk::{BAR_HEIGHT, Ground};
+use tsuta_ui::canvas::{Align, Canvas, Style};
 use tsuta_ui::geometry::{Color, Point, Rect};
 use tsuta_ui::icons::Icon;
-use tsuta_ui::layers::{Layer, Motion};
-use tsuta_ui::motion::Curve;
 use tsuta_ui::text_field::TextField;
-use tsuta_ui::wave::Wave;
 
 /// Every size, distance, radius and strength of the screen, in units of the design. A tighter screen needs changes only
 /// here. Heights count from the top of a column unless they say something else.
@@ -35,26 +30,19 @@ mod layout {
     use crate::parts::{bold, text};
     use tsuta_ui::canvas::{Style, Weight};
 
-    /// The lowest place of the edge, and the space below it for the shadow. The columns end where the edge begins.
-    pub const LOWEST: f32 = 566.0;
-    pub const BELOW: f32 = 62.0;
-    /// The line of light along the edge and around the handle.
-    pub const RIM: f32 = 1.8;
-    /// Blur and depth of the shadow under the edge.
-    pub const EDGE_SHADE: (f32, f32) = (16.0, 22.0);
-    /// How much of the colour of the cloth covers the blurred desktop.
-    pub const CLOTH_COVER: f32 = 1.0;
-    pub const HANDLE: (f32, f32) = (64.0, 30.0);
-    pub const HANDLE_RADIUS: f32 = 10.0;
+    /// The pane, and how far it hangs below the bar.
+    pub const PANE: (f32, f32) = (1080.0, 450.0);
+    pub const BELOW_BAR: f32 = 8.0;
+    /// The line around what the keys are at.
+    pub const RING: f32 = 1.8;
 
-    /// Widths of the columns on a screen of 1600. They grow and shrink with the screen, up to this factor.
+    /// How the columns share the width.
     pub const WIDTHS: [f32; 5] = [282.0, 280.0, 268.0, 222.0, 260.0];
-    pub const WIDEST: f32 = 1.2;
-    /// Beside the outer columns and between two of them, on a screen of 1280 and on one of 1600.
-    pub const MARGIN: (f32, f32) = (32.0, 48.0);
-    pub const GAP: (f32, f32) = (30.0, 48.0);
-    /// From the bar to the headings, and from the contents to the edge.
-    pub const ABOVE: f32 = 30.0;
+    /// Beside the outer columns, and between two of them.
+    pub const MARGIN: f32 = 24.0;
+    pub const GAP: f32 = 24.0;
+    /// Above the headings, and below the contents.
+    pub const ABOVE: f32 = 14.0;
     pub const FOOT: f32 = 14.0;
 
     /// A heading, and where the content under it begins.
@@ -95,17 +83,17 @@ mod layout {
     pub const HOURS_HIGH: f32 = 180.0;
     pub const STEM: f32 = 3.0;
 
-    pub const COVER: f32 = 112.0;
+    pub const COVER: f32 = 84.0;
     pub const COVER_RADIUS: f32 = 9.0;
     /// Between the cover and the words. The lines and the middle of the buttons count from the top of the cover.
-    pub const SONG_LEFT: f32 = 18.0;
+    pub const SONG_LEFT: f32 = 14.0;
     pub const SONG: Style = Style::new(18.0, Weight::Bold).tracked(-0.03);
     pub const SONG_LINES: (f32, f32) = (1.5, 28.2);
-    pub const BUTTONS: f32 = 91.0;
-    pub const PLAY: f32 = 42.0;
-    pub const SIDE: f32 = 34.0;
+    pub const BUTTONS: f32 = 66.0;
+    pub const PLAY: f32 = 34.0;
+    pub const SIDE: f32 = 26.0;
     /// From the middle of one button to the next.
-    pub const BUTTON_STEP: f32 = 46.0;
+    pub const BUTTON_STEP: f32 = 34.0;
     pub const SEEK: f32 = BODY + COVER + 14.0;
     pub const VOLUME: f32 = SEEK + 42.0;
     pub const VOICES: f32 = VOLUME + HEAD;
@@ -137,20 +125,6 @@ mod layout {
     pub const PLAN_BUTTON: f32 = 28.0;
 }
 
-/// Milliseconds for the way down and up.
-const OPENS: u64 = 760;
-const CLOSES: u64 = 460;
-/// After the handle was let go and the sheet stays.
-const SPRINGS: u64 = 420;
-/// The content lies this much higher while the sheet is folded.
-const LIFT: f32 = 36.0;
-/// Follows the edge of the cloth, which is quick at first and then comes to rest.
-const CLOTH: Curve = Curve::new(0.28, 1.0, 0.58, 1.0);
-/// The ground has only soft colours, so it is painted with few pixels and made larger by Windows.
-const COARSE: f32 = 4.0;
-/// Around the handle, for its shadow.
-const HANDLE_ROOM: f32 = 26.0;
-
 /// How long a copied piece shows its tick, and how long the weather may take.
 const COPIED: Duration = Duration::from_millis(1_800);
 const WEATHER: Duration = Duration::from_secs(9);
@@ -160,21 +134,8 @@ const SOUGHT: Duration = Duration::from_millis(900);
 const NOTCH: f32 = 58.0;
 const FRAME: Duration = Duration::from_millis(8);
 
-/// Something that is dragged.
-struct Grab {
-    spot: Spot,
-    from: Point,
-    moved: bool,
-    /// The last place with its time, and the speed downwards in a second.
-    last: (f32, Instant),
-    speed: f32,
-}
-
 #[derive(Default)]
 pub struct Sheet {
-    handle: Option<Layer>,
-    ground: Option<Layer>,
-    wave: Option<Wave>,
     columns: [Rect; 5],
     places: Vec<Place>,
 
@@ -183,7 +144,8 @@ pub struct Sheet {
     /// The section under the pointer, which shows its smaller buttons.
     near: Option<Section>,
     pressed: Option<Spot>,
-    grab: Option<Grab>,
+    /// The slider that is dragged.
+    grab: Option<Spot>,
     /// Where the keys are. A line that is written in has them as well.
     focus: Option<Spot>,
     /// Whether that place is marked, because the user got there with the keys.
@@ -219,17 +181,11 @@ pub struct Sheet {
 }
 
 impl Sheet {
-    fn wave_of(area: Rect) -> Wave {
-        Wave { width: area.w, bar: BAR_HEIGHT, lowest: (area.h - BELOW).max(BAR_HEIGHT + 1.0) }
-    }
-
     // Places.
 
     /// Lays everything out anew. Comes after every change of what is shown.
     fn lay(&mut self, canvas: &mut Canvas, view: &View) {
-        let wave = Sheet::wave_of(view.area);
-        self.wave = Some(wave);
-        self.columns = places::columns(&wave);
+        self.columns = places::columns(parts::inner(view.area));
         self.places.clear();
         let [weather, music, clips, notes, calendar] = self.columns;
         self.lay_weather(canvas, view, weather);
@@ -237,8 +193,6 @@ impl Sheet {
         self.lay_clips(canvas, view, clips);
         self.lay_todos(canvas, view, notes);
         self.lay_calendar(canvas, view, calendar);
-        let middle = wave.handle(1.0, 0.0);
-        self.put(Spot::Handle, Rect::new(middle.x, middle.y, 0.0, 0.0).centered(HANDLE.0 + 24.0, HANDLE.1 + 24.0));
         // What lies under the pointer may have moved away.
         self.hover = self.pointer.and_then(|at| self.spot_at(at));
         if self.focus.as_ref().is_some_and(|spot| self.place_of(spot).is_none()) {
@@ -281,9 +235,7 @@ impl Sheet {
     /// Whether a section is being used, so that it shows everything it can do.
     fn is_hot(&self, section: Section) -> bool {
         let at = |spot: &Option<Spot>| spot.as_ref().and_then(Spot::section) == Some(section);
-        self.near == Some(section)
-            || at(&self.focus)
-            || self.grab.as_ref().is_some_and(|grab| grab.spot.section() == Some(section))
+        self.near == Some(section) || at(&self.focus) || self.grab.as_ref().is_some_and(|grab| grab.section() == Some(section))
     }
 
     fn is_hovered(&self, spot: &Spot) -> bool {
@@ -354,73 +306,6 @@ impl Sheet {
             self.repaint_spot(&before, cx);
             self.repaint_spot(&self.hover, cx);
         }
-    }
-
-    // Movement.
-
-    /// Lets the content follow the edge.
-    fn settle_content(&self, cx: &Cx, time: u64) {
-        cx.stage.content.move_to(Point::default(), Motion::new(time, CLOTH));
-        let shown = cx.stage.openness();
-        let wait = if shown < 0.1 { 90 } else { 0 };
-        cx.stage.content.fade_to(1.0, Motion::new(time * 2 / 5, Curve::EVEN).after(wait));
-    }
-
-    /// Holds the sheet where the handle is dragged to.
-    fn drag_handle(&mut self, at: Point, cx: &mut Cx) {
-        let (Some(wave), Some(grab)) = (self.wave, &mut self.grab) else { return };
-        let since = cx.view.now.saturating_duration_since(grab.last.1).as_secs_f32();
-        if since > 0.004 {
-            let speed = (at.y - grab.last.0) / since;
-            grab.speed += (speed - grab.speed) * 0.5;
-            grab.last = (at.y, cx.view.now);
-        }
-        let way = at.y - grab.from.y;
-        grab.moved |= way.abs() > 3.0;
-        if grab.moved {
-            let open = 1.0 + way / (wave.lowest - wave.bar);
-            // The cloth gives a little when it is pulled further than it reaches.
-            let open = if open > 1.0 { 1.0 + (1.0 - (-(open - 1.0) * 6.0).exp()) * 0.04 } else { open.max(0.0) };
-            cx.stage.hold(open, self.handle.as_ref());
-            cx.stage.content.move_to(Point { x: 0.0, y: (open - 1.0) * LIFT }, Motion::AT_ONCE);
-            cx.stage.content.fade_to((open * 1.8 - 0.7).clamp(0.0, 1.0), Motion::AT_ONCE);
-        }
-    }
-
-    /// The handle was let go. The sheet goes where it was thrown to, or to the nearer end.
-    fn drop_handle(&mut self, cx: &mut Cx) {
-        let Some(grab) = self.grab.take() else { return };
-        let resting = cx.view.now.saturating_duration_since(grab.last.1) > Duration::from_millis(90);
-        let speed = if resting { 0.0 } else { grab.speed };
-        if !grab.moved || speed < -260.0 || speed < 260.0 && cx.stage.openness() < 0.68 {
-            cx.orders.close();
-        } else {
-            cx.stage.unfold(true, Duration::from_millis(SPRINGS), self.handle.as_ref());
-            self.settle_content(cx, SPRINGS);
-        }
-    }
-
-    /// The colours of the sheet as a layer of their own, which nothing has to paint again.
-    fn paint_ground(&mut self, cx: &mut Cx) {
-        if let Some(before) = self.ground.take() {
-            cx.stage.below.remove(&before);
-        }
-        let (desk, ground, area) = (cx.view.desk, cx.view.state.ground, cx.view.area);
-        // The border of the enlarged picture is soft, so it lies outside.
-        let size = ((area.w / COARSE).ceil() + 2.0, (area.h / COARSE).ceil() + 2.0);
-        let base = if ground == Ground::Glass { desk.pane } else { desk.ground };
-        let place = Rect::new(1.0, 1.0, area.w / COARSE, area.h / COARSE);
-        let layer = cx.stage.painted(cx.canvas, size.0, size.1, |canvas| {
-            canvas.fill(place.inset(-1.0, -1.0), base.fade(CLOTH_COVER));
-            for wash in desk.washes.iter().rev().filter(|wash| wash.color.a > 0.0) {
-                canvas.wash(place, 0.0, wash);
-            }
-        });
-        layer.turn_about(Point::default());
-        layer.scale_to(COARSE, Motion::AT_ONCE);
-        layer.move_to(Point { x: -COARSE, y: -COARSE }, Motion::AT_ONCE);
-        cx.stage.below.add(&layer);
-        self.ground = Some(layer);
     }
 
     // Time.
@@ -563,7 +448,6 @@ impl Sheet {
                 self.renew(Section::Calendar, cx);
             }
             Spot::RemovePlan(id) => cx.send(Command::RemovePlan(*id)),
-            Spot::Handle => cx.orders.close(),
         }
     }
 
@@ -695,10 +579,7 @@ impl Sheet {
             }
         }
         for section in [before.as_ref().and_then(Spot::section), spot.section()] {
-            match section {
-                Some(section) => self.repaint(section, cx),
-                None => cx.orders.repaint_area(self.place_of(&Spot::Handle).map(|place| place.area).unwrap_or_default()),
-            }
+            section.into_iter().for_each(|section| self.repaint(section, cx));
         }
     }
 
@@ -721,20 +602,19 @@ impl Sheet {
         liked.or_else(|| first(|_| true))
     }
 
-    /// Goes to the next section, around at the ends with the handle in between.
+    /// Goes to the next section, around at the ends.
     fn tab(&mut self, back: bool, cx: &mut Cx) {
         let here = match &self.focus {
-            Some(spot) => spot.section().map_or(5, |section| section as usize),
-            None => self.near.map_or(5, |near| near as usize + 5) % 6,
+            Some(spot) => spot.section().map_or(4, |section| section as usize),
+            None => self.near.map_or(4, |near| near as usize + 4) % 5,
         };
-        for step in 1..=6 {
-            let index = if back { here + 6 - step } else { here + step } % 6;
-            let spot = match Section::ALL.get(index) {
-                Some(Section::Calendar) if self.shown_day.is_none() => Some(Spot::Day(cx.view.state.now.date))
+        for step in 1..=5 {
+            let index = if back { here + 5 - step } else { here + step } % 5;
+            let spot = match Section::ALL[index] {
+                Section::Calendar if self.shown_day.is_none() => Some(Spot::Day(cx.view.state.now.date))
                     .filter(|day| self.place_of(day).is_some())
                     .or_else(|| self.first_of(Section::Calendar)),
-                Some(section) => self.first_of(*section),
-                None => Some(Spot::Handle),
+                section => self.first_of(section),
             };
             if spot.is_some() {
                 return self.go_to(spot, cx);
@@ -814,7 +694,6 @@ impl Sheet {
         let Some(spot) = self.focus.as_ref().filter(|_| self.by_keys && !self.is_writing()) else { return };
         let Some(place) = self.place_of(spot).filter(|place| !place.seen.is_empty()) else { return };
         let ring = match spot {
-            Spot::Handle => place.area.centered(HANDLE.0 + 10.0, HANDLE.1 + 10.0),
             Spot::Day(_) => place.area.centered(DAY + 4.0, place.area.h + 2.0),
             Spot::Play => place.area.inset(-3.0, -3.0),
             Spot::Voice(_) | Spot::Volume | Spot::Seek => place.seen.centered(place.seen.w + 20.0, 24.0),
@@ -822,7 +701,7 @@ impl Sheet {
         };
         if !ring.overlap(area).is_empty() {
             let radius = if *spot == Spot::Play { ring.h / 2.0 } else { RADIUS };
-            canvas.outline(ring, radius, RIM, view.desk.accent);
+            canvas.outline(ring, radius, RING, view.desk.accent);
         }
     }
 }
@@ -873,58 +752,26 @@ fn paint_field(canvas: &mut Canvas, view: &View, field: &mut TextField, line: Re
 
 impl Panel for Sheet {
     fn place(&mut self, room: &Room, _: &State, _: &mut Canvas) -> Rect {
-        // The cloth always hangs down, so with a bar at the lower edge it comes from the top of the screen.
-        let top = if room.at_bottom { room.screen.y } else { room.bar.y };
-        Rect::new(room.bar.x, top, room.bar.w, (LOWEST + BELOW).min(room.screen.bottom() - top))
+        let free = room.free();
+        let (width, height) = (PANE.0.min(free.w - 32.0), PANE.1.min(free.h - 16.0));
+        let y = if room.at_bottom { free.bottom() - BELOW_BAR - height } else { free.y + BELOW_BAR };
+        parts::around(Rect::new(free.x + (free.w - width) / 2.0, y, width, height))
     }
 
-    fn manners(&self) -> Manners {
-        Manners::SHEET
-    }
-
-    fn backdrop(&self, _: &View) -> Backdrop {
-        // The wave cuts the whole body, the blurred desktop with it.
-        Backdrop::Whole
+    fn backdrop(&self, view: &View) -> Backdrop {
+        parts::pane_backdrop(view)
     }
 
     fn layers(&mut self, cx: &mut Cx) {
         self.lay(cx.canvas, &cx.view);
-        self.ground = None;
-        self.paint_ground(cx);
-        let desk = cx.desk;
-        let dark = desk.theme.dark;
-        let light = if dark { Color::rgb(0xBEF6DA).alpha(0.62) } else { desk.edge };
-        let shade = if dark { Color::rgb(0x021012).alpha(0.62) } else { Color::rgb(0x0C3A2A).alpha(0.34) };
-        cx.stage.hang(Sheet::wave_of(cx.area), Some((RIM, light)));
-        cx.stage.shade_edge(EDGE_SHADE.0, EDGE_SHADE.1, shade);
-        let size = (HANDLE.0 + HANDLE_ROOM * 2.0, HANDLE.1 + HANDLE_ROOM * 2.0);
-        let handle = cx.stage.painted(cx.canvas, size.0, size.1, |canvas| {
-            let area = Rect::new(HANDLE_ROOM, HANDLE_ROOM, HANDLE.0, HANDLE.1);
-            let around = area.inset(-RIM, -RIM);
-            let color = Color::rgb(0).alpha(if dark { 0.6 } else { 0.45 });
-            canvas.shade(area, HANDLE_RADIUS, Shade { down: 8.0, blur: 18.0, grow: -4.0, color });
-            canvas.round(area, HANDLE_RADIUS, desk.band);
-            canvas.outline(around, HANDLE_RADIUS + RIM, RIM, light);
-            parts::sign(canvas, Icon::Up, area.centered(17.0, 17.0), if dark { desk.accent } else { desk.ink });
-        });
-        cx.stage.above.add(&handle);
-        self.handle = Some(handle);
-        if cx.state.is_open(Screen::Sheet) {
-            cx.stage.unfold(true, Duration::ZERO, self.handle.as_ref());
-        }
     }
 
     fn opened(&mut self, cx: &mut Cx) {
-        if cx.stage.openness() < 0.001 {
-            cx.stage.content.move_to(Point { x: 0.0, y: -LIFT }, Motion::AT_ONCE);
-            cx.stage.content.fade_to(0.0, Motion::AT_ONCE);
-            (self.hour, self.shown_day, self.shown_month, self.unfolded) = (0, None, None, None);
-            (self.voices, self.clips, self.todos, self.plans) = Default::default();
-        }
+        (self.hour, self.shown_day, self.shown_month, self.unfolded) = (0, None, None, None);
+        (self.voices, self.clips, self.todos, self.plans) = Default::default();
         (self.pointer, self.hover, self.near, self.pressed, self.grab, self.seeking) = Default::default();
         (self.focus, self.by_keys) = ((cx.part == Part::Notes).then_some(Spot::NewTodo), false);
-        cx.stage.unfold(true, Duration::from_millis(OPENS), self.handle.as_ref());
-        self.settle_content(cx, OPENS);
+        parts::appear(cx.stage);
         cx.send(Command::AskWeather);
         self.wait_for_weather(cx);
         self.lay(cx.canvas, &cx.view);
@@ -934,20 +781,13 @@ impl Panel for Sheet {
     }
 
     fn closing(&mut self, cx: &mut Cx) -> Duration {
-        let open = cx.stage.openness().clamp(0.0, 1.0);
-        // What is folded already needs no time any more.
-        let time = (CLOSES as f32 * (0.35 + 0.65 * open)) as u64;
         self.grab = None;
-        cx.stage.unfold(false, Duration::from_millis(time), self.handle.as_ref());
-        cx.stage.content.move_to(Point { x: 0.0, y: -LIFT }, Motion::new(time, Curve::LEAVE));
-        cx.stage.content.fade_to(0.0, Motion::new(time / 2, Curve::EVEN).after(time / 10));
-        Duration::from_millis(time)
+        parts::vanish(cx.stage)
     }
 
     fn changed(&mut self, what: What, cx: &mut Cx) {
         match what {
             What::Settings => {
-                self.paint_ground(cx);
                 self.lay(cx.canvas, &cx.view);
                 cx.orders.repaint();
             }
@@ -990,6 +830,7 @@ impl Panel for Sheet {
     }
 
     fn paint(&mut self, canvas: &mut Canvas, area: Rect, view: &View) {
+        parts::floating(canvas, view);
         let needed = Section::ALL.map(|section| !self.bounds(section).overlap(area).is_empty());
         let [weather, music, clips, notes, calendar] = self.columns;
         if needed[0] {
@@ -1011,20 +852,15 @@ impl Panel for Sheet {
     }
 
     fn holds(&self, at: Point) -> bool {
-        let handle = self.place_of(&Spot::Handle).is_some_and(|place| place.area.contains(at));
-        handle || self.wave.is_none_or(|wave| at.y < wave.height_at(at.x.clamp(0.0, wave.width), 1.0))
+        self.columns[0].x - MARGIN <= at.x && at.x < self.columns[4].right() + MARGIN && at.y >= self.columns[0].y - ABOVE
     }
 
     fn pointer(&mut self, pointer: Pointer, _: Mods, cx: &mut Cx) {
         match pointer {
             Pointer::Move(at) => {
-                if let Some(spot) = self.grab.as_ref().map(|grab| grab.spot.clone()) {
+                if let Some(slider) = self.grab.clone() {
                     cx.orders.cursor(Cursor::Hand);
-                    match spot {
-                        Spot::Handle => self.drag_handle(at, cx),
-                        slider => self.slide_to(&slider, at, cx),
-                    }
-                    return;
+                    return self.slide_to(&slider, at, cx);
                 }
                 self.point_to(Some(at), cx);
                 match self.hover {
@@ -1044,9 +880,8 @@ impl Panel for Sheet {
                         self.focus = spot.clone();
                         spot.iter().filter_map(Spot::section).for_each(|section| self.repaint(section, cx));
                     }
-                    Some(held) if held.is_slider() || *held == Spot::Handle => {
-                        let last = (at.y, cx.now);
-                        self.grab = Some(Grab { spot: held.clone(), from: at, moved: false, last, speed: 0.0 });
+                    Some(held) if held.is_slider() => {
+                        self.grab = Some(held.clone());
                         self.slide_to(held, at, cx);
                     }
                     _ => {}
@@ -1056,9 +891,7 @@ impl Panel for Sheet {
             }
             Pointer::Up(at, Button::Left) => {
                 let pressed = self.pressed.take();
-                if self.grab.as_ref().is_some_and(|grab| grab.spot == Spot::Handle) {
-                    self.drop_handle(cx);
-                } else if self.grab.take().is_some() {
+                if self.grab.take().is_some() {
                     self.seek(cx);
                     self.point_to(Some(at), cx);
                     self.repaint(Section::Music, cx);
@@ -1093,9 +926,7 @@ impl Panel for Sheet {
             }
             Pointer::Leave => {
                 self.pressed = None;
-                if self.grab.as_ref().is_some_and(|grab| grab.spot == Spot::Handle) {
-                    self.drop_handle(cx);
-                } else if self.grab.take().is_some() {
+                if self.grab.take().is_some() {
                     self.seek(cx);
                 }
                 self.point_to(None, cx);
@@ -1242,7 +1073,6 @@ impl Sheet {
             Spot::NewPlan => {
                 Some((either("일정 적기", "Write an appointment").to_owned(), Role::Field(self.plan.text().to_owned())))
             }
-            Spot::Handle => button(either("접기", "Fold up")),
         }
     }
 }

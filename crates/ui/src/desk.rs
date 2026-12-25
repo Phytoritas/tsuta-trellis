@@ -5,10 +5,17 @@ use crate::geometry::{Color, Point, Rect};
 use crate::icons::Icon;
 use crate::theme::Desk;
 
-/// Corners of panes, and of rows and buttons on them.
-pub const PANE_RADIUS: f32 = 10.0;
+/// Corners of panes, of rows and of buttons on them.
+pub const PANE_RADIUS: f32 = 8.0;
 pub const ROW_RADIUS: f32 = 8.0;
-pub const BAR_HEIGHT: f32 = 44.0;
+pub const BUTTON_RADIUS: f32 = 8.0;
+pub const BAR_HEIGHT: f32 = 40.0;
+/// Rows with one line, and those with two.
+pub const ROW_HEIGHT: f32 = 31.0;
+pub const TALL_ROW_HEIGHT: f32 = 40.0;
+pub const BUTTON_HEIGHT: f32 = 31.0;
+/// The band between two open rows.
+pub const STEM_WIDTH: f32 = 5.5;
 
 /// What lies under the colours of a pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,49 +29,62 @@ pub enum Ground {
 impl Canvas {
     /// A pane that floats above the desktop, with its shadows around it.
     pub fn pane(&mut self, area: Rect, desk: &Desk, ground: Ground) {
+        self.pane_with_rail(area, None, desk, ground);
+    }
+
+    /// The same with a rail of this width at the left, where the glass is clearer. One colour goes over into the
+    /// other without a line.
+    pub fn pane_with_rail(&mut self, area: Rect, rail: Option<f32>, desk: &Desk, ground: Ground) {
         for shade in desk.shades {
             self.shade(area, PANE_RADIUS, shade);
         }
-        self.outline(area.inset(-1.0, -1.0), PANE_RADIUS + 1.0, 1.0, desk.rim);
-        self.pane_ground(area, PANE_RADIUS, desk, ground);
-        let pixel = 1.0 / self.scale();
-        // The light from above catches the upper edge only.
-        let top = Rect::new(area.x, area.y, area.w, PANE_RADIUS);
-        self.clipped(top, |canvas| {
-            let ends = (Point { x: 0.0, y: area.y }, Point { x: 0.0, y: area.y + PANE_RADIUS });
-            canvas.blend_outline(
-                area,
-                PANE_RADIUS,
-                pixel.max(1.0),
-                ends.0,
-                ends.1,
-                &[(0.0, desk.edge), (0.45, desk.edge.fade(0.25)), (1.0, desk.edge.alpha(0.0))],
-            );
-        });
+        self.tinted(area, PANE_RADIUS, rail, desk.glass_list, desk, ground);
+        self.bevel_rim(area, PANE_RADIUS, desk);
     }
 
     /// The colours of a pane without its border, for windows that are one pane as a whole.
     pub fn pane_ground(&self, area: Rect, radius: f32, desk: &Desk, ground: Ground) {
-        let base = if ground == Ground::Glass { desk.pane } else { desk.ground };
-        self.washed(area, radius, desk, base);
+        self.tinted(area, radius, None, desk.glass_list, desk, ground);
     }
 
-    /// The bar along the upper edge of the screen. The line below it is left out where a sheet hangs from it.
+    /// The edge of a pane of glass, as Trellis has it. The light comes from the upper left.
+    pub fn bevel_rim(&self, area: Rect, radius: f32, desk: &Desk) {
+        let rim = desk.theme.rim;
+        let (from, to) = (Point { x: area.x, y: area.y }, Point { x: area.right(), y: area.bottom() });
+        let (middle, far) = if desk.theme.dark { (0.55, 0.35) } else { (0.85, 0.7) };
+        for (inset, width, strength) in [(0.0, 3.5, 0.3), (0.0, 1.0, 1.0), (3.0, 0.5, 0.6)] {
+            let stops = [(0.0, rim.fade(strength)), (0.45, rim.fade(strength * middle)), (1.0, rim.fade(strength * far))];
+            self.blend_outline(area.inset(inset, inset), radius - inset, width, from, to, &stops);
+        }
+    }
+
+    /// The bar along an edge of the screen. The line at its lower edge is left out where a sheet lies under it.
     pub fn bar_ground(&self, area: Rect, desk: &Desk, ground: Ground, line: bool) {
-        let base = if ground == Ground::Glass { desk.bar } else { desk.ground };
-        self.washed(area, 0.0, desk, base);
+        self.tinted(area, 0.0, None, desk.glass_bar, desk, ground);
         if line {
-            let height = (1.0f32).max(1.0 / self.scale());
-            self.fill(Rect::new(area.x, area.bottom() - height, area.w, height), desk.line);
+            let light = desk.theme.rim.fade(if desk.theme.dark { 0.42 } else { 0.85 });
+            self.fill(Rect::new(area.x, area.bottom() - 1.0, area.w, 1.0), light);
         }
     }
 
-    fn washed(&self, area: Rect, radius: f32, desk: &Desk, base: Color) {
-        self.round(area, radius, base);
-        // The first one lies on top.
-        for wash in desk.washes.iter().rev() {
-            self.wash(area, radius, wash);
+    /// The tint of the glass with the light of sky and sun in it.
+    fn tinted(&self, area: Rect, radius: f32, rail: Option<f32>, tint: Color, desk: &Desk, ground: Ground) {
+        if ground == Ground::Solid {
+            self.round(area, radius, desk.ground);
         }
+        match rail {
+            Some(rail) => {
+                let from = Point { x: area.x + rail - 70.0, y: area.y };
+                let to = Point { x: area.x + rail + 90.0, y: area.y + 40.0 };
+                self.blend(area, radius, from, to, &[(0.0, desk.glass_side), (1.0, tint)]);
+            }
+            None => self.round(area, radius, tint),
+        }
+        let at = |x: f32, y: f32| Point { x: area.x + area.w * x, y: area.y + area.h * y };
+        let reach = |x: f32, y: f32| Point { x: area.w * x, y: area.h * y };
+        self.glow_in(area, radius, at(0.55, -0.08), reach(0.55, 0.5), desk.theme.sky.alpha(desk.sky_alpha));
+        self.glow_in(area, radius, at(0.9, 1.06), reach(0.5, 0.55), desk.theme.sun.alpha(desk.sun_alpha));
+        self.grain_in(area, radius, desk.grain);
     }
 
     /// The part is 0 when off and 1 when on, and lies between them on the way.

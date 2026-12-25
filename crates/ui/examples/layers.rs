@@ -10,7 +10,6 @@ use tsuta_ui::geometry::{Color, Point, Rect};
 use tsuta_ui::graphics::{Device, Surface};
 use tsuta_ui::layers::{Motion, Ring, Stage};
 use tsuta_ui::motion::Curve;
-use tsuta_ui::wave::Wave;
 use windows::Graphics::Capture::*;
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
@@ -63,8 +62,9 @@ fn fill(stage: &Stage, canvas: &mut Canvas) -> impl FnOnce(&Stage) + use<> {
     figures.show(stage, &mut number, "10:00", Point { x: 300.0, y: 230.0 });
     figures.show(stage, &mut number, "9:41", Point { x: 310.0, y: 230.0 });
     stage.above.add(number.layer());
-    stage.hang(Wave { width: 640.0, bar: 20.0, lowest: 320.0 }, Some((2.0, Color::rgb(0xFFFFFF).alpha(0.6))));
-    stage.unfold(true, Duration::from_millis(400), None);
+    // The whole window comes down a little, as the floating panes do.
+    stage.all.move_to(Point { x: 0.0, y: -10.0 }, Motion::AT_ONCE);
+    stage.all.move_to(Point::default(), Motion::new(180, Curve::SETTLE));
     move |stage| {
         plate.move_to(Point { x: 480.0, y: 170.0 }, Motion::AT_ONCE);
         plate.turn_to(-8.0, Motion::AT_ONCE);

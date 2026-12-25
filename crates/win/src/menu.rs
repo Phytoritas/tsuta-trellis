@@ -1,7 +1,7 @@
 //! A list of choices, opened with [Command::Menu] beside what was pressed.
 
 use crate::panel::*;
-use crate::parts::{self, SHADOW, bold, text};
+use crate::parts::{self, bold, text};
 use crate::state::{Command, State};
 use std::time::Duration;
 use tsuta_ui::canvas::Canvas;
@@ -140,7 +140,7 @@ impl Panel for Popup {
             }
             None => room.beside_bar(width, height, 6.0),
         };
-        area.inset(-SHADOW, -SHADOW)
+        parts::around(area)
     }
 
     fn manners(&self) -> Manners {

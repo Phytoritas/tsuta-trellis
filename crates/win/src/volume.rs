@@ -1,7 +1,7 @@
 //! The small display that appears while the wheel changes the volume.
 
 use crate::panel::*;
-use crate::parts::{self, SHADOW, bold};
+use crate::parts::{self, bold};
 use crate::state::{State, What};
 use crate::words;
 use std::time::{Duration, Instant};
@@ -28,7 +28,7 @@ impl Display {
 
 impl Panel for Display {
     fn place(&mut self, room: &Room, _: &State, _: &mut Canvas) -> Rect {
-        room.beside_bar(236.0, 46.0, 6.0).inset(-SHADOW, -SHADOW)
+        parts::around(room.beside_bar(236.0, 46.0, 6.0))
     }
 
     fn manners(&self) -> Manners {

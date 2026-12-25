@@ -18,4 +18,3 @@ pub mod outline;
 pub mod store;
 pub mod text_field;
 pub mod theme;
-pub mod wave;

@@ -3,7 +3,6 @@
 use super::layout::*;
 use tsuta_index::Date;
 use tsuta_ui::geometry::Rect;
-use tsuta_ui::wave::Wave;
 
 /// Something that can be pressed or reached with the keys.
 #[derive(Clone, Debug, PartialEq)]
@@ -40,8 +39,6 @@ pub enum Spot {
     Plan(u64),
     RemovePlan(u64),
     NewPlan,
-
-    Handle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,7 +55,6 @@ impl Section {
 }
 
 impl Spot {
-    /// None for the handle, which belongs to the whole sheet.
     pub fn section(&self) -> Option<Section> {
         Some(match self {
             Spot::City | Spot::Again | Spot::Hour(_) => Section::Weather,
@@ -68,7 +64,6 @@ impl Spot {
             Spot::Todo(_) | Spot::RemoveTodo(_) | Spot::NewTodo => Section::Notes,
             Spot::Today | Spot::Month(_) | Spot::Day(_) => Section::Calendar,
             Spot::Plan(_) | Spot::RemovePlan(_) | Spot::NewPlan => Section::Calendar,
-            Spot::Handle => return None,
         })
     }
 
@@ -124,25 +119,14 @@ fn apart(from: f32, until: f32, other_from: f32, other_until: f32) -> f32 {
     (other_from - until).max(from - other_until).max(0.0)
 }
 
-/// The columns, each from its heading down to where the edge of the sheet comes too close.
-pub fn columns(wave: &Wave) -> [Rect; 5] {
+/// The columns within the pane, each from its heading down.
+pub fn columns(pane: Rect) -> [Rect; 5] {
     let whole: f32 = WIDTHS.iter().sum();
-    let wide = ((wave.width - 1280.0) / 320.0).clamp(0.0, 1.0);
-    let between = |(narrow, usual): (f32, f32)| narrow + (usual - narrow) * wide;
-    let (mut margin, mut gap) = (between(MARGIN), between(GAP));
-    let grown = (wave.width - margin * 2.0 - gap * 4.0) / whole;
-    let factor = grown.clamp(0.5, WIDEST);
-    // On a very wide screen the rest goes between the columns.
-    let rest = (grown - factor).max(0.0) * whole / 6.0;
-    (margin, gap) = (margin + rest, gap + rest);
-    let top = wave.bar + ABOVE;
-    let mut x = margin;
+    let factor = (pane.w - MARGIN * 2.0 - GAP * 4.0) / whole;
+    let mut x = pane.x + MARGIN;
     WIDTHS.map(|width| {
-        let width = (width * factor).round();
-        let (from, step) = (x - OUT, (width + OUT * 2.0) / 12.0);
-        let edge = (0..=12).map(|index| wave.height_at((from + step * index as f32).clamp(0.0, wave.width), 1.0));
-        let column = Rect::new(x.round(), top, width, edge.fold(f32::MAX, f32::min) - FOOT - top);
-        x += width + gap;
+        let column = Rect::new(x.round(), pane.y + ABOVE, (width * factor).round(), pane.h - ABOVE - FOOT);
+        x += width * factor + GAP;
         column
     })
 }
@@ -193,25 +177,12 @@ impl Scroll {
 mod tests {
     use super::*;
 
-    fn wave(width: f32) -> Wave {
-        Wave { width, bar: 44.0, lowest: LOWEST }
-    }
-
     #[test]
-    fn columns_fill_the_usual_screen() {
-        let columns = columns(&wave(1600.0));
-        assert!(columns[0].x >= MARGIN.1 && (columns[4].right() + columns[0].x - 1600.0).abs() < 3.0, "{columns:?}");
-        // Everything of the weather lies above the edge.
-        assert!(columns.iter().all(|column| column.y == 44.0 + ABOVE), "{columns:?}");
-        assert!(columns[0].bottom() > columns[0].y + HOURS + HOUR_NAME, "{columns:?}");
-    }
-
-    #[test]
-    fn columns_stay_on_every_screen() {
-        for width in [1080.0, 1280.0, 1440.0, 1707.0, 1920.0, 2560.0, 3840.0] {
-            let columns = columns(&wave(width));
-            assert!(columns.windows(2).all(|pair| pair[0].right() + OUT * 2.0 < pair[1].x), "{width} {columns:?}");
-            assert!(columns[0].x >= OUT && columns[4].right() <= width - OUT, "{width} {columns:?}");
+    fn columns_stay_in_the_pane() {
+        for width in [860.0, 1080.0] {
+            let columns = columns(Rect::new(48.0, 24.0, width, PANE.1));
+            assert!(columns.windows(2).all(|pair| pair[0].right() < pair[1].x), "{width} {columns:?}");
+            assert!(columns[0].x > 48.0 && columns[4].right() < 48.0 + width, "{width} {columns:?}");
         }
     }
 

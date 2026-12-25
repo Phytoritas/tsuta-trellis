@@ -11,7 +11,7 @@ mod rows;
 mod side;
 
 use crate::panel::*;
-use crate::parts::{SHADOW, bold};
+use crate::parts::bold;
 use crate::state::{Command, State, What};
 use crate::words::{self, either};
 use crate::{deeds, parts};
@@ -890,8 +890,10 @@ impl Panel for Find {
         let width = L.pane.0.min(free.w - 40.0);
         let height = L.pane.1.min(free.h - 40.0 - below) + below;
         let top = ((free.h - height) * L.lift).max(20.0);
-        self.reach = Some(Rect::new(SHADOW, SHADOW, width, height));
-        Rect::new(free.x + (free.w - width) / 2.0, free.y + top, width, height).inset(-SHADOW, -SHADOW)
+        let pane = Rect::new(free.x + (free.w - width) / 2.0, free.y + top, width, height);
+        let all = parts::around(pane);
+        self.reach = Some(pane.moved(-all.x, -all.y));
+        all
     }
 
     fn backdrop(&self, view: &View) -> Backdrop {

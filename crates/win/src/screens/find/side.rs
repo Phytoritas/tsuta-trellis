@@ -322,8 +322,7 @@ fn paint_deed(canvas: &mut Canvas, side: Rect, id: u32, view: &View) {
     // A small screen in the other colours.
     let area = see(side);
     canvas.clipped_round(area, L.see_radius, |canvas| {
-        canvas.fill(area, desk.ground);
-        desk.washes.iter().rev().for_each(|wash| canvas.wash(area, 0.0, wash));
+        canvas.pane_ground(area, 0.0, desk, Ground::Solid);
         let bar = Rect { h: 26.0, ..area };
         canvas.fill(bar, desk.fill_strong);
         for index in 0..4 {

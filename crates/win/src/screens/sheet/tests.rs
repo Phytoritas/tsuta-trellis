@@ -1,10 +1,12 @@
 use super::*;
 use crate::demo::{self, Demo};
 use crate::engine::Engine;
+use crate::screens::Screen;
 use crate::shown::{Pressed, Shown};
 use trellis_words::Language;
+use tsuta_ui::desk::BAR_HEIGHT;
 use tsuta_ui::graphics::Device;
-use tsuta_ui::layers::{self, Stage};
+use tsuta_ui::layers::Stage;
 
 /// An open sheet over the state of the picture, with an engine that only pretends.
 struct Table {
@@ -47,16 +49,18 @@ impl Table {
         }
     }
 
-    fn pass(&mut self, milliseconds: u64) {
-        layers::pass(Duration::from_millis(milliseconds));
-        self.shown.ask(&self.state, &mut self.canvas, |panel, cx| panel.woke(cx));
-        self.settle();
-    }
-
     fn key(&mut self, key: Key) -> Pressed {
         let pressed = self.shown.key(&self.state, &mut self.canvas, key, Mods::default());
         self.settle();
         pressed
+    }
+
+    /// Lets the lists glide to their places.
+    fn glide(&mut self) {
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(8));
+            self.shown.ask(&self.state, &mut self.canvas, |panel, cx| panel.woke(cx));
+        }
     }
 
     fn write(&mut self, words: &str) {
@@ -90,10 +94,6 @@ impl Table {
         let (shown, state) = (&mut self.shown, &self.state);
         self.canvas.picture_of((area.w as u32, area.h as u32), 1.0, |canvas| shown.paint(state, canvas, area)).unwrap();
     }
-
-    fn open(&self) -> f32 {
-        self.shown.stage.openness()
-    }
 }
 
 #[test]
@@ -119,17 +119,15 @@ fn every_state_can_be_painted() {
 }
 
 #[test]
-fn tab_goes_through_all_sections_and_the_handle() {
+fn tab_goes_through_all_sections() {
     let _turn = words::speak(Language::Korean);
     let mut table = Table::new(Part::Usual, 1600.0);
     let near = |table: &mut Table| {
         table.key(Key::Tab);
         table.paint();
     };
-    // Weather, music, clipboard, notes, calendar and the handle, which folds the sheet up.
-    (0..6).for_each(|_| near(&mut table));
-    table.key(Key::Enter);
-    assert!(table.shown.orders.close);
+    (0..5).for_each(|_| near(&mut table));
+    assert_eq!(table.key(Key::Escape), Pressed::Leave);
 }
 
 #[test]
@@ -171,6 +169,7 @@ fn tasks_are_written_ticked_and_removed() {
     table.write(" 옮기기");
     table.key(Key::Enter);
     assert_eq!(table.state.notes.todos.len(), count + 1);
+    table.glide();
     let at = table.find("화분 옮기기");
     table.press(at.x, at.y);
     assert!(table.state.notes.todos.last().unwrap().done);
@@ -223,47 +222,4 @@ fn the_song_is_sought_when_the_slider_is_let_go() {
     assert!(!table.sent.iter().any(|command| matches!(command, Command::Media(_))));
     table.point(Pointer::Up(Point { x: at.x + 40.0, ..at }, Button::Left));
     assert_eq!(table.sent.iter().filter(|command| matches!(command, Command::Media(MediaWish::Seek(_)))).count(), 1);
-}
-
-#[test]
-fn the_cloth_turns_back_wherever_it_is() {
-    let _turn = words::speak(Language::Korean);
-    let mut table = Table::new(Part::Usual, 1600.0);
-    table.pass(150);
-    let open = table.open();
-    assert!(open > 0.1 && open < 0.95, "{open}");
-    let time = table.shown.ask(&table.state, &mut table.canvas, |panel, cx| panel.closing(cx));
-    assert!((table.open() - open).abs() < 0.05 && time < Duration::from_millis(CLOSES));
-    layers::pass(time);
-    assert!(table.open() < 0.001);
-}
-
-#[test]
-fn the_handle_pulls_the_cloth() {
-    let _turn = words::speak(Language::Korean);
-    let mut table = Table::new(Part::Usual, 1600.0);
-    table.pass(OPENS + 50);
-    let at = table.find("접기");
-    let up = |by: f32| Point { y: at.y - by, ..at };
-    table.point(Pointer::Down(at, Button::Left, 1));
-    layers::pass(Duration::from_millis(400));
-    let way = LOWEST - BAR_HEIGHT;
-    table.point(Pointer::Move(up(way * 0.08)));
-    let held = table.open();
-    assert!((held - 0.92).abs() < 0.01, "{held}");
-    // Held still a little below its place it springs back.
-    layers::pass(Duration::from_millis(600));
-    table.point(Pointer::Move(up(way * 0.08)));
-    table.point(Pointer::Up(up(way * 0.08), Button::Left));
-    assert!(!table.shown.orders.close);
-    table.pass(SPRINGS + 50);
-    assert!((table.open() - 1.0).abs() < 0.001);
-    // Pulled up far it folds.
-    table.point(Pointer::Down(at, Button::Left, 1));
-    layers::pass(Duration::from_millis(400));
-    table.point(Pointer::Move(up(way * 0.6)));
-    layers::pass(Duration::from_millis(600));
-    table.point(Pointer::Move(up(way * 0.6)));
-    table.point(Pointer::Up(up(way * 0.6), Button::Left));
-    assert!(table.shown.orders.close);
 }

@@ -845,9 +845,6 @@ impl Half for Desks {
                 canvas.blend(area, 0.0, Point::default(), Point { x: 0.0, y: height }, &stops);
             } else {
                 canvas.fill(area, desk.ground.alpha(GLASS_LIGHT));
-                for (wash, center) in [(desk.washes[0], (0.0, 1.0)), (desk.washes[1], (1.0, 0.0))] {
-                    canvas.wash(area, 0.0, &tsuta_ui::canvas::Wash { center, radius: (0.48, 0.6), ..wash });
-                }
             }
         });
         dim.turn_about(Point::default());
