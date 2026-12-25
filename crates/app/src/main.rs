@@ -50,7 +50,7 @@ fn answer(chosen: windows::core::Result<Option<PathBuf>>) -> ExitCode {
 }
 
 /// tsuta-trellis.exe [--tray] [--last-tabs] [--line N] [folder or file]
-/// tsuta-trellis.exe --choose-folder [--owner window] [--start folder] [--recent folder]...
+/// tsuta-trellis.exe --choose-folder [--owner window] [--start folder] [--recent folder]... [--title text] [--button text]
 /// tsuta-trellis.exe --quit
 fn asked() -> Asked {
     let mut wish = Wish::default();
@@ -67,6 +67,8 @@ fn asked() -> Asked {
             Some("--start") => question.start = folder(),
             Some("--recent") => question.recent.extend(folder()),
             Some("--owner") => question.owner = given.next().and_then(|window| window.to_str()?.parse().ok()),
+            Some("--title") => question.title = given.next().and_then(|text| text.into_string().ok()),
+            Some("--button") => question.button = given.next().and_then(|text| text.into_string().ok()),
             Some("--line") => wish.line = given.next().and_then(|line| line.to_str()?.parse().ok()),
             _ if wish.place.is_none() => wish.place = place(&part),
             _ => {}

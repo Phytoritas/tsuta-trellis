@@ -20,10 +20,15 @@ pub struct Question {
     pub start: Option<PathBuf>,
     /// Folders it used lately, the newest first.
     pub recent: Vec<PathBuf>,
+    /// What the folder is for, and what the main button then does.
+    pub title: Option<String>,
+    pub button: Option<String>,
 }
 
 pub struct Choosing {
     pub recent: Vec<PathBuf>,
+    pub title: String,
+    pub button: String,
     /// Folders that were made here. Only they can get another name, since the usual window keeps the tags and
     /// favourites of all others and would not hear of it.
     pub made: Vec<PathBuf>,
@@ -47,7 +52,14 @@ impl App {
         };
         settings.favorites.retain(|favorite| Path::new(&favorite.path).is_absolute());
         let start = question.start.or_else(|| question.recent.first().cloned());
-        let choosing = Choosing { recent: question.recent, made: Vec::new(), wanted: None, answer: None };
+        let choosing = Choosing {
+            recent: question.recent,
+            title: question.title.unwrap_or_else(|| words().choose_title.into()),
+            button: question.button.unwrap_or_else(|| words().choose_folder.into()),
+            made: Vec::new(),
+            wanted: None,
+            answer: None,
+        };
         App::begin(engine, settings, start, Some(choosing), now)
     }
 

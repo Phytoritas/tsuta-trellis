@@ -140,7 +140,7 @@ fn main() -> Result<()> {
             App::to_choose(
                 Engine::for_a_question(),
                 settings,
-                Question { owner: None, start: Some(start), recent },
+                Question { start: Some(start), recent, ..Question::default() },
                 Instant::now(),
             )
         }

@@ -32,6 +32,12 @@ words! {
     collect: "폴더로 모으기", "Collect in folder";
     pack: "ZIP으로 묶기", "Create ZIP";
     empty_drawer: "비우기", "Empty drawer";
+    move_where: "옮길 폴더 선택", "Choose where to move";
+    move_here: "여기로 옮기기", "Move here";
+    collect_where: "모을 폴더 선택", "Choose where to collect";
+    collect_here: "여기에 모으기", "Collect here";
+    pack_where: "ZIP을 만들 폴더 선택", "Choose where to create the ZIP";
+    pack_here: "여기에 묶기", "Create here";
     gather: "서랍에 담기", "Add to drawer";
     missing_item: "찾을 수 없는 항목이 있어요", "An item is no longer available";
     skipped_items: "찾을 수 없는 파일은 건너뛰었어요", "Files that are gone were skipped";

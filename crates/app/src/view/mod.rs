@@ -224,7 +224,7 @@ impl App {
     fn tell_title(&mut self) {
         let pane = self.pane();
         let name = pane.folder().map(|folder| self.label(folder, pane.from_drive && pane.columns.len() == 1));
-        let name = if self.choosing.is_some() { Some(words().choose_title.to_owned()) } else { name };
+        let name = self.choosing.as_ref().map(|choosing| choosing.title.clone()).or(name);
         let title = name.map_or_else(|| "Tsuta Trellis".to_owned(), |name| format!("{name} - Tsuta Trellis"));
         if self.title != title {
             self.title.clone_from(&title);

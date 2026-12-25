@@ -99,7 +99,7 @@ impl Walk {
     fn choosing(name: &str, files: &[&str], start: &str) -> Walk {
         let mut walk = Walk::new(name, files);
         let recent = files.last().map(|last| walk.path(last.trim_end_matches('\\'))).into_iter().collect();
-        let question = Question { owner: None, start: Some(walk.path(start)), recent };
+        let question = Question { start: Some(walk.path(start)), recent, ..Question::default() };
         let settings = walk.app.settings.clone();
         walk.app = App::to_choose(Engine::for_a_question(), settings, question, Instant::now());
         (walk.app.width, walk.app.height, walk.app.scale) = (980.0, 640.0, 1.0);

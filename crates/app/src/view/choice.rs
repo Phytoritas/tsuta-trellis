@@ -25,8 +25,9 @@ impl App {
         };
         let quiet = (theme.hover, theme.ink);
         let mut buttons = row;
+        let choose = self.choosing.as_ref().map_or_else(String::new, |choosing| choosing.button.clone());
         for (name, colors, target, hint) in [
-            (words().choose_folder, give, target, "Enter"),
+            (choose.as_str(), give, target, "Enter"),
             (words().cancel, quiet, Target::Command(Command::Quit), "Esc"),
             (words().new_folder, quiet, Target::Command(Command::NewFolder), words().create_here),
         ] {

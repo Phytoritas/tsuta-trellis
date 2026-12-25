@@ -29,7 +29,7 @@ impl App {
         canvas.icon(Icon::Leaf, sign, 0.0, leaf);
         let name = Rect::new(start, 0.0, side - start - 7.0, HEADER);
         let choosing = self.choosing.is_some();
-        let text = if choosing { words().choose_title } else { "Tsuta Trellis" };
+        let text = self.choosing.as_ref().map_or("Tsuta Trellis", |choosing| &choosing.title);
         canvas.text(text, name, Style::new(size, Weight::Semibold), theme.ink);
 
         let mut right = self.paint_window_buttons(canvas) - 8.0;

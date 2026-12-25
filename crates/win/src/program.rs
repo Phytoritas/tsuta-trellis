@@ -278,7 +278,12 @@ impl<F: Frames> Program<F> {
                     self.draw(index);
                     self.show(index);
                 }
-                (false, true) => self.leave(index, false),
+                (false, true) => {
+                    if pane.shown.screen == Some(Screen::Moments) {
+                        self.state.moments.defer();
+                    }
+                    self.leave(index, false)
+                }
                 _ => {}
             }
         }
@@ -336,6 +341,7 @@ impl<F: Frames> Program<F> {
         let Some(site) = self.sites.get(place).or(self.sites.first()).copied() else { return };
         // Nothing comes up over a program that fills the monitor.
         if screen == Screen::Moments && site.covered {
+            self.state.moments.defer();
             return;
         }
         let room = Room { anchor: origin.and_then(|origin| origin.anchor), ..site.room };
@@ -580,6 +586,8 @@ impl<F: Frames> Program<F> {
                 }
             }
             Command::ShowMoment(_) | Command::DismissMoment => {
+                // A prompt also ends by itself, and the next one must not take the keys from another program.
+                let asked = matches!(command, Command::ShowMoment(_));
                 let reply = self.engine.carry_out(&mut self.state, command);
                 self.take_over(reply);
                 if self.state.moments.front().is_none() {
@@ -587,8 +595,8 @@ impl<F: Frames> Program<F> {
                 } else if !self.state.is_open(Screen::Moments) {
                     self.open(Screen::Moments, Part::Usual, origin)
                 }
-                // Only the user sends these, so the pane may have the keys now.
-                if let Some(pane) = self.panes.iter().find(|pane| pane.is_open() && pane.shown.screen == Some(Screen::Moments)) {
+                let shown = |pane: &&Pane<F::Frame>| pane.is_open() && pane.shown.screen == Some(Screen::Moments);
+                if asked && let Some(pane) = self.panes.iter().find(shown) {
                     self.frames.focus(&pane.frame);
                 }
             }

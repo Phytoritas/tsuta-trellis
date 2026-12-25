@@ -188,7 +188,7 @@ In the large preview, <kbd>Page Up</kbd> and <kbd>Page Down</kbd> scroll, <kbd>â
 | Command | What it does |
 | --- | --- |
 | `tsuta-trellis [--line N] path` | Opens a folder in a tab. A file is selected in its folder, and the preview begins at line N. |
-| `tsuta-trellis --choose-folder [--owner window] [--start folder] [--recent folder]...` | Asks for a folder and writes its path to the standard output in UTF-8. The exit code is 0 when a folder was chosen and 1 when the user canceled. |
+| `tsuta-trellis --choose-folder [--owner window] [--start folder] [--recent folder]... [--title text] [--button text]` | Asks for a folder and writes its path to the standard output in UTF-8. The exit code is 0 when a folder was chosen and 1 when the user canceled. The title says what the folder is for, and the button what happens then. |
 | `tsuta-trellis --tray` | Starts in the tray without a window. |
 | `tsuta-trellis --last-tabs` | Starts with the tabs that were open the last time, whatever the settings say. Together with `--tray` they wait there. |
 | `tsuta-trellis --quit` | Ends the running Trellis. The exit code is 0 when none is left and 1 while it still works on files. |
