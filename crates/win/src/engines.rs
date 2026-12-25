@@ -14,7 +14,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use trellis_files::Files;
-use trellis_files::api::{FilesEvent, Picture, PreviewId, Thumbnail};
+use trellis_files::api::{FilesEvent, PageKey, Picture, Preview, PreviewBody, PreviewId, Thumbnail};
 use tsuta_audio::Player;
 use tsuta_index::{Apps, Ask, Date, Finder, Folders, local_now};
 use tsuta_shell::bars::BarChange;
@@ -118,6 +118,7 @@ pub struct Engines {
     finder: Option<Finder>,
     files: Option<Files>,
     preview: Option<PreviewId>,
+    preview_edge: u32,
     bars: Vec<BarChange>,
     forecast: Option<Forecast>,
     weather_asked: Option<Instant>,
@@ -175,6 +176,7 @@ impl Engines {
             finder: None,
             files: None,
             preview: None,
+            preview_edge: 0,
             bars: Vec::new(),
             forecast: weather::kept(home),
             weather_asked: None,
@@ -581,8 +583,28 @@ impl Engines {
                 reply.change(What::Files);
             }
             News::Files(FilesEvent::Preview { id, preview }) if self.preview == Some(id) => {
+                let mut preview = preview;
+                if let PreviewBody::Pages(pages) = &preview.body {
+                    // Of a document the first page is enough, and it stays while the others are counted.
+                    if !pages.sizes.is_empty() {
+                        let width = self.preview_edge;
+                        self.files().show_pages(id, vec![PageKey { page: 0, width }]);
+                    }
+                    if let Some(known) = &state.preview
+                        && let PreviewBody::Picture(page) = &known.body
+                    {
+                        preview.body = PreviewBody::Picture(page.clone());
+                    }
+                }
                 state.preview = Some(Arc::new(preview));
                 reply.change(What::Files);
+            }
+            News::Files(FilesEvent::Page { id, picture: Some(page), .. }) if self.preview == Some(id) => {
+                if let Some(known) = &state.preview {
+                    let (path, facts) = (known.path.clone(), known.facts.clone());
+                    state.preview = Some(Arc::new(Preview { path, facts, body: PreviewBody::Picture(page) }));
+                    reply.change(What::Files);
+                }
             }
             News::Files(_) => {}
             News::Weather(forecast) => {
@@ -620,7 +642,7 @@ impl Engines {
         self.files.get_or_insert_with(|| Files::start(move |event| post.put(News::Files(event))))
     }
 
-    fn find(&mut self, state: &State, text: String, limit: usize) {
+    fn find(&mut self, state: &mut State, text: String, limit: usize) {
         if self.finder.is_none() {
             let post = self.post.clone();
             let sources: Vec<Box<dyn tsuta_index::Source>> = vec![Box::new(Folders::of_user()), Box::new(Apps)];
@@ -631,7 +653,7 @@ impl Engines {
             if text.is_empty() {
                 finder.refresh();
             }
-            finder.ask(Ask { text, now: state.now, near: None, limit });
+            state.find.asked = finder.ask(Ask { text, now: state.now, near: None, limit });
         }
     }
 }
@@ -771,6 +793,7 @@ impl Engine for Engines {
             }
             Command::Preview(path, edge) => {
                 state.preview = None;
+                self.preview_edge = edge;
                 self.preview = Some(self.files().preview(&path, edge));
             }
 
