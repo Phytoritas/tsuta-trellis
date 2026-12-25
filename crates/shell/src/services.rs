@@ -256,6 +256,12 @@ impl Shell {
         self.tray.as_ref()
     }
 
+    pub fn link(&self, wish: crate::system::links::Wish) {
+        if let Some(network) = &self.network {
+            network.links.send(wish);
+        }
+    }
+
     pub fn sound(&self) -> Option<&Sound> {
         self.sound.as_ref()
     }

@@ -1,6 +1,7 @@
 //! The content of the approved pictures, for the examples and tests. Nothing here comes from this PC, and no command
 //! reaches it.
 
+mod links;
 use crate::engine::{Engine, Reply};
 use crate::notes::Notes;
 use crate::scenery::Scene;
@@ -10,6 +11,7 @@ use crate::state::*;
 use crate::weather::{CITIES, DayFacts, Hour, Sky, Weather};
 use crate::words::either;
 use crate::{assets, deeds, when};
+use links::demo_link;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -196,6 +198,53 @@ pub fn state(dark: bool) -> State {
     state.weather = Some(sunny(7, 18));
     state.song = Some(song(0));
     state.sounds = sounds();
+    use tsuta_shell::system::links::{Device, Kind, Links, Network, NetworkId};
+    state.links = Links {
+        wifi: Some(true),
+        bluetooth: Some(true),
+        networks: vec![
+            Network {
+                id: NetworkId { ssid: b"Greenhouse".to_vec(), ..Default::default() },
+                auto: true,
+                name: "Greenhouse".into(),
+                connected: true,
+                saved: true,
+                strength: 96,
+                band: "5 GHz",
+                secure: true,
+                ..Default::default()
+            },
+            Network {
+                id: NetworkId { ssid: b"Studio 02".to_vec(), ..Default::default() },
+                name: "Studio 02".into(),
+                saved: true,
+                strength: 68,
+                band: "2.4 GHz",
+                secure: true,
+                ..Default::default()
+            },
+            Network {
+                id: NetworkId { ssid: b"Sunroom".to_vec(), ..Default::default() },
+                name: "Sunroom".into(),
+                strength: 60,
+                secure: true,
+                band: "5 GHz",
+                ..Default::default()
+            },
+            Network {
+                id: NetworkId { ssid: b"Seaside Guest".to_vec(), ..Default::default() },
+                name: "Seaside Guest".into(),
+                strength: 39,
+                ..Default::default()
+            },
+        ],
+        paired: vec![
+            Device { id: "sora".into(), name: "Sora Mini".into(), kind: Kind::Audio, connected: true, battery: Some(82) },
+            Device { id: "pebble".into(), name: "Pebble".into(), kind: Kind::Mouse, connected: true, battery: Some(65) },
+            Device { id: "mori".into(), name: "Mori 75".into(), kind: Kind::Keyboard, ..Default::default() },
+        ],
+        ..Default::default()
+    };
     state.network =
         NetworkState { reach: Reach::Internet, way: Way::Wifi, name: names::house().to_owned(), bars: Some(4), metered: false };
     state.input = Some(if crate::words::is_korean() {
@@ -860,6 +909,10 @@ impl Engine for Demo {
             reply.change(what);
         }
         match command {
+            Command::Link(wish) => {
+                demo_link(&mut state.links, wish);
+                reply.change(What::Network);
+            }
             Command::ClearDrawer => {
                 state.drawer.clear();
                 reply.change(What::Drawer);

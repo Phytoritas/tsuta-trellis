@@ -51,6 +51,7 @@ pub enum Piece {
     Tray(String),
     Typing,
     Network,
+    Bluetooth,
     Battery,
     Sound,
     Clock,
@@ -254,6 +255,10 @@ impl Bar {
             parts.push((Piece::Battery, Rect::new(x - SIGN / 2.0 - words, 0.0, SIGN + words, BAR_HEIGHT)));
             x -= PITCH + words;
         }
+        if state.links.bluetooth.is_some() {
+            parts.push((Piece::Bluetooth, around(x, SIGN)));
+            x -= PITCH;
+        }
         parts.push((Piece::Network, around(x, SIGN)));
         x -= PITCH;
         if let Some(typing) = typing(state) {
@@ -316,7 +321,8 @@ impl Bar {
             }
             Piece::Processor | Piece::Memory | Piece::Graphics => gauge(&piece, state).map(|gauge| gauge.name).hash(hash),
             Piece::Typing => typing(state).hash(hash),
-            Piece::Network => (network(state) as usize).hash(hash),
+            Piece::Network => (network(state) as usize, self.is_lit(&piece, state)).hash(hash),
+            Piece::Bluetooth => (state.links.bluetooth, state.links.connected(), self.is_lit(&piece, state)).hash(hash),
             Piece::Battery => {
                 let battery = state.power.as_ref().and_then(|power| power.battery.as_ref());
                 battery.map(|battery| (battery.percent, battery.charging)).hash(hash);
@@ -373,6 +379,7 @@ impl Bar {
     fn is_lit(&self, piece: &Piece, state: &State) -> bool {
         match piece {
             Piece::Resume => state.is_open(Screen::Resume),
+            Piece::Network | Piece::Bluetooth => state.is_open(Screen::Connections),
             Piece::Sound => state.is_open(Screen::Sound),
             Piece::Clock => state.is_open(Screen::Sheet),
             _ => false,
@@ -535,6 +542,8 @@ impl Bar {
                     Button::Right => Command::Menu(app_menu(app)),
                 }
             }
+            (Piece::Bluetooth, Button::Right) => Command::BluetoothSettings,
+            (Piece::Network, Button::Right) => Command::NetworkSettings,
             (Piece::Sound, Button::Right) => Command::Mute(!cx.state.sounds.muted),
             (Piece::Tray(id), Button::Left) => Command::Tray(TrayWish::Press(id.clone())),
             (Piece::Tray(id), Button::Right) => Command::Tray(TrayWish::Menu(id.clone())),
@@ -552,7 +561,8 @@ impl Bar {
             (Piece::Rest, _) => Command::Menu(self.rest_menu(cx.state)),
             (Piece::Sharing, _) => Command::Share(false),
             (Piece::More, _) => Command::Tray(TrayWish::Hidden),
-            (Piece::Network, _) => Command::NetworkSettings,
+            (Piece::Network, _) => Command::Toggle(Screen::Connections, Part::Usual),
+            (Piece::Bluetooth, _) => Command::Toggle(Screen::Connections, Part::Bluetooth),
             (Piece::Sound, _) => Command::Toggle(Screen::Sound, Part::Usual),
             (Piece::Clock, _) => sheet(Part::Usual),
             (Piece::Alerts, _) => Command::Alerts,
@@ -611,6 +621,16 @@ impl Bar {
             Piece::Sharing => words::sharing(),
             Piece::Typing => words::typing(),
             Piece::Network => words::network(),
+            Piece::Bluetooth => {
+                let status = if state.links.connected() {
+                    words::either("연결됨", "Connected")
+                } else if state.links.bluetooth == Some(true) {
+                    words::either("켜짐", "On")
+                } else {
+                    words::either("꺼짐", "Off")
+                };
+                return format!("Bluetooth  {status}");
+            }
             Piece::Sound => words::sound(),
             Piece::Alerts => words::alerts(),
         };
@@ -724,6 +744,20 @@ impl Bar {
                 canvas.text(&words, body.inset(-3.0, 0.0), bold(12.5).aligned(Align::Center), desk.ink);
             }
             Piece::Network => sign(canvas, network(state), first, SIGN, desk.ink),
+            Piece::Bluetooth => {
+                let on = state.links.bluetooth == Some(true);
+                sign(canvas, Icon::Bluetooth, first, SIGN, if on { desk.ink } else { desk.ink_faint });
+                if state.links.connected() {
+                    canvas.circle(Point { x: first + 7., y: MIDDLE }, 2., desk.accent);
+                } else if !on {
+                    canvas.line(
+                        Point { x: first - 7., y: MIDDLE - 7. },
+                        Point { x: first + 7., y: MIDDLE + 7. },
+                        1.3,
+                        desk.ink_soft,
+                    );
+                }
+            }
             Piece::Battery => {
                 let Some(battery) = state.power.as_ref().and_then(|power| power.battery.as_ref()) else { return };
                 let low = battery.percent <= 15 && !battery.charging;

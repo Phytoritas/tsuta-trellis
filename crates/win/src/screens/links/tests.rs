@@ -1,0 +1,150 @@
+use super::*;
+use crate::{
+    demo::{self, Demo},
+    engine::Engine,
+    screens::Screen,
+    shown::{Pressed, Shown},
+};
+use trellis_words::Language;
+use tsuta_ui::{desk::BAR_HEIGHT, graphics::Device as Graphics, layers::Stage};
+
+struct Walk {
+    state: State,
+    canvas: Canvas,
+    pane: Shown,
+}
+impl Walk {
+    fn new(part: Part, height: f32) -> Self {
+        let state = demo::state_of(Some(Screen::Connections), part, false);
+        let mut canvas = Canvas::new(Graphics::quick().unwrap()).unwrap();
+        let screen = Rect::new(0., 0., 920., height);
+        let room = Room {
+            screen,
+            work: screen,
+            bar: Rect::new(0., 0., 920., BAR_HEIGHT),
+            anchor: Some(Rect::new(717., 0., 23., BAR_HEIGHT)),
+            ..Default::default()
+        };
+        let mut pane = Shown::new(
+            Some(Screen::Connections),
+            Box::<Connections>::default(),
+            Stage::without_window(&canvas.device, 1.),
+            room,
+            1.,
+            part,
+        );
+        pane.place(&state, &mut canvas);
+        pane.ask(&state, &mut canvas, |p, cx| p.opened(cx));
+        pane.place(&state, &mut canvas);
+        assert!(matches!(pane.orders.commands.pop(), Some(Command::Link(Wish::Open(true)))));
+        Self { state, canvas, pane }
+    }
+    fn names(&self) -> Vec<Named> {
+        self.pane.panel.names(&self.pane.view(&self.state))
+    }
+    fn point(&self, label: &str) -> Point {
+        self.names().into_iter().find(|n| n.name.starts_with(label)).unwrap().area.center()
+    }
+    fn pointer(&mut self, p: Pointer) {
+        self.pane.pointer(&self.state, &mut self.canvas, p, Mods::default());
+    }
+    fn click(&mut self, label: &str) {
+        let p = self.point(label);
+        self.pointer(Pointer::Down(p, Button::Left, 1));
+        self.pointer(Pointer::Up(p, Button::Left));
+        self.pane.place(&self.state, &mut self.canvas);
+    }
+    fn refresh(&mut self) {
+        self.pane.ask(&self.state, &mut self.canvas, |p, cx| p.changed(What::Network, cx));
+        self.pane.place(&self.state, &mut self.canvas);
+    }
+    fn apply(&mut self) {
+        let command = self.pane.orders.commands.pop().unwrap();
+        let mut demo = Demo::new(None);
+        demo.carry_out(&mut self.state, command);
+        self.refresh();
+    }
+    fn key(&mut self, k: Key) -> Pressed {
+        self.pane.key(&self.state, &mut self.canvas, k, Mods::default())
+    }
+}
+#[test]
+fn new_password_is_private_and_enter_targets_only_the_selected_network() {
+    let _turn = crate::words::speak(Language::Korean);
+    let mut w = Walk::new(Part::Usual, 820.);
+    w.click("Sunroom");
+    assert!(w.pane.letters(&w.state, &mut w.canvas, "a1 &<테스트>"));
+    assert!(w.names().iter().any(|n| n.role == Role::Field(String::new())));
+    assert!(!w.names().iter().any(|n| n.name.contains("a1")));
+    w.click("보기");
+    w.click("자동으로 연결");
+    w.click("암호");
+    assert!(matches!(w.key(Key::Enter), Pressed::Done));
+    assert!(
+        matches!(w.pane.orders.commands.last(),Some(Command::Link(Wish::Connect(id,true,password))) if id.ssid==b"Sunroom" && password=="a1 &<테스트>")
+    );
+    assert!(!format!("{:?}", w.pane.orders.commands).contains("a1"));
+    w.apply();
+    assert_eq!(w.state.links.networks[0].name, "Sunroom");
+    assert!(w.state.links.networks[0].connected);
+    assert!(matches!(w.key(Key::Escape), Pressed::Leave));
+}
+#[test]
+fn monitor_anchor_and_keyboard_navigation_survive_a_short_monitor() {
+    let _turn = crate::words::speak(Language::Korean);
+    let mut w = Walk::new(Part::Bluetooth, 380.);
+    let pane = parts::inner(w.pane.area);
+    assert_eq!(pane.right(), 740.);
+    assert_eq!(pane.y, BAR_HEIGHT + tsuta_ui::desk::BELOW_BAR);
+    assert!(pane.bottom() <= 372.);
+    assert!(w.names().iter().any(|n| n.name == "Bluetooth"));
+    assert!(matches!(w.key(Key::Home), Pressed::Done));
+    assert!(w.names().iter().any(|n| n.name == "Wi-Fi"));
+    w.state.links.wifi = None;
+    w.state.links.bluetooth = None;
+    w.refresh();
+    assert!(w.names().iter().all(|n| !matches!(n.role, Role::Switch(_))));
+    w.state.links.wifi = Some(true);
+    w.state.links.networks.clear();
+    w.state.links.location = true;
+    w.refresh();
+    w.click("위치 설정");
+    assert!(matches!(w.pane.orders.commands.pop(), Some(Command::LocationSettings)));
+}
+#[test]
+fn reorder_between_press_and_release_never_opens_another_row_and_forget_requires_two_presses() {
+    let _turn = crate::words::speak(Language::Korean);
+    let mut w = Walk::new(Part::Usual, 820.);
+    let p = w.point("Studio 02");
+    w.pointer(Pointer::Down(p, Button::Left, 1));
+    w.state.links.networks.swap(1, 2);
+    w.refresh();
+    w.pointer(Pointer::Up(p, Button::Left));
+    w.refresh();
+    assert!(!w.names().iter().any(|n| n.role == Role::Entry(true)));
+    w.click("Studio 02");
+    w.click("삭제");
+    assert!(w.pane.orders.commands.is_empty());
+    w.click("정말 삭제");
+    assert!(matches!(w.pane.orders.commands.last(),Some(Command::Link(Wish::Forget(id))) if id.ssid==b"Studio 02"));
+}
+#[test]
+fn discovery_pairing_challenge_and_close_are_scoped_to_the_open_pane() {
+    let _turn = crate::words::speak(Language::Korean);
+    let mut w = Walk::new(Part::Bluetooth, 800.);
+    w.state.links.wifi = None;
+    w.refresh();
+    w.click("새 기기 찾기");
+    w.apply();
+    w.click("Cloud 86");
+    w.click("페어링");
+    w.apply();
+    assert!(w.names().iter().any(|n| n.name.contains("381 724")));
+    w.click("같아요");
+    w.apply();
+    assert!(w.state.links.paired.iter().any(|d| d.id == "cloud"));
+    w.pane.ask(&w.state, &mut w.canvas, |p, cx| p.closing(cx));
+    assert!(matches!(w.pane.orders.commands.last(), Some(Command::Link(Wish::Open(false)))));
+    w.apply();
+    assert!(!w.state.links.discovering);
+}

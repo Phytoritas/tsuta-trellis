@@ -640,6 +640,10 @@ impl Engines {
                 self.hear(state);
                 reply.change(What::Sounds);
             }
+            Event::Links(links) => {
+                state.links = *links;
+                reply.change(What::Network);
+            }
             Event::Network(network) => {
                 state.network = network;
                 reply.change(What::Network);
@@ -1193,6 +1197,10 @@ impl Engine for Engines {
             Command::Tray(wish) => self.look_at_tray(wish),
             Command::Capture => self.open_address(w!("ms-screenclip:")),
             Command::Alerts => self.open_address(w!("ms-actioncenter:")),
+            Command::BluetoothSettings => self.open_address(w!("ms-settings:bluetooth")),
+            Command::LocationSettings => self.open_address(w!("ms-settings:privacy-location")),
+            Command::WindowsSettings => self.open_address(w!("ms-settings:")),
+            Command::Link(wish) => self.shell.link(wish),
             Command::NetworkSettings => self.open_address(w!("ms-settings:network")),
             Command::SoundSettings => self.open_address(w!("ms-settings:sound")),
             Command::WatchLoad(on) => {

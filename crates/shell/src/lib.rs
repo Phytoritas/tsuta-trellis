@@ -42,6 +42,7 @@ pub enum Event {
     Media(system::media::MediaChange),
     Sound(system::sound::SoundState),
     Network(system::network::NetworkState),
+    Links(Box<system::links::Links>),
     Power(system::power::PowerState),
     Input(system::input::InputState),
     Load(system::load::LoadState),

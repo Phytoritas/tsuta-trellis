@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+
+- Click the network or Bluetooth icon on the bar to join Wi-Fi, pair devices and connect headphones.
+
 ## 0.2.0
 
 Tsuta Win and Tsuta Trellis now come in one download for Windows 11. An existing installation of Trellis 0.1.x keeps its folder and settings.

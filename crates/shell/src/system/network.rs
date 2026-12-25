@@ -43,12 +43,17 @@ pub struct NetworkState {
 
 pub struct Network {
     _courier: Courier<()>,
+    pub(crate) links: super::links::Service,
 }
 
 impl Network {
     pub(crate) fn start(sink: Sink, trouble: Trouble) -> std::io::Result<Network> {
+        let links = super::links::Service::start(sink.clone())?;
         let courier = Courier::start("network", |teller| Line::new(sink, teller), trouble)?;
-        Ok(Network { _courier: courier })
+        Ok(Network {
+            _courier: courier,
+            links,
+        })
     }
 }
 

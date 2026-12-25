@@ -2,6 +2,7 @@
 
 pub mod clipboard;
 pub mod input;
+pub mod links;
 pub mod load;
 pub mod media;
 pub mod network;

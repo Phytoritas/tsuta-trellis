@@ -3,6 +3,7 @@
 pub mod drawer;
 mod edge;
 pub mod find;
+mod links;
 pub mod moments;
 pub mod resume;
 mod select;
@@ -29,6 +30,7 @@ pub enum Screen {
     /// 두고 간 책상 and 오늘의 덩굴.
     Resume,
     Drawer,
+    Connections,
     Moments,
     Handle,
     Select,
@@ -43,7 +45,7 @@ pub enum Screen {
 }
 
 impl Screen {
-    pub const ALL: [Screen; 15] = [
+    pub const ALL: [Screen; 16] = [
         Screen::Sheet,
         Screen::Sound,
         Screen::Find,
@@ -51,6 +53,7 @@ impl Screen {
         Screen::Landing,
         Screen::Resume,
         Screen::Drawer,
+        Screen::Connections,
         Screen::Moments,
         Screen::Handle,
         Screen::Select,
@@ -69,6 +72,7 @@ impl Screen {
             Screen::Tidy => Box::new(tidy::Tidy::default()),
             Screen::Landing => Box::new(tidy::Landing::default()),
             Screen::Drawer => Box::new(drawer::Drawer::default()),
+            Screen::Connections => Box::new(links::Connections::default()),
             Screen::Moments => Box::new(moments::Moments::default()),
             Screen::Handle => Box::new(edge::Handle),
             Screen::Select => Box::new(select::Select::default()),
@@ -91,6 +95,7 @@ impl Screen {
             Screen::Landing => "landing",
             Screen::Resume => "resume",
             Screen::Drawer => "drawer",
+            Screen::Connections => "connections",
             Screen::Moments => "moments",
             Screen::Handle => "handle",
             Screen::Select => "select",
