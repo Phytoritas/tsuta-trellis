@@ -1,34 +1,103 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/win-hero-dark-en.webp">
+  <img src="assets/win-hero-light-en.webp" alt="The Tsuta Win bar and Full sheet on a Windows desktop">
+</picture>
+
 <p align="right"><b>English</b> · <a href="README.ko.md">한국어</a></p>
 
-<p align="center"><img src="site/media/icon-512.png" width="112" height="112" alt=""></p>
+<h1 align="center">Tsuta Win</h1>
 
-<h1 align="center">Tsuta Trellis</h1>
-
-<p align="center">
-  A glass file manager for Windows 11.<br>
-  Each folder opens in the next column, a green branch marks the way you came,<br>
-  and documents unfold right beside the list.
-</p>
+<p align="center">A fast glass desktop bar and workspace for Windows 11.<br>One native Rust download includes Tsuta Trellis, a column file manager.</p>
 
 <p align="center">
-  <a href="https://github.com/Phytoritas/tsuta-trellis/releases/latest/download/Tsuta-Trellis-Setup.exe"><img src="assets/download-en.webp" height="52" alt="Download for Windows"></a>
+  <a href="https://github.com/Phytoritas/tsuta-win/releases/latest/download/Tsuta-Win-Setup.exe"><img src="assets/download-en.webp" height="52" alt="Download for Windows"></a>
   &nbsp;
-  <a href="https://phytoritas.github.io/tsuta-trellis/"><img src="assets/homepage-en.webp" height="52" alt="Visit the homepage"></a>
+  <a href="https://phytoritas.github.io/tsuta-win/"><img src="assets/homepage-en.webp" height="52" alt="Visit the homepage"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Phytoritas/tsuta-trellis/releases/latest"><img src="https://img.shields.io/github/v/release/Phytoritas/tsuta-trellis?label=release&color=106854" alt="Latest release"></a>
-  <a href="https://github.com/Phytoritas/tsuta-trellis/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Phytoritas/tsuta-trellis/ci.yml?branch=main&label=tests" alt="State of the tests"></a>
+  <a href="https://github.com/Phytoritas/tsuta-win/releases/latest"><img src="https://img.shields.io/github/v/release/Phytoritas/tsuta-win?label=release&color=106854" alt="Latest release"></a>
+  <a href="https://github.com/Phytoritas/tsuta-win/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Phytoritas/tsuta-win/ci.yml?branch=main&label=tests" alt="State of the tests"></a>
   <img src="https://img.shields.io/badge/Windows%2011-x64-106854" alt="Windows 11, 64-bit">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-106854" alt="MIT License"></a>
 </p>
+
+Click the clock to see your clipboard, notes, calendar and media controls. Click the speaker to hear five soundscapes. Click the leaf to find files and apps in one line.
+
+Tsuta Trellis opens folders in connected columns and shows PDF, Office and HWP documents beside them. Save a desk, arrange windows or gather files into a drawer. Small prompts let you file downloads, follow transfers, read text on screen and undo a single action.
+
+Direct2D and Windows Composition keep the interface light. Panels open in milliseconds, and drawing rests between changes. [See the measurements](https://phytoritas.github.io/tsuta-win/#speed)
+
+Install both programs for your account without administrator rights. Windows Explorer stays in place. On a new install, automatic startup, taskbar replacement and opening folders in Trellis are all off. Your files and settings stay on your PC.
+
+## A day with Tsuta Win
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="assets/win-sheet-dark-en.webp">
+  <source media="(prefers-reduced-motion: reduce)" srcset="assets/win-sheet-light-en.webp">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/win-tour-dark-en.webp">
+  <img src="assets/win-tour-light-en.webp" alt="A tour of the bar, Full sheet, scenery sounds, search, saved desks and Drawer.">
+</picture>
+
+| Part | What to try |
+| --- | --- |
+| Full sheet | Click the clock. Pin a clip, paste an earlier one, set a due time or jot down a memo. |
+| Scenery sounds | Click the speaker and mix birds, waves and a passing tram on the hill. [Listen to all five places](https://phytoritas.github.io/tsuta-win/#listen) |
+| Find in one line | Press <kbd>Alt</kbd>+<kbd>Space</kbd> to search for a file, launch an app, calculate a result or add an appointment. |
+| Pick up work | Save the current desk with a note and reopen its folders and windows later. An optional record helps you retrace the day. |
+| Tidy windows | Right-click the leaf to place windows in halves or columns. Change the width of your main window or undo the layout. |
+| Drawer | Gather files, links, pictures and text. Collect them in a folder or create a ZIP. |
+| Moments | Choose where to put a download, pause a transfer, read text in a region of the screen or undo one recent action. |
+| Tsuta Trellis | Follow a branch through folders, preview documents, rename a selection and see which app has a file open. |
+
+<details>
+<summary>Look inside five panels</summary>
+
+**Back to the line you copied**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/win-sheet-dark-en.webp">
+  <img src="assets/win-sheet-light-en.webp" alt="Full sheet opens from the clock and shows the day’s tasks, clips and appointments.">
+</picture>
+
+**Rain on a glass roof**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/win-sound-dark-en.webp">
+  <img src="assets/win-sound-light-en.webp" alt="Scenery sounds with separate volume controls placed in the landscape.">
+</picture>
+
+**A name, a sum, a date**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/win-find-dark-en.webp">
+  <img src="assets/win-find-light-en.webp" alt="A single search line with results underneath it.">
+</picture>
+
+**Pick up where you left off**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/win-resume-dark-en.webp">
+  <img src="assets/win-resume-light-en.webp" alt="Pick up work shows saved desks with miniature windows.">
+</picture>
+
+**Gather a little at a time**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/win-drawer-dark-en.webp">
+  <img src="assets/win-drawer-light-en.webp" alt="Drawer collects items from several places and offers a folder or a ZIP file.">
+</picture>
+
+</details>
+
+## Tsuta Trellis
+
+Tsuta Trellis is a glass file manager for Windows 11. Each folder opens in the next column, a green branch marks the way you came, and documents unfold right beside the list.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark-en.webp">
   <img src="assets/hero-light-en.webp" alt="The window of Tsuta Trellis in a tomato garden. Four folders stand side by side, a green branch joins them, and the photo of a ripening truss is open on the right.">
 </picture>
-
-## See it move
 
 <picture>
   <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="assets/columns-dark-en.webp">
@@ -36,8 +105,6 @@
   <source media="(prefers-color-scheme: dark)" srcset="assets/tour-dark-en.webp">
   <img src="assets/tour-light-en.webp" alt="A tour of twenty seconds. Folders open to a photo, a PDF is read page by page, the downloads are grouped by type and a map shows what fills the folder.">
 </picture>
-
-## What it does
 
 <table>
   <tr>
@@ -81,12 +148,13 @@
 - **The way stays in sight.** The folders you chose are joined by a branch, so any step of the way is one click back.
 - **Undo.** <kbd>Ctrl</kbd>+<kbd>Z</kbd> takes back a copy, a move, a new name or a trip to the Recycle Bin.
 - **Favorites in your order.** Drag them up and down. The top one is the folder that opens first.
-- **One shortcut away.** A closed window waits in the tray, and <kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>E</kbd> brings it back from any program.
 - **Tabs and two panes.** Open folders in tabs, or split the window and copy from one half to the other.
 - **Tags that come along.** Move or rename a file in Trellis and its tags follow. Nothing is written into the file.
 - **As clear as you like.** Slide the glass from clear to opaque, in light and dark.
 - **Calm with broken files.** Documents are read in a separate process, so the window keeps running when one of them fails.
 - **English and Korean.** The language follows Windows, and the settings can change it.
+- **One name, many files.** Select several files and press <kbd>F2</kbd>. Replace a word or number a series. Check the new names before you apply them.
+- **Who has the file open?** When a file is in use, Trellis can show which app is holding it. Save your work before you ask the app to close.
 
 ## Side by side with Windows Explorer
 
@@ -97,38 +165,76 @@ The time from opening a folder until its names are on the screen. Shorter is bet
   <img src="assets/speed-light-en.webp" alt="Bars for five Windows folders. WinSxS with 25,942 items takes Tsuta Trellis 68 ms and Explorer 162 ms, System32 takes 15 and 135 ms, INF 12 and 25 ms, drivers 16 and 29 ms, Cursors 10 and 33 ms.">
 </picture>
 
-The bars are medians of fifteen alternating runs on a PC with an AMD Ryzen 9 7950X3D, 64 GB of memory, an NVMe SSD and Windows 11 26H2. The folders had been read before, and a few other programs ran in the background. For Explorer the time covers its file list only, and for Trellis it runs from the click to the drawn names. Your numbers will differ with the drive and the folder, and the [measuring tools](crates/app/examples) let you try your own.
-
-The window is there 0.1 seconds after the start. In the tray, Trellis takes about 60 MB of memory and no processor time.
+Measured on 23 December 2026 with Tsuta Trellis 0.1.0. The bars are medians of fifteen alternating runs on a PC with an AMD Ryzen 9 7950X3D, 64 GB of memory, an NVMe SSD and Windows 11 26H2. The folders had been read before, and a few other programs ran in the background. For Explorer the time covers its file list only, and for Trellis it runs from the click to the drawn names. Your numbers will differ with the drive and the folder, and the [measuring tools](crates/app/examples) let you try your own.
 
 ## Download
 
 | File | What it is |
 | --- | --- |
-| [Tsuta-Trellis-Setup.exe](https://github.com/Phytoritas/tsuta-trellis/releases/latest/download/Tsuta-Trellis-Setup.exe) | Installs for your account, with a Start menu entry and an uninstaller. No administrator rights needed. |
-| [Tsuta-Trellis-Portable.zip](https://github.com/Phytoritas/tsuta-trellis/releases/latest/download/Tsuta-Trellis-Portable.zip) | Unpack it anywhere and run it. Its settings live in your user folder. |
-| [SHA256SUMS.txt](https://github.com/Phytoritas/tsuta-trellis/releases/latest/download/SHA256SUMS.txt) | The checksums of both files. |
+| [Tsuta-Win-Setup.exe](https://github.com/Phytoritas/tsuta-win/releases/latest/download/Tsuta-Win-Setup.exe) | Installs Tsuta Win and Tsuta Trellis for your account, with Start menu entries and an uninstaller. No administrator rights needed. |
+| [Tsuta-Win-Portable.zip](https://github.com/Phytoritas/tsuta-win/releases/latest/download/Tsuta-Win-Portable.zip) | Extract the whole ZIP. Keep both programs together and open tsuta-win.exe. Settings stay in your user folder. |
+| [SHA256SUMS.txt](https://github.com/Phytoritas/tsuta-win/releases/latest/download/SHA256SUMS.txt) | SHA-256 checksums for both downloads. |
 
-Tsuta Trellis runs on Windows 11, 64-bit (x64). Windows 10 and ARM are untested.
+Windows 11, 64-bit (x64). Windows 10 and ARM are untested.
 
-> [!NOTE]
-> The program isn't code signed yet, so Windows may show a warning at the first start. Choose **More info**, then **Run anyway**.
-> Every release is built from this repository by GitHub Actions. With the [GitHub CLI](https://cli.github.com) you can check that your file comes from there.
->
-> ```powershell
-> gh attestation verify .\Tsuta-Trellis-Setup.exe --repo Phytoritas/tsuta-trellis
-> ```
+Windows may warn you because these files have no code signature. Compare the SHA-256 result with the entry for your file in the checksum list. The second command uses the [GitHub CLI](https://cli.github.com) to check the build attestation. For the portable download, substitute the ZIP name in both commands.
 
-To update, run the installer of a newer version. It ends the running Trellis, replaces it and opens your tabs again, and your settings stay as they are. Trellis never looks for updates by itself, so watch the releases of this repository to hear about them.
+```powershell
+Get-FileHash .\Tsuta-Win-Setup.exe
+gh attestation verify .\Tsuta-Win-Setup.exe --repo Phytoritas/tsuta-win
+```
 
-## First steps
+To upgrade an installed Tsuta Trellis 0.1.x, finish file operations and run the new installer. It uses the existing folder and keeps your settings. Watch [releases](https://github.com/Phytoritas/tsuta-win/releases) for updates.
 
-- Click a folder and it opens in the next column. Click a file and its preview appears on the right.
-- Closing the window hides it in the tray. Windows 11 keeps new tray icons behind the ^ arrow until you drag them out. <kbd>Ctrl</kbd>+<kbd>Q</kbd> ends Trellis for good.
-- A right click on an empty spot offers grouping, sorting and new folders. <kbd>Shift</kbd>+<kbd>F10</kbd> opens the menu of Windows with the entries of your other programs.
-- If OneCommander is installed, its favorites are taken over at the first start. Nothing in OneCommander changes.
+## First start and Windows settings
+
+Start `tsuta-win.exe` with `tsuta-trellis.exe` beside it. The welcome screen lets you start Tsuta Win with Windows, replace the taskbar, or open folders and <kbd>Win</kbd>+<kbd>E</kbd> in Trellis. Leave all three off to try the bar alongside Windows. You can run Trellis on its own.
+
+- **Taskbar.** Right-click the leaf. Turn off **Replace the Windows taskbar** to bring it back, or choose **Quit Tsuta Win**. The taskbar returns when Tsuta Win exits. Windows Explorer continues to draw the desktop. **Start with Windows** is in the same menu.
+- **Folders.** In Trellis, press <kbd>Ctrl</kbd>+<kbd>,</kbd> and go to **Startup and exit**. Turn off **Open folders in Trellis** and **Open Trellis with Win+E** separately. Trellis restores the previous settings for entries that still point to it.
+- **Limits.** The folder setting covers individual folders and drives. This PC, Recycle Bin, Network, Desktop and compressed folders stay with Windows Explorer. Apps that request Explorer directly can still open it. Some versions of Windows 11 send <kbd>Win</kbd>+<kbd>E</kbd> to Explorer regardless. Use <kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>E</kbd> while Trellis is running if that shortcut is enabled and available.
+- **Removing a portable copy.** Turn the switches off before deleting either program. If you already deleted them, press <kbd>Win</kbd>+<kbd>R</kbd> and run `explorer.exe` to open Explorer directly. Extract the ZIP to the original location, switch the options off and wait for file operations to finish. Then quit both programs. To clear their startup and program path entries too, run the following from that folder. The commands leave your saved data in place.
+
+```powershell
+.\tsuta-win.exe --forget
+.\tsuta-trellis.exe --forget
+```
+
+<details>
+<summary>If you cannot get a new copy of Trellis</summary>
+
+To send folders back to Windows Explorer, use <kbd>Win</kbd>+<kbd>R</kbd> to open `regedit`. Export each affected key as a backup first. Leave all other values and keys intact. Only make these changes for a missing copy of Trellis.
+
+1. Check `HKEY_CURRENT_USER\Software\Classes\Directory\shell` and `HKEY_CURRENT_USER\Software\Classes\Drive\shell` separately. Clear the default value of `shell` only if it is `Tsuta.Trellis` and the default value of `Tsuta.Trellis\command` under it points to the missing program.
+2. For Win+E, check `HKEY_CURRENT_USER\Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command`. Delete its default value and `DelegateExecute` only if the default is the missing Trellis path followed by `--new-tab` and `DelegateExecute` is empty.
+3. Sign out and back in. If you used another app to open folders, choose it again in its settings. This manual repair can leave Trellis menu entries and recovery data behind.
+
+</details>
 
 ## Keyboard
+
+### Tsuta Win
+
+<kbd>Alt</kbd>+<kbd>Space</kbd> opens Find in one line from other apps if the shortcut is free. The other keys below work inside the named panel.
+
+| Where | Keys | What they do |
+| --- | --- | --- |
+| Full sheet | <kbd>Ctrl</kbd>+<kbd>1</kbd>–<kbd>Ctrl</kbd>+<kbd>7</kbd> | At a glance, Clipboard, Notes, Plans, Pick up work, Scenery sounds, Weather |
+| Full sheet | <kbd>Tab</kbd>, <kbd>Shift</kbd>+<kbd>Tab</kbd>, arrow keys | Move between columns and items |
+| Clipboard | <kbd>Enter</kbd>, <kbd>Ctrl</kbd>+<kbd>D</kbd> | Paste the selected clip, add it to Drawer |
+| Notes | <kbd>Space</kbd>, <kbd>Enter</kbd> | Mark a selected task done or reopen it, edit or save |
+| Find in one line | <kbd>↑</kbd>, <kbd>↓</kbd>, <kbd>Enter</kbd> | Select a result and open it |
+| File result | <kbd>Ctrl</kbd>+<kbd>Enter</kbd>, <kbd>Ctrl</kbd>+<kbd>C</kbd>, <kbd>Ctrl</kbd>+<kbd>D</kbd> | Open its folder, copy its path when no text is selected, add it to Drawer |
+| Scenery sounds | <kbd>Ctrl</kbd>+<kbd>1</kbd>–<kbd>Ctrl</kbd>+<kbd>5</kbd>, <kbd>Space</kbd> | Choose a landscape, toggle playback or the focused control |
+| Volume controls | Arrow keys, <kbd>Page Up</kbd>, <kbd>Page Down</kbd>, <kbd>Home</kbd>, <kbd>End</kbd> | Small steps, large steps, minimum and maximum |
+| Pick up work | <kbd>Ctrl</kbd>+<kbd>Tab</kbd>, <kbd>Ctrl</kbd>+<kbd>N</kbd>, <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | Switch between desks and the day, start a new desk in the desks view, save it |
+| Saved desk | <kbd>F2</kbd>, <kbd>Ctrl</kbd>+<kbd>E</kbd>, <kbd>Delete</kbd> | Rename, edit its note, remove |
+| Tidy windows | <kbd>Ctrl</kbd>+<kbd>←</kbd>, <kbd>Ctrl</kbd>+<kbd>→</kbd>, <kbd>Ctrl</kbd>+<kbd>Z</kbd> | Choose the main side or undo the layout |
+| Drawer | <kbd>Ctrl</kbd>+<kbd>D</kbd>, <kbd>Alt</kbd>+<kbd>↑</kbd>, <kbd>Alt</kbd>+<kbd>↓</kbd>, <kbd>Delete</kbd> | Add the latest clip, reorder an item, remove it from the list |
+| Drawer list | <kbd>Enter</kbd>, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> | Collect in a folder, create a ZIP |
+| Moments | <kbd>Tab</kbd>, <kbd>Enter</kbd>, <kbd>Ctrl</kbd>+<kbd>C</kbd> | Move between actions, act, copy when offered |
+
+### Tsuta Trellis
 
 | Key | What it does |
 | --- | --- |
@@ -141,15 +247,16 @@ To update, run the installer of a newer version. It ends the running Trellis, re
 | <kbd>Ctrl</kbd>+<kbd>G</kbd> | Group by extension |
 | <kbd>Ctrl</kbd>+<kbd>L</kbd> | Enter a path |
 | <kbd>Ctrl</kbd>+<kbd>Z</kbd> | Undo the last operation, or stop the current one and undo it |
-| <kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>E</kbd> | Show or hide the window from any program |
+| <kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>E</kbd> | Show or hide running Trellis when enabled and available |
 
 <details>
-<summary><b>All shortcuts</b></summary>
+<summary><b>More shortcuts</b></summary>
 
 | Key | What it does |
 | --- | --- |
 | <kbd>Ctrl</kbd>+<kbd>C</kbd>, <kbd>Ctrl</kbd>+<kbd>X</kbd>, <kbd>Ctrl</kbd>+<kbd>V</kbd> | Copy, cut, paste |
-| <kbd>F2</kbd> | Rename |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> | Send the selection to Drawer while Tsuta Win is running |
+| <kbd>F2</kbd> | Rename one or many items |
 | <kbd>Delete</kbd>, <kbd>Ctrl</kbd>+<kbd>D</kbd> | Move to the Recycle Bin |
 | <kbd>Shift</kbd>+<kbd>Delete</kbd> | Delete permanently, after a question |
 | <kbd>Ctrl</kbd>+<kbd>A</kbd> | Select everything |
@@ -195,9 +302,24 @@ In the large preview, <kbd>Page Up</kbd> and <kbd>Page Down</kbd> scroll, <kbd>�
 
 After its first start Windows knows the program by this name, so the Run dialog finds it, and so does `start tsuta-trellis` in a terminal.
 
-## Everything stays on your PC
+## Privacy and local files
 
-Tsuta Trellis has no network code, no account and no tracking. The GitHub link in the settings opens in your browser. What Trellis remembers is in the folder `%APPDATA%\Tsuta Trellis`.
+Neither program requires an account or tracks you. Trellis has no network code. Tsuta Win asks Open-Meteo for the weather only after you pick a city, sending the coordinates of that city. Choosing **Search the web** opens a search in your browser. Your clipboard history stays local. Pinned items survive a restart. Recording the day is off by default. When enabled, Pick up work keeps the last 30 days of activity on this PC.
+
+Tsuta Win uses `%LOCALAPPDATA%\Tsuta Win` by default.
+
+| File or folder | What it holds |
+| --- | --- |
+| `settings.json`, `pins.json` | Language, appearance, sound mix, city and pinned apps |
+| `notes.json` | Tasks, memos and appointments |
+| `clipboard\pinned.json`, `clipboard\*.png` | Pinned clips and their pictures |
+| `drawer.json`, `drawer\` | Items in Drawer and local copies of dropped content |
+| `desks\`, `days\` | Saved desks and the optional activity record |
+| `index.bin` | The local search index |
+| `weather.json`, `download-folders.json` | Cached forecast and recent destinations |
+| `taskbar.json` | What to restore while the Windows taskbar is hidden |
+
+Trellis uses `%APPDATA%\Tsuta Trellis` by default.
 
 | File | What is in it |
 | --- | --- |
@@ -211,7 +333,7 @@ Tsuta Trellis has no network code, no account and no tracking. The GitHub link i
 - PDF pages are drawn by the renderer that comes with Windows. It leaves out some effects, such as gradients that fade to transparent.
 - HWP, HWPX, DOCX and PPTX pages are drawn by Trellis itself. Fonts, line spacing and complicated tables can differ from the original program.
 - Scanned documents hold pictures of words, which the search in contents doesn't read.
-- Previews cover documents up to 192 MiB, the first 50,000 rows of a sheet and the first 256 KB of a text file.
+- Previews cover documents up to 192 MiB, the first 50,000 rows of a sheet and the first 256 KiB of a text file.
 - Tags stay behind when another program moves a file.
 - After a deletion, the process can stay for some seconds once you quit, while Windows tidies its list of recent folders. A new window opens at once in the meantime.
 - Screen readers and writing to network or cloud drives haven't been tested yet.
@@ -221,29 +343,31 @@ Tsuta Trellis has no network code, no account and no tracking. The GitHub link i
 You need Windows 11 and [Rust](https://rustup.rs) 1.98 or newer.
 
 ```powershell
-git clone https://github.com/Phytoritas/tsuta-trellis
-cd tsuta-trellis
-cargo run --release
+git clone https://github.com/Phytoritas/tsuta-win
+cd tsuta-win
+cargo build --release --locked -p tsuta-win -p tsuta-trellis
 ```
 
-The script `install.ps1` builds the program, installs it for your account and starts it in the tray.
+The two executables are in `target\release`. Run `.\target\release\tsuta-win.exe --trial` for a floating bar alongside the Windows taskbar. To install both programs from source, `.\install.ps1` builds them and opens the installer for your account.
 
 | Folder | What is in it |
 | --- | --- |
+| `crates/win` | The bar, panels, notes and weather |
+| `crates/shell` | Windows, monitors, clipboard, saved desks and activity |
+| `crates/ui` | Shared drawing, glass, text and motion |
+| `crates/index`, `crates/audio` | Search and scenery sounds |
 | `crates/app` | The window with its drawing, keyboard, mouse, tags and settings |
 | `crates/files` | Listing, sorting, grouping, searching, sizes, watching, previews and thumbnails |
 | `crates/documents` | Reads documents into pages and tables |
 | `crates/actions` | Copying, moving, renaming, the Recycle Bin, undo, clipboard, drag and drop |
-| `crates/words` | Every text of the program in English and Korean |
+| `crates/words` | English and Korean text for Trellis |
 | `installer` | The installer and the portable archive |
 | `site` | The homepage |
-
-All work with files happens on the threads of the engine, and the window only draws the results. Everything is drawn with Direct2D, without a browser inside.
 
 Ideas, problems and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) tells how to test a change, and how to add a language.
 
 ## License
 
-Tsuta Trellis is free under the [MIT License](LICENSE). The libraries it is built with keep their own licenses, which are listed in [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md).
+Tsuta Win and Tsuta Trellis are free under the [MIT License](LICENSE). The libraries they use keep their own licenses, which are listed in [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md).
 
 The photos in the pictures are generated, and the files in them are invented. *Tsuta* (蔦) is the Japanese word for ivy, and the columns are its trellis.

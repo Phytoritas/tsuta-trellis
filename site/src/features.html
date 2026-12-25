@@ -1,0 +1,30 @@
+<div class="features{{#win}} win{{/win}}">
+  {{#features}}
+  <section class="feature">
+    <div class="feature-words">
+      <div class="feature-text">
+        {{#win}}<span class="bud" aria-hidden="true"></span>{{/win}}
+        {{^win}}<span class="fruit" style="--n:{{index}}" aria-hidden="true"></span>{{/win}}
+        <h2>{{title}}</h2>
+        <p>{{text}}</p>
+        {{#listenHere}}
+        <div id="listen" class="listen" role="group" aria-label="{{listen.title}}" data-play="{{listen.play}}" data-stop="{{listen.stop}}" data-error="{{listen.error}}" hidden>
+          <div class="places">
+            {{#listen.places}}
+            <button type="button" data-sound="{{file}}" aria-pressed="false">
+              <img src="{{root}}media/sounds/{{file}}.webp" width="360" height="225" alt="" loading="lazy">
+              <span>{{name}}</span>
+            </button>
+            {{/listen.places}}
+          </div>
+          <p role="status">{{listen.hint}}</p>
+        </div>
+        {{/listenHere}}
+        {{#formats}}<p class="formats">{{.}}</p>{{/formats}}
+      </div>
+    </div>
+    <figure class="clip" data-clip="{{clip}}" style="aspect-ratio:{{width}}/{{height}}">{{{poster}}}</figure>
+  </section>
+  {{^last}}<div class="cross" aria-hidden="true"></div>{{/last}}
+  {{/features}}
+</div>
