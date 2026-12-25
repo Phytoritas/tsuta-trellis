@@ -132,6 +132,8 @@ pub enum Command {
     Hotkey,
     /// Trellis starts together with Windows.
     StartWithWindows,
+    OpenFolders,
+    WinE,
     /// Ends Trellis, wherever closing only hides it.
     Quit,
 }
@@ -658,6 +660,9 @@ pub struct App {
     pub hidden: bool,
     /// As Windows knew it when the settings were opened.
     pub starts_with_windows: bool,
+    pub open_folders: bool,
+    pub win_e: bool,
+    pub changing_associations: bool,
     pub theme: Theme,
     /// What the documents without a ground of their own are written with.
     pub ink: files::Ink,
@@ -793,6 +798,9 @@ impl App {
             resident: false,
             hidden: false,
             starts_with_windows: false,
+            open_folders: false,
+            win_e: false,
+            changing_associations: false,
             theme: theme::LIGHT,
             ink: files::Ink::default(),
             system_dark: false,
@@ -1227,6 +1235,13 @@ impl App {
                     }
                 }
                 Event::Actions(actions::ActionEvent::OpenFailed { message, .. }) => self.say(message, None, true),
+                Event::Associations(changed) => {
+                    self.changing_associations = false;
+                    self.read_associations();
+                    if !changed {
+                        self.say(words().association_failed, None, true);
+                    }
+                }
                 Event::LookedUp(answer) => self.looked_up(answer),
                 Event::Pasted { files, into, copies } => self.pasted(files, into, copies),
                 Event::PastedText { text, field } => self.paste_text(text, field),

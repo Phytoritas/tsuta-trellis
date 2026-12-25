@@ -2,7 +2,7 @@
 
 mod win;
 use crate::aloud;
-use crate::app::{App, Button, Mods, Progress, Request, Target};
+use crate::app::{App, Button, Command, Mods, Progress, Request, Target};
 use crate::canvas::Canvas;
 use crate::choosing::Question;
 use crate::engine::{Engine, Event, Results, WM_RESULTS};
@@ -71,6 +71,8 @@ pub struct Wish {
     pub hidden: bool,
     /// The tabs from before are there again, whatever a start opens otherwise. An update asks for this.
     pub last_tabs: bool,
+    /// Win+E asks the existing window for another tab.
+    pub new_tab: bool,
 }
 
 struct Window {
@@ -115,22 +117,21 @@ struct Clicks {
 
 /// Shows the window and returns at the end of Trellis.
 pub fn run(wish: Wish) -> Result<()> {
-    begin()?;
     let on_trial = settings::own_home().is_some();
     // A trial with an icon beside the clock behaves like the usual Trellis in everything.
     let alone = on_trial && std::env::var_os("TRELLIS_TRAY").is_none();
     let turn = if alone { Turn::First(None) } else { turn(&wish)? };
-    let is_first = matches!(turn, Turn::First(_));
-    let mut engine = Engine::start();
     let only = match turn {
         Turn::First(only) => only,
-        Turn::Beside => {
-            let why = words().unresponsive;
-            engine.store.only_read(why);
-            None
-        }
+        Turn::Beside => None,
         Turn::Over => return Ok(()),
     };
+    begin()?;
+    let is_first = alone || only.is_some();
+    let mut engine = Engine::start();
+    if !is_first {
+        engine.store.only_read(words().unresponsive);
+    }
     let mut settings = Settings::load(&mut engine.store);
     let (placement, usual) = (settings.window, settings.beginning);
     if wish.last_tabs {
@@ -409,11 +410,17 @@ fn send_over(what: usize, text: &str) -> bool {
 impl Wish {
     /// As one text for the window that is there already. No path has a line break in it.
     fn write(&self) -> String {
+        if self.new_tab && self.place.is_none() {
+            return "--new-tab".to_owned();
+        }
         let place = self.place.as_deref().unwrap_or_default();
         self.line.map_or(place.to_owned(), |line| format!("{place}\n{line}"))
     }
 
     fn read(text: &str) -> Wish {
+        if text == "--new-tab" {
+            return Wish { new_tab: true, ..Wish::default() };
+        }
         let (place, line) = text.split_once('\n').unwrap_or((text, ""));
         Wish { place: (!place.is_empty()).then(|| place.to_owned()), line: line.parse().ok(), ..Wish::default() }
     }
@@ -421,6 +428,8 @@ impl Wish {
 
 #[test]
 fn a_wish_reaches_the_open_window_whole() {
+    let new_tab = Wish { new_tab: true, ..Wish::default() };
+    assert_eq!(Wish::read(&new_tab.write()), new_tab);
     for (place, line) in [(Some("C:\\가 나\\1.rs"), Some(42)), (Some("C:\\"), None), (None, None)] {
         let wish = Wish { place: place.map(str::to_owned), line, ..Wish::default() };
         assert_eq!(Wish::read(&wish.write()), wish);
@@ -719,6 +728,8 @@ impl Window {
                 let wish = Wish::read(&String::from_utf16_lossy(letters));
                 if let Some(place) = wish.place {
                     self.with(|state| state.app.open_at(&place, wish.line));
+                } else if wish.new_tab {
+                    self.with(|state| state.app.run(Command::NewTab));
                 }
                 self.appear();
                 Some(LRESULT(1))

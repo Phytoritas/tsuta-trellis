@@ -219,6 +219,13 @@ pub static WORDS: Words = Words {
     hide_tray: "닫으면 트레이로 숨기기",
     hotkey: "Win+Alt+E로 불러내고 숨기기",
     start_windows: "Windows를 켤 때 함께 켜기",
+    open_folders: "폴더를 Trellis로 열기",
+    win_e: "Win+E로 Trellis 열기",
+    in_explorer: [
+        "내 PC, 휴지통, 네트워크, 바탕화면은",
+        "Windows 탐색기로 열립니다.",
+    ],
+    association_failed: "Windows에서 폴더를 여는 설정을 바꾸지 못했습니다.",
     quit: "완전히 끝내기",
     quit_hint: "트레이에서도 사라집니다 (Ctrl+Q)",
     glass: "유리",

@@ -515,6 +515,20 @@ fn folders_from_outside_wait_for_an_open_question() {
 }
 
 #[test]
+fn the_shell_can_send_a_long_literal_name_or_a_folder_that_is_gone() {
+    let name = format!(r"한 글 [2], %TEMP%\{}end", "a long name\\".repeat(23));
+    let mut walk = Walk::new("shell", &[&format!("{name}\\example.txt")]);
+    let folder = walk.path(&name);
+    walk.app.open_at(folder.to_str().unwrap(), None);
+    walk.until("the literal folder", |app| app.looking.is_none() && app.pane().folder() == Some(&folder));
+    let gone = walk.path("사라진 폴더");
+    walk.app.open_at(gone.to_str().unwrap(), None);
+    walk.until("the missing folder notice", |app| app.notice.as_ref().is_some_and(|notice| notice.bad));
+    assert!(walk.app.notice.as_ref().unwrap().text.contains("사라진 폴더"));
+    assert_eq!(walk.app.pane().folder(), Some(folder.as_path()));
+}
+
+#[test]
 fn a_folder_that_is_open_already_gets_no_second_tab() {
     let mut walk = Walk::new("tabs", &["나\\sample.txt", "다\\sample.txt"]);
     for (name, tabs, tab) in [("나", 2, 1), ("다", 3, 2), ("나", 3, 1), ("나", 3, 1)] {

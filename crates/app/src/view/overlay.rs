@@ -137,7 +137,8 @@ impl App {
         };
         let column = 292.0f32.min((self.width - 94.0) / 2.0);
         let theme = self.theme;
-        let area = Rect::new(12.0, self.height - 46.0 - 330.0, column * 2.0 + 36.0 + 34.0, 326.0);
+        let height = 362.0;
+        let area = Rect::new(12.0, self.height - 50.0 - height, column * 2.0 + 36.0 + 34.0, height);
         let area = Rect { y: area.y.max(8.0), ..area };
         let all = Rect::new(0.0, 0.0, self.width, self.height);
         let arrival = self.arrival(opened);
@@ -188,20 +189,29 @@ impl App {
                 (words().last_tabs, Target::Beginning(Beginning::Last), !first),
             ];
             self.paint_choices(canvas, row(right, y), words().start_at, &choices);
-            y += 41.0;
+            y += 39.0;
             self.paint_switch(canvas, row(right, y), words().hide_tray, self.settings.tray, Command::Tray);
-            y += 31.0;
+            y += 30.0;
             self.paint_switch(canvas, row(right, y), words().hotkey, self.settings.hotkey, Command::Hotkey);
-            y += 31.0;
+            y += 30.0;
             let starts = self.starts_with_windows;
             self.paint_switch(canvas, row(right, y), words().start_windows, starts, Command::StartWithWindows);
+
+            y += 30.0;
+            self.paint_switch(canvas, row(right, y), words().open_folders, self.open_folders, Command::OpenFolders);
+            y += 30.0;
+            self.paint_switch(canvas, row(right, y), words().win_e, self.win_e, Command::WinE);
+            for (index, line) in words().in_explorer.into_iter().enumerate() {
+                let area = Rect::new(right.x, y + 33.0 + index as f32 * 16.0, column, 16.0);
+                canvas.text(line, area, SMALL, theme.ink_soft);
+            }
 
             let selected = self.settings.language;
             let mut choices = vec![("Windows", Target::Language(None), selected.is_none())];
             for &lang in trellis_words::Language::ALL {
                 choices.push((lang.display_name(), Target::Language(Some(lang)), selected == Some(lang)));
             }
-            self.paint_choices(canvas, row(right, y + 42.0), words().language, &choices);
+            self.paint_choices(canvas, row(right, y + 70.0), words().language, &choices);
 
             let foot = Rect::new(right.x, inner.bottom() - 30.0, right.w, 30.0);
             let version = concat!("Tsuta Trellis ", env!("CARGO_PKG_VERSION"));
@@ -261,6 +271,9 @@ impl App {
     fn paint_switch(&mut self, canvas: &mut Canvas, area: Rect, label: &str, on: bool, command: Command) {
         let theme = self.theme;
         self.react(area, Target::Command(command));
+        if self.spoken.is_some() && !self.covered {
+            self.speak(area, label.into(), crate::aloud::Role::Switch(on), false);
+        }
         canvas.text(label, Rect { w: area.w - 46.0, ..area }, TEXT, theme.ink);
         let track = Rect::new(area.right() - 38.0, area.center().y - 10.5, 38.0, 21.0);
         canvas.round(track, 10.5, if on { theme.accent } else { theme.off });
