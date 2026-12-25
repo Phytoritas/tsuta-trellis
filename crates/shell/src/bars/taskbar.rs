@@ -6,11 +6,13 @@ use crate::store;
 use crate::windows::Process;
 use serde::{Deserialize, Serialize};
 use std::io;
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::Once;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM};
+use windows::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
 use windows::Win32::System::Threading::{
     CREATE_NO_WINDOW, GetCurrentProcess, INFINITE, OpenProcess, PROCESS_SYNCHRONIZE,
     SetProcessWorkingSetSize, WaitForSingleObject,
@@ -82,8 +84,30 @@ fn set_state(state: u32) {
     unsafe { SHAppBarMessage(ABM_SETSTATE, &mut about) };
 }
 
+// A previous watcher can still be waiting for Explorer when a new run takes over.
+// Do not let it restore the taskbar or erase the note during that handover.
+fn handover(home: &Path) -> io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0)
+        .open(home.join("taskbar.lock"))
+}
+
+fn watch(home: &Path, process: u32, started: u64) -> io::Result<()> {
+    let mut watcher = std::process::Command::new(std::env::current_exe()?);
+    watcher
+        .args([WATCH, &process.to_string(), &started.to_string()])
+        .arg(home);
+    watcher.creation_flags(CREATE_NO_WINDOW.0).spawn()?;
+    Ok(())
+}
+
 /// Writes the note, starts the watcher and only then hides the taskbar.
 pub(super) fn hide(home: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(home)?;
+    let _handover = handover(home)?;
     let own = std::process::id();
     let started = Process::open(own)
         .and_then(|process| process.started())
@@ -99,11 +123,7 @@ pub(super) fn hide(home: &Path) -> io::Result<()> {
             was_hiding,
         },
     )?;
-    let mut watcher = std::process::Command::new(std::env::current_exe()?);
-    watcher
-        .args([WATCH, &own.to_string(), &started.to_string()])
-        .arg(home);
-    watcher.creation_flags(CREATE_NO_WINDOW.0).spawn()?;
+    watch(home, own, started)?;
     bring_back_after_panic(home);
     replace(Mode::Instead);
     Ok(())
@@ -121,29 +141,59 @@ fn prepare(mode: Mode, apply: impl FnOnce(u32), hide: impl FnOnce()) {
     }
 }
 
-/// Shows the taskbar again if it was hidden by us. Harmless when there is nothing to do.
-pub(crate) fn restore(home: &Path) {
-    let file = note_file(home);
-    let Some(note) = store::load::<Note>(&file) else {
-        return;
+/// Zero is a valid state. Only accept it from an Explorer that is still there.
+fn show_and_read(was_hiding: bool) -> Option<bool> {
+    let primary = || {
+        unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }
+            .ok()
+            .filter(|w| !w.is_invalid())
     };
-    show(&windows_of_taskbar(), true);
-    set_state(if note.was_hiding {
+    let window = primary()?;
+    let windows = windows_of_taskbar();
+    show(&windows, true);
+    set_state(if was_hiding {
         ABS_AUTOHIDE | ABS_ALWAYSONTOP
     } else {
         ABS_ALWAYSONTOP
     });
-    let _ = std::fs::remove_file(file);
+    let hiding = state() & ABS_AUTOHIDE != 0;
+    (primary() == Some(window) && unsafe { IsWindowVisible(window) }.as_bool()).then_some(hiding)
 }
 
-/// Brings the taskbar back when an earlier run could not do it, and its watcher neither.
-pub(crate) fn recover(home: &Path) {
+/// False means Explorer is not ready yet. A different owner ends this watch.
+fn finish(home: &Path, owner: (u32, u64), apply: impl FnOnce(bool) -> Option<bool>) -> bool {
+    let file = note_file(home);
+    if !file.exists() {
+        return true;
+    }
+    let Ok(_handover) = handover(home) else {
+        return false;
+    };
+    let Some(note) = store::load::<Note>(&file) else {
+        return false;
+    };
+    if (note.process, note.started) != owner {
+        return true;
+    }
+    apply(note.was_hiding) == Some(note.was_hiding) && std::fs::remove_file(file).is_ok()
+}
+
+pub(crate) fn restore(home: &Path) {
+    if let Some(note) = store::load::<Note>(&note_file(home))
+        && note.process == std::process::id()
+    {
+        finish(home, (note.process, note.started), show_and_read);
+    }
+}
+
+/// Restore a previous run's taskbar, even when this run needs no reserved bar.
+pub fn recover(home: &Path) {
     let Some(note) = store::load::<Note>(&note_file(home)) else {
         return;
     };
     let started = Process::open(note.process).and_then(|process| process.started());
-    if started != Some(note.started) {
-        restore(home);
+    if started != Some(note.started) && !finish(home, (note.process, note.started), show_and_read) {
+        let _ = watch(home, note.process, note.started);
     }
 }
 
@@ -175,17 +225,10 @@ pub fn watch_taskbar_if_asked() -> bool {
             let _ = CloseHandle(handle);
         }
     }
-    let ours = store::load::<Note>(&note_file(&home))
-        .is_some_and(|note| (note.process, note.started) == (process, started));
-    if ours {
-        // Explorer may be starting again at the same moment.
-        for _ in 0..60 {
-            if !windows_of_taskbar().is_empty() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(500));
-        }
-        restore(&home);
+    // Explorer can be between processes or still starting its taskbar.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline && !finish(&home, (process, started), show_and_read) {
+        std::thread::sleep(Duration::from_millis(500));
     }
     true
 }
@@ -262,6 +305,39 @@ mod tests {
         .unwrap();
         recover(&folder.0);
         assert!(note_file(&folder.0).exists());
+    }
+
+    #[test]
+    fn recovery_waits_for_a_read_back_and_stops_if_another_run_takes_over() {
+        let folder = TestFolder::new("taskbar-recovery");
+        let file = note_file(&folder.0);
+        let owner = (1, 42);
+        for was_hiding in [false, true] {
+            let note = Note {
+                process: owner.0,
+                started: owner.1,
+                was_hiding,
+            };
+            store::save(&file, &note).unwrap();
+            let other = folder.0.join("trial");
+            assert!(finish(&other, owner, |_| panic!("another home")));
+            assert!(!other.exists());
+            assert!(!finish(&folder.0, owner, |_| None));
+            assert!(!finish(&folder.0, owner, |asked| Some(!asked)));
+            assert_eq!(store::load::<Note>(&file), Some(note.clone()));
+            let handover = handover(&folder.0).unwrap();
+            assert!(!finish(&folder.0, owner, |_| panic!(
+                "new run is taking over"
+            )));
+            drop(handover);
+            assert!(finish(&folder.0, (1, 41), |_| panic!("old watcher")));
+            assert_eq!(store::load::<Note>(&file), Some(note));
+            assert!(finish(&folder.0, owner, |asked| {
+                assert_eq!(asked, was_hiding);
+                Some(asked)
+            }));
+            assert!(!file.exists());
+        }
     }
 
     #[test]

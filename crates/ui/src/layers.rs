@@ -703,7 +703,10 @@ impl Stage {
             Ok((shapes(compositor, &shape, room, room)?.cast()?, geometry))
         };
         let (visual, geometry) = self.compositor.as_ref().and_then(|compositor| make(compositor).ok()).unzip();
-        Layer::new(Kind::Ring(ring, geometry), visual, (room, room))
+        let layer = Layer::new(Kind::Ring(ring, geometry), visual, (room, room));
+        // A ring starts centred on its parent's origin, even when only the parent ever moves.
+        layer.move_to(Point::default(), Motion::AT_ONCE);
+        layer
     }
 
     /// An area of one colour with round corners.
@@ -841,6 +844,51 @@ mod tests {
         let motion = Motion::new(200, Curve::STEADY);
         track.go(1.0, start, motion.forever());
         assert!((track.at(after(start, 500)) - 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn native_and_offscreen_layers_start_and_move_about_the_same_point() -> Result<()> {
+        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
+        let compare = || -> Result<()> {
+            // Real composition visuals, without a window or a desktop target.
+            let device = Device::quick()?;
+            let compositor = compositor()?;
+            let visuals = std::array::from_fn(|_| compositor.CreateContainerVisual().unwrap());
+            let native = Stage::in_window(&device, visuals.each_ref())?;
+            native.set_scale(1.5);
+            let picture = Stage::without_window(&device, 1.5);
+            let check = |layer: &Layer, other: &Layer| -> Result<()> {
+                let visual = layer.0.visual.as_ref().unwrap();
+                let center = visual.CenterPoint()?;
+                let center = Vector2 { x: center.x, y: center.y };
+                let scale = visual.Scale()?;
+                let offset = visual.Offset()?;
+                let matrix = Matrix3x2::scale_around(scale.x, scale.y, center)
+                    * Matrix3x2::rotation_around(visual.RotationAngleInDegrees()?, center)
+                    * Matrix3x2::translation(offset.x, offset.y);
+                assert_eq!(matrix, other.transform(now()));
+                Ok(())
+            };
+            let ring = Ring { most: 113.0, ..Ring::new(69.0, 2.0, Color::rgb(0xFFFFFF)) };
+            for (layer, other) in [
+                (native.ring(ring), picture.ring(ring)),
+                (native.image(60.0, 30.0), picture.image(60.0, 30.0)),
+                (native.group(), picture.group()),
+            ] {
+                check(&layer, &other)?;
+                for part in [&layer, &other] {
+                    part.move_to(Point { x: -12.0, y: 48.0 }, Motion::AT_ONCE);
+                    part.scale_to(1.25, Motion::AT_ONCE);
+                    part.turn_to(90.0, Motion::AT_ONCE);
+                }
+                check(&layer, &other)?;
+            }
+            Ok(())
+        };
+        let result = compare();
+        unsafe { CoUninitialize() };
+        result
     }
 
     #[test]

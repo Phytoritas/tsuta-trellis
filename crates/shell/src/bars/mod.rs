@@ -5,7 +5,7 @@ mod space;
 mod taskbar;
 
 pub use space::strip;
-pub use taskbar::watch_taskbar_if_asked;
+pub use taskbar::{recover as recover_taskbar, watch_taskbar_if_asked};
 
 use crate::monitors::monitor_of;
 use crate::pump::{Ear, Listener, Pump, WM_OWN, WM_SEEN, Watch};
@@ -239,6 +239,9 @@ impl Keeper {
     }
 
     fn explorer_is_back(&mut self) {
+        if self.options.mode == Mode::Beside {
+            taskbar::restore(&self.home);
+        }
         taskbar::replace(self.options.mode);
         for strip in &mut self.strips {
             strip.announce();
