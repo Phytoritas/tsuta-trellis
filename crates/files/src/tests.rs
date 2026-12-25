@@ -364,13 +364,24 @@ fn rename_ancestors_with_three_live_columns() {
         let (files, rx) = engine();
         let ids = paths.each_ref().map(|p| {
             let id = files.open_folder(p, FolderView::default());
-            let list = listing(&rx, id);
-            println!("opened {id:?} {list:?}");
+            // Windows can report the new folders to a column that is already open.
+            loop {
+                match next(&rx) {
+                    FilesEvent::Folder {
+                        id: got,
+                        state: FolderState::Listing(list),
+                    } if list.complete => {
+                        if got == id {
+                            break;
+                        }
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
             id
         });
-        let started = std::time::Instant::now();
         files.release_below(&paths[depth]);
-        println!("release depth={depth} {:?}", started.elapsed());
+        while rx.try_recv().is_ok() {}
         fs::rename(&paths[depth], paths[depth].with_file_name("moved")).unwrap();
         let mut missing = ids[depth..]
             .iter()
