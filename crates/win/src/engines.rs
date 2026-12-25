@@ -283,7 +283,7 @@ impl Engines {
         let list = self.shell.windows().map(|windows| windows.list()).unwrap_or_default();
         let mut apps: Vec<App> = Vec::new();
         for (place, pin) in self.pins.iter().enumerate() {
-            let key = pin.target.key();
+            let key = pin.key();
             let program = match &pin.target {
                 Target::App(id) => Program::new(None, Some(id.clone())),
                 Target::File(path) => Program::new(Some(path.clone()), None),
@@ -301,7 +301,7 @@ impl Engines {
                 here: entry.here,
                 monitor: entry.monitor,
             };
-            let pinned = self.pins.iter().position(|pin| pin.covers(&entry.program));
+            let pinned = Pin::place(&self.pins, &entry.program);
             let place = pinned.or_else(|| apps.iter().position(|app| app.key == entry.program.key));
             match place {
                 Some(place) => apps[place].windows.push(open),
@@ -438,8 +438,12 @@ impl Engines {
                 return;
             }
             // Without Trellis, showing a file must still never execute it.
-            let folder = if path.is_dir() { Some(path.as_path()) } else { path.parent() };
-            if !folder.is_some_and(|folder| shell_open(&HSTRING::from(folder.as_os_str()))) {
+            let shown = if path.is_dir() {
+                shell_open(&HSTRING::from(path.as_os_str()))
+            } else {
+                tsuta_shell::windows::select_file(&path).is_ok()
+            };
+            if !shown {
                 post.put(News::NotOpened);
             }
         });
@@ -841,8 +845,17 @@ impl Engines {
                 reply.change(What::Weather);
             }
             News::Look { key, look } => {
-                if let Some(icon) = &look.icon {
-                    state.icons.insert(key.clone(), shared(icon));
+                let icon = look.icon.as_ref().map(shared);
+                // The mixer and file icons still know programs by executable.
+                if let Some(pin) = self.pins.iter().find(|pin| pin.window_id.as_ref() == Some(&key)) {
+                    let file = pin.target.key();
+                    if let Some(icon) = &icon {
+                        state.icons.entry(file.clone()).or_insert_with(|| icon.clone());
+                    }
+                    self.names.entry(file).or_insert_with(|| look.name.clone());
+                }
+                if let Some(icon) = icon {
+                    state.icons.insert(key.clone(), icon);
                 }
                 self.names.insert(key, look.name);
                 reply.change(What::Icons);
@@ -871,7 +884,7 @@ impl Engines {
                 pins.extend(
                     self.pins
                         .iter()
-                        .filter(|pin| !pins.iter().any(|known| known.target == pin.target))
+                        .filter(|pin| !pins.iter().any(|known| known.key() == pin.key()))
                         .cloned()
                         .collect::<Vec<_>>(),
                 );
@@ -1001,7 +1014,7 @@ impl Engine for Engines {
                 open.for_each(|open| windows.iter().for_each(|windows| windows.close(open.id)));
             }
             Command::NewWindow(key) => {
-                let pin = self.pins.iter().find(|pin| pin.target.key() == key).map(Pin::start);
+                let pin = self.pins.iter().find(|pin| pin.key() == key).map(Pin::start);
                 let program = || self.programs.get(&key).and_then(|program| Target::of(program)).map(Start::from);
                 match pin.or_else(program) {
                     Some(start) => self.launch(start),
@@ -1035,7 +1048,7 @@ impl Engine for Engines {
                 }
             }
             Command::Unpin(key) => {
-                if let Some(place) = self.pins.iter().position(|pin| pin.target.key() == key) {
+                if let Some(place) = self.pins.iter().position(|pin| pin.key() == key) {
                     self.pins.remove(place);
                     self.change_pins(move |pins| pins.remove(place));
                     self.list_apps(state);
@@ -1407,6 +1420,32 @@ mod tests {
         let home = std::env::temp_dir().join(format!("tsuta-win-engines-{}-{number}", std::process::id()));
         let (engines, state) = Engines::start(HWND::default(), 0, &home, Options::default(), false).unwrap();
         (engines, state, home)
+    }
+
+    #[test]
+    fn two_browser_profiles_have_separate_bar_actions() {
+        let (mut engines, mut state, home) = quiet();
+        let pin = |profile: &str| Pin {
+            target: Target::File(r"C:\Tools\browser.exe".into()),
+            window_id: Some(profile.into()),
+            name: profile.into(),
+            arguments: format!("--profile={profile}"),
+            folder: None,
+        };
+        engines.pins = vec![pin("First"), pin("Second")];
+        engines.list_apps(&mut state);
+        let second = state.apps[1].key.clone();
+        assert_eq!(state.app(&second).unwrap().pin, Some(1));
+        let icon = tsuta_shell::Picture { width: 1, height: 1, pixels: Arc::from([0; 4]) };
+        let look = Seen { name: "Browser".into(), icon: Some(icon) };
+        engines.other_news(&mut state, News::Look { key: second.clone(), look }, &mut Reply::default());
+        let file = engines.pins[1].target.key();
+        assert!(Arc::ptr_eq(state.icon(&file).unwrap(), state.icon(&second).unwrap()));
+        assert!(state.icon(&state.apps[0].key).is_none());
+        engines.carry_out(&mut state, Command::Unpin(second));
+        assert_eq!(engines.pins, [pin("First")]);
+        drop(engines);
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

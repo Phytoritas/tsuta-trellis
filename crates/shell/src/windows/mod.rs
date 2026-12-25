@@ -20,7 +20,7 @@ pub use looks::Look;
 pub use pins::{Pin, Pins};
 pub use program::Program;
 pub use recent::Recent;
-pub use start::{Start, Target};
+pub use start::{Start, Target, select_file};
 pub use thumbnail::Thumbnail;
 
 pub(crate) use program::{Process, process_of};
@@ -38,6 +38,7 @@ pub struct Windows {
     list: Arc<Mutex<List>>,
     sink: Sink,
     acts: Errands,
+    files: Errands,
     looks: Errands,
     tracker: Pump<Tracker>,
 }
@@ -56,6 +57,7 @@ impl Windows {
             list,
             sink,
             acts,
+            files: Errands::new("open files"),
             looks,
             tracker,
         })
@@ -116,7 +118,8 @@ impl Windows {
         path: std::path::PathBuf,
         answer: impl FnOnce(windows::core::Result<Option<std::path::PathBuf>>) + Send + 'static,
     ) {
-        self.acts
+        // A missing drive or offline share must not hold up switching windows.
+        self.files
             .run(move || answer(start::open_file(path, start_now)));
     }
 

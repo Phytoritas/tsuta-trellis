@@ -9,7 +9,7 @@ use trellis_actions::{
 };
 use tsuta_shell::workspace::link::{FromTrellis, ToTrellis, TrellisChange, Work, WorkState};
 use tsuta_ui::store::Store;
-use windows::Win32::Foundation::{CloseHandle, E_ABORT, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, E_ABORT, ERROR_CANCELLED, HANDLE};
 use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex};
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 use windows::Win32::{System::Com::*, UI::Shell::*};
@@ -29,7 +29,7 @@ pub(super) struct Tasks {
 pub(super) enum Update {
     Items(Vec<Thing>, bool),
     Error(&'static str),
-    Ready(Option<Weak<String>>, Option<Request>),
+    Ready { key: Option<Weak<String>>, request: Option<Request>, notice: Option<&'static str> },
     Status(Box<ActionStatus>),
     Read(Option<String>),
 }
@@ -94,8 +94,11 @@ fn picker(title: &str, button: &str, key: &Weak<String>) -> windows::core::Resul
         dialog.SetOptions(dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR)?;
         dialog.SetTitle(&HSTRING::from(title))?;
         dialog.SetOkButtonLabel(&HSTRING::from(button))?;
-        PICKER.set(Some((key.clone(), dialog.clone())));
         let timer = SetTimer(None, 0, 250, Some(check_picker));
+        if timer == 0 {
+            return Err(windows::core::Error::from_thread());
+        }
+        PICKER.set(Some((key.clone(), dialog.clone())));
         let shown = dialog.Show(None);
         let _ = KillTimer(None, timer);
         PICKER.take();
@@ -108,8 +111,8 @@ fn picker(title: &str, button: &str, key: &Weak<String>) -> windows::core::Resul
 }
 
 /// The button says what happens next, since nobody asks again.
-fn choose_folder(title: &str, button: &str, key: &Weak<String>) -> Option<PathBuf> {
-    let name = key.upgrade()?.as_str().to_owned();
+fn choose_folder(title: &str, button: &str, key: &Weak<String>) -> windows::core::Result<Option<PathBuf>> {
+    let Some(name) = key.upgrade().map(|name| name.as_str().to_owned()) else { return Ok(None) };
     if let Some(path) = tsuta_shell::windows::trellis_path()
         && let Ok(result) = std::process::Command::new(path)
             .env("TSUTA_FOLDER_QUESTION", name)
@@ -118,17 +121,26 @@ fn choose_folder(title: &str, button: &str, key: &Weak<String>) -> Option<PathBu
     {
         // Exit 1 means the user cancelled. Only an unavailable or failed picker needs the fallback.
         if result.status.code() == Some(1) {
-            return None;
+            return Ok(None);
         }
-        if result.status.success() {
-            let path = PathBuf::from(String::from_utf8(result.stdout).ok()?);
-            return path.is_absolute().then_some(path);
+        if result.status.success()
+            && let Ok(text) = String::from_utf8(result.stdout)
+            && std::path::Path::new(&text).is_absolute()
+        {
+            return Ok(Some(text.into()));
         }
     }
     if key.strong_count() == 0 {
-        return None;
+        return Ok(None);
     }
-    picker(title, button, key).ok()
+    picker_answer(picker(title, button, key))
+}
+
+fn picker_answer(result: windows::core::Result<PathBuf>) -> windows::core::Result<Option<PathBuf>> {
+    match result {
+        Err(error) if error.code() == ERROR_CANCELLED.to_hresult() || error.code() == E_ABORT => Ok(None),
+        other => other.map(Some),
+    }
 }
 
 impl Engines {
@@ -182,21 +194,23 @@ impl Engines {
         } else {
             None
         };
-        let post = self.post.clone();
         let items = state.drawer.clone();
         let date = state.now.date;
         let prompt = key.clone();
-        let run = move || {
-            let choose = |title, button| choose_folder(title, button, prompt.as_ref()?);
-            let error = |message| {
-                post.put(News::Task(Update::Error(message)));
-                None
+        let run = move |notice: &mut Option<&'static str>| {
+            let mut choose = |title, button| match choose_folder(title, button, prompt.as_ref()?) {
+                Ok(answer) => answer,
+                Err(_) => {
+                    *notice = Some(words::move_failed());
+                    None
+                }
             };
             let request = match command {
                 Command::MoveDownload { path, into } => {
                     let into = into.or_else(|| choose(words::move_where(), words::move_here()))?;
                     if !path.is_file() || !into.is_dir() {
-                        return error(words::missing_item());
+                        *notice = Some(words::missing_item());
+                        return None;
                     }
                     Request::Move { sources: vec![path], into }
                 }
@@ -206,9 +220,12 @@ impl Engines {
                         _ => choose(words::collect_where(), words::collect_here()),
                     };
                     let into = to.clone().or_else(ask)?;
-                    let Ok((sources, skipped)) = drawer::available(&items) else { return error(words::missing_item()) };
+                    let Ok((sources, skipped)) = drawer::available(&items) else {
+                        *notice = Some(words::missing_item());
+                        return None;
+                    };
                     if skipped {
-                        error(words::skipped_items());
+                        *notice = Some(words::skipped_items());
                     }
                     if matches!(command, Command::Pack(_)) {
                         let name = words::either("모음", "Collection");
@@ -227,7 +244,9 @@ impl Engines {
             .name("choose folder".into())
             .spawn(move || {
                 let entered = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
-                post.put(News::Task(Update::Ready(key, run())));
+                let mut notice = None;
+                let request = run(&mut notice);
+                post.put(News::Task(Update::Ready { key, request, notice }));
                 if entered {
                     unsafe { CoUninitialize() }
                 }
@@ -276,11 +295,14 @@ impl Engines {
                 }
             }
             Update::Error(message) => reply.say(message),
-            Update::Ready(key, request) => {
+            Update::Ready { key, request, notice } => {
                 if let Some(key) = key
                     && !self.tasks.answered(&key)
                 {
                     return;
+                }
+                if let Some(message) = notice {
+                    reply.say(message);
                 }
                 let Some(request) = request else { return };
                 let download = match &request {
@@ -462,6 +484,16 @@ mod tests {
     use super::*;
     use windows::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
     use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject};
+
+    #[test]
+    fn a_picker_failure_is_not_a_cancellation() {
+        use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
+        let path = PathBuf::from(r"C:\Garden");
+        assert_eq!(picker_answer(Ok(path.clone())).unwrap(), Some(path));
+        assert_eq!(picker_answer(Err(ERROR_CANCELLED.into())).unwrap(), None);
+        assert_eq!(picker_answer(Err(E_ABORT.into())).unwrap(), None);
+        assert_eq!(picker_answer(Err(ERROR_ACCESS_DENIED.into())).unwrap_err().code(), ERROR_ACCESS_DENIED.to_hresult());
+    }
 
     #[test]
     fn a_second_question_releases_the_first_and_ignores_its_late_answer() {

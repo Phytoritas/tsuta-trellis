@@ -4,7 +4,7 @@ use super::Program;
 use super::program::wide_path;
 use crate::text::wide;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::ERROR_NO_ASSOCIATION;
 use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::UI::Shell::*;
@@ -141,9 +141,41 @@ pub(super) fn open_file(
     }
 }
 
+/// On a COM worker. With no child array, Explorer selects the single
+/// fully qualified item in its parent folder, even for a shortcut.
+pub fn select_file(path: &Path) -> Result<()> {
+    select(path, |item| unsafe {
+        SHOpenFolderAndSelectItems(item, None, 0)
+    })
+}
+
+fn select(path: &Path, show: impl FnOnce(*const Common::ITEMIDLIST) -> Result<()>) -> Result<()> {
+    let mut item = std::ptr::null_mut();
+    unsafe { SHParseDisplayName(PCWSTR(wide_path(path).as_ptr()), None, &mut item, 0, None)? };
+    let result = show(item);
+    unsafe { CoTaskMemFree(Some(item.cast())) };
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explorer_gets_the_file_itself_and_can_refuse_to_show_it() {
+        use windows::Win32::Foundation::E_ABORT;
+        let _apartment = crate::pump::Apartment::many();
+        let folder = crate::store::TestFolder::new("select");
+        let file = folder.0.join("하루, two.txt");
+        std::fs::write(&file, []).unwrap();
+        let mut path = [0; 260];
+        let result = select(&file, |item| {
+            unsafe { SHGetPathFromIDListW(item, &mut path) }.ok()?;
+            Err(E_ABORT.into())
+        });
+        assert_eq!(result.unwrap_err().code(), E_ABORT);
+        assert_eq!(PathBuf::from(crate::text::until_end(&path)), file);
+    }
 
     #[test]
     fn programs_are_started_the_way_they_can_be() {
