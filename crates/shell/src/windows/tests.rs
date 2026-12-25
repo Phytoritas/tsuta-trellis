@@ -173,6 +173,25 @@ fn a_flash_is_a_call_for_attention() {
 }
 
 #[test]
+fn a_slow_open_does_not_block_window_actions() {
+    let (windows, _events) = started();
+    let (busy, wait) = channel();
+    let (release, held) = channel();
+    windows.open_file(std::env::temp_dir(), move |answer| {
+        busy.send(answer.unwrap().is_some()).unwrap();
+        let _ = held.recv();
+    });
+    assert!(wait.recv_timeout(SOON).unwrap());
+    let (tell, told) = channel();
+    windows.acts.run(move || {
+        let _ = tell.send(());
+    });
+    let completed = told.recv_timeout(SOON);
+    release.send(()).unwrap();
+    completed.unwrap();
+}
+
+#[test]
 fn a_hanging_window_holds_nothing_up() {
     let window = TestWindow::made("Tsuta hanging window", true);
     let handle = window.id.handle();

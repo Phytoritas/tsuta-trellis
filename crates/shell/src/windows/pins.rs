@@ -38,6 +38,36 @@ impl Pin {
         }
     }
 
+    /// Two profiles may launch the same executable with different arguments.
+    pub fn key(&self) -> String {
+        self.window_id.clone().unwrap_or_else(|| self.target.key())
+    }
+
+    /// Prefer the window's own shortcut. A profile without one shares the
+    /// program's pin, or the first pin for that file if all are profiles.
+    pub fn place(pins: &[Pin], program: &Program) -> Option<usize> {
+        if let Some(id) = &program.app_id
+            && let Some(place) = pins.iter().position(|pin| {
+                pin.window_id
+                    .as_ref()
+                    .is_some_and(|known| known.eq_ignore_ascii_case(id))
+                    || matches!(&pin.target, Target::App(known) if known.eq_ignore_ascii_case(id))
+            })
+        {
+            return Some(place);
+        }
+        let mut fallback = None;
+        for (place, pin) in pins.iter().enumerate() {
+            if pin.covers(program) {
+                if pin.window_id.is_none() {
+                    return Some(place);
+                }
+                fallback.get_or_insert(place);
+            }
+        }
+        fallback
+    }
+
     /// Whether windows of this program belong to the pin.
     pub fn covers(&self, program: &Program) -> bool {
         let same_id = |id: &str| id.eq_ignore_ascii_case(&program.key);
@@ -94,11 +124,11 @@ impl Pins {
 
     /// Adds the pin at the end. A program can be pinned once.
     pub fn add(&mut self, pin: Pin) -> io::Result<()> {
-        if self
-            .list
-            .iter()
-            .any(|known| known.target == pin.target && known.arguments == pin.arguments)
-        {
+        if self.list.iter().any(|known| {
+            known.target == pin.target
+                && known.window_id == pin.window_id
+                && known.arguments == pin.arguments
+        }) {
             return Ok(());
         }
         self.list.push(pin);
@@ -181,6 +211,28 @@ mod tests {
         );
         assert!(launcher.covers(&editor));
         assert!(!launcher.covers(&Program::new(editor.path, Some("Tools.Other".into()))));
+    }
+
+    #[test]
+    fn profiles_share_a_file_but_prefer_their_own_pins() {
+        let profile = |id: &str| Pin {
+            window_id: Some(id.into()),
+            arguments: format!("--profile={id}"),
+            ..pin("browser")
+        };
+        let window = |id: &str| Program::new(Some(r"C:\Tools\browser.exe".into()), Some(id.into()));
+        let mut pins = vec![profile("First"), pin("browser"), profile("Second")];
+        assert_eq!(Pin::place(&pins, &window("SECOND")), Some(2));
+        assert_eq!(Pin::place(&pins, &window("First")), Some(0));
+        assert_eq!(Pin::place(&pins, &window("Third")), Some(1));
+        assert_ne!(pins[0].key(), pins[2].key());
+        pins.remove(1);
+        assert_eq!(Pin::place(&pins, &window("Third")), Some(0));
+        assert_eq!(Pin::place(&pins, &window("Second")), Some(1));
+        assert_eq!(
+            Pin::place(&pins, &Program::new(Some(r"C:\Other.exe".into()), None)),
+            None
+        );
     }
 
     #[test]
