@@ -860,6 +860,11 @@ impl Canvas {
         result
     }
 
+    /// Draws only inside the shape. The area is the one that is drawn on.
+    pub fn within<R>(&mut self, area: Rect, shape: &Shape, draw: impl FnOnce(&mut Canvas) -> R) -> R {
+        self.within_shape(area, Some(shape.geometry().clone()), draw)
+    }
+
     pub(crate) fn within_shape<R>(&mut self, area: Rect, shape: Option<ID2D1Geometry>, draw: impl FnOnce(&mut Canvas) -> R) -> R {
         if shape.is_some() { self.masked(area, 1.0, None, shape, draw) } else { draw(self) }
     }

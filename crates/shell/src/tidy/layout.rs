@@ -37,6 +37,9 @@ pub struct Smallest {
 /// The most windows that get a place of their own beside each other. The rest lies behind the last one.
 const MOST: usize = 4;
 
+/// Which part of the width the main window takes in [Layout::Wide], when nobody chose another one.
+pub const WIDE_SHARE: f32 = 960.0 / 1404.0;
+
 /// The visible frame of every window, the main window first. The gap is also kept free around all of them.
 /// With main_right the main window stands on the right side.
 pub fn frames(
@@ -46,6 +49,19 @@ pub fn frames(
     main_right: bool,
     windows: &[Smallest],
 ) -> Vec<Rect> {
+    frames_with(layout, work, gap, main_right, None, windows)
+}
+
+/// The same with a chosen share for the main window in [Layout::Wide], from 0 to 1.
+pub fn frames_with(
+    layout: Layout,
+    work: Rect,
+    gap: i32,
+    main_right: bool,
+    share: Option<f32>,
+    windows: &[Smallest],
+) -> Vec<Rect> {
+    let share = f64::from(share.unwrap_or(WIDE_SHARE).clamp(0.1, 0.9));
     let area = work.inset(gap);
     let areas = match layout {
         _ if windows.is_empty() => return Vec::new(),
@@ -59,7 +75,7 @@ pub fn frames(
             gap,
             main_right,
             windows,
-            [960.0, 444.0],
+            [share, 1.0 - share],
             [272.0, 312.0],
         ),
     };
@@ -259,6 +275,15 @@ mod tests {
         let front = frames(Layout::Front, work, GAP, true, &free(3));
         assert_eq!(front[0], Rect::new(88, 222, 1424, 604));
         assert_eq!(front[1], Rect::new(148, 262, 1304, 524));
+    }
+
+    #[test]
+    fn the_main_window_takes_the_chosen_share() {
+        let wide = |share| frames_with(Layout::Wide, WORK, GAP, false, share, &free(3));
+        assert_eq!(wide(None), frames(Layout::Wide, WORK, GAP, false, &free(3)));
+        let half = wide(Some(0.5));
+        assert_eq!((half[0].width(), half[1].left), (770, 810));
+        assert_eq!(wide(Some(0.75))[0].width(), 1155);
     }
 
     #[test]
