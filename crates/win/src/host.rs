@@ -305,6 +305,12 @@ impl Host {
                     match made {
                         Made::Dropped(Some((content, source))) => program.command(Command::AddContent(content, source)),
                         Made::Dropped(None) => program.command(Command::Say(crate::words::gather_failed().into())),
+                        Made::Over(window, on) => {
+                            let pane = program.panes.iter().find(|pane| pane.frame.window == window.handle());
+                            if let Some(number) = pane.map(|pane| pane.number) {
+                                program.done(number, Box::new(DragOver(on)));
+                            }
+                        }
                         Made::Done(pane, result) => program.done(pane, result),
                         Made::Pasted(pane, text) => program.pasted(pane, &text),
                     }

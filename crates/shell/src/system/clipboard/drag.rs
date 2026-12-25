@@ -34,13 +34,22 @@ impl Drop for Registration {
 
 type Receive = Arc<dyn Fn(Option<(Content, String)>) + Send + Sync>;
 #[implement(IDropTarget)]
-struct Target(Receive);
+struct Target {
+    /// Told when something that can be taken comes over the window and when it goes again.
+    over: Box<dyn Fn(bool) + Send + Sync>,
+    receive: Receive,
+}
 
 pub fn register(
     window: HWND,
+    over: impl Fn(bool) + Send + Sync + 'static,
     receive: impl Fn(Option<(Content, String)>) + Send + Sync + 'static,
 ) -> Result<Registration> {
-    let target: IDropTarget = Target(Arc::new(receive)).into();
+    let target: IDropTarget = Target {
+        over: Box::new(over),
+        receive: Arc::new(receive),
+    }
+    .into();
     unsafe { RegisterDragDrop(window, &target)? }
     Ok(Registration(window))
 }
@@ -68,12 +77,16 @@ impl IDropTarget_Impl for Target_Impl {
         _: &POINTL,
         out: *mut DROPEFFECT,
     ) -> Result<()> {
-        effect(out).map(|_| ())
+        if effect(out)? {
+            (self.over)(true);
+        }
+        Ok(())
     }
     fn DragOver(&self, _: MODIFIERKEYS_FLAGS, _: &POINTL, out: *mut DROPEFFECT) -> Result<()> {
         effect(out).map(|_| ())
     }
     fn DragLeave(&self) -> Result<()> {
+        (self.over)(false);
         Ok(())
     }
     fn Drop(
@@ -83,13 +96,14 @@ impl IDropTarget_Impl for Target_Impl {
         _: &POINTL,
         out: *mut DROPEFFECT,
     ) -> Result<()> {
+        (self.over)(false);
         if !effect(out)? {
             return Ok(());
         }
         unsafe { out.write(DROPEFFECT_NONE) }
         let object = AgileReference::new(obj.as_ref().ok_or(E_POINTER)?)?;
         let from = crate::WindowId::from(unsafe { GetForegroundWindow() });
-        let receive = self.0.clone();
+        let receive = self.receive.clone();
         std::thread::Builder::new()
             .name("drawer drop".into())
             .spawn(move || {

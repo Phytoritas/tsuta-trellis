@@ -34,6 +34,8 @@ words! {
     empty_drawer: "비우기", "Empty drawer";
     gather: "서랍에 담기", "Add to drawer";
     missing_item: "찾을 수 없는 항목이 있어요", "An item is no longer available";
+    skipped_items: "찾을 수 없는 파일은 건너뛰었어요", "Files that are gone were skipped";
+    both_kept: "같은 이름의 파일이 있어 둘 다 남겼어요", "Both files with this name were kept";
     gather_failed: "서랍에 담지 못했어요", "Couldn’t add to the drawer";
     no_space: "디스크에 빈 공간이 부족해요", "Not enough disk space";
     move_failed: "작업을 마치지 못했어요", "Couldn’t finish the operation";

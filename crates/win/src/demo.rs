@@ -373,7 +373,7 @@ fn moments(state: &mut State) {
     let m = &mut state.moments;
     let folder = path_of("관찰 기록");
     let path = path_of("다운로드").join("수확한 열매.jpg");
-    m.moved(&path, &folder);
+    m.moved(&path, &folder.join("수확한 열매.jpg"));
     m.offer(Received { path, bytes: 3_565_158, from: None });
     let total = 12_455_405_158;
     for speed in [62, 69, 75, 68, 71, 81, 83, 85, 76, 74, 86, 88, 79, 82, 84, 86] {
@@ -414,8 +414,10 @@ fn notes() -> Notes {
         ("모종 놓을 자리 치우기", false),
         ("잎 사진 날짜별로 옮기기", false),
     ];
-    for (text, done) in todos {
-        if let Some(todo) = notes.add_todo(text).and_then(|id| notes.todo(id)) {
+    let first = when::seconds(Moment { date: Date { year: 2026, month: 12, day: 21 }, minute: 570 });
+    for (number, (text, done)) in todos.into_iter().enumerate() {
+        let created = first + number as i64 * 37_020;
+        if let Some(todo) = notes.add_todo(text, created).and_then(|id| notes.todo(id)) {
             todo.done = done;
         }
     }

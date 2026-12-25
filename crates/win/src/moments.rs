@@ -71,7 +71,10 @@ impl Moments {
         self.enqueue(Moment::Download { file, folder });
     }
 
-    pub(crate) fn moved(&mut self, path: &Path, folder: &Path) {
+    /// Remembers the folder for the next file of this kind. True when the file got another name, because one of the
+    /// same name was there already.
+    pub(crate) fn moved(&mut self, path: &Path, result: &Path) -> bool {
+        let folder = result.parent().unwrap_or(result);
         let ext = kind(path);
         self.folders.insert(ext.clone(), folder.to_owned());
         self.queue.retain(|m| !matches!(m,Moment::Download{file,..} if file.path==path));
@@ -82,6 +85,7 @@ impl Moments {
                 *to = Some(folder.to_owned())
             }
         }
+        path.file_name() != result.file_name()
     }
 
     pub(crate) fn enqueue(&mut self, m: Moment) {
@@ -222,7 +226,7 @@ mod tests {
         let file = Received { path: "A.JPG".into(), bytes: 500, from: None };
         m.offer(file.clone());
         assert!(matches!(m.front(), Some(Moment::Download { folder: None, .. })));
-        m.moved(&file.path, Path::new("photos"));
+        m.moved(&file.path, &Path::new("photos").join(file.path.file_name().unwrap()));
         m.offer(Received { path: "B.jpg".into(), ..file });
         assert!(matches!(m.front(),Some(Moment::Download{folder:Some(folder),..}) if folder==Path::new("photos")));
     }

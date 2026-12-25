@@ -242,6 +242,13 @@ pub(crate) fn sources(things: &[Thing]) -> io::Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
+/// Everything that is still there, and whether something is gone.
+pub(crate) fn available(things: &[Thing]) -> io::Result<(Vec<PathBuf>, bool)> {
+    let all = things.iter().flat_map(|item| &item.paths);
+    let (paths, gone): (Vec<_>, Vec<_>) = all.cloned().partition(|path| fs::metadata(path).is_ok());
+    if paths.is_empty() { Err(io::ErrorKind::NotFound.into()) } else { Ok((paths, !gone.is_empty())) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

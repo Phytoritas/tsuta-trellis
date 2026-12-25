@@ -90,7 +90,8 @@ impl State {
                 if text.trim().is_empty() || minute.is_some_and(|n| n >= 1440) {
                     return None;
                 }
-                let id = if let Command::ChangeTask { id, .. } = command { *id } else { self.notes.add_todo(text)? };
+                let now = crate::when::seconds(self.now);
+                let id = if let Command::ChangeTask { id, .. } = command { *id } else { self.notes.add_todo(text, now)? };
                 let todo = self.notes.todo(id)?;
                 (todo.text, todo.date, todo.minute) = (text.trim().into(), *date, *minute);
             }
@@ -109,7 +110,7 @@ impl State {
                 self.notes.plans.sort_by_key(|p| (p.date, p.begin));
             }
             Command::AddTodo(text) => {
-                self.notes.add_todo(text);
+                self.notes.add_todo(text, crate::when::seconds(self.now));
             }
             Command::ChangeTodo(id, text) => {
                 if let Some(todo) = self.notes.todo(*id).filter(|_| !text.trim().is_empty()) {

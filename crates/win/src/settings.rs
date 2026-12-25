@@ -112,7 +112,7 @@ mod tests {
         assert_eq!((settings.clone(), notes.todos.len()), (Settings::default(), 0));
         settings.gauges = false;
         settings.city = Some(crate::weather::CITIES[0].city());
-        notes.add_todo("종이 두께 묻기");
+        notes.add_todo("종이 두께 묻기", 42);
         files.keep_settings(&settings);
         files.keep_notes(&notes);
         assert!(files.finish());

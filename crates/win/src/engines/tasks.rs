@@ -15,6 +15,10 @@ pub(super) struct Tasks {
     drawer: Arc<Mutex<Option<(Store, Drawer)>>>,
     actions: Option<Actions>,
     pending: HashMap<ActionId, PathBuf>,
+    /// Collecting and packing, after which the drawer looks again at what is still there.
+    gathering: Vec<ActionId>,
+    /// Deeds of Trellis that the user wanted to take back.
+    undoing: Vec<u64>,
 }
 
 pub(super) enum Update {
@@ -123,7 +127,10 @@ impl Engines {
                 }
                 Command::Collect(ref to) | Command::Pack(ref to) => {
                     let Some(into) = to.clone().or_else(choose_folder) else { return };
-                    let Ok(sources) = drawer::sources(&items) else { return error(words::missing_item()) };
+                    let Ok((sources, skipped)) = drawer::available(&items) else { return error(words::missing_item()) };
+                    if skipped {
+                        error(words::skipped_items());
+                    }
                     if matches!(command, Command::Pack(_)) {
                         let name = words::either("모음", "Collection");
                         let archive = into.join(format!("{name} {:02}-{:02}.zip", date.month, date.day));
@@ -197,7 +204,11 @@ impl Engines {
                 {
                     return;
                 }
+                let gathers = matches!(request, Request::Copy { .. } | Request::Pack { .. });
                 let id = self.actions().run(request);
+                if gathers {
+                    self.tasks.gathering.push(id);
+                }
                 if let Some(path) = download {
                     self.tasks.pending.insert(id, path);
                 }
@@ -261,10 +272,18 @@ impl Engines {
             } else if !s.stayed.is_empty() || s.state == ActionState::Cancelled {
                 reply.say(words::move_failed())
             } else if let Some(path) = moved
-                && let Some(into) = s.results.first().and_then(|path| path.parent())
+                && let Some(result) = s.results.first()
             {
-                state.moments.moved(&path, into);
+                if state.moments.moved(&path, result) {
+                    reply.say(words::both_kept());
+                }
                 self.kept.keep_folders(&state.moments.folders);
+            }
+            if let Some(at) = self.tasks.gathering.iter().position(|known| *known == id) {
+                self.tasks.gathering.remove(at);
+                if state.is_open(Screen::Drawer) {
+                    self.drawer_change(Command::RefreshDrawer);
+                }
             }
             state.moments.history(self.actions().history());
             if s.undoes.is_none() && state.moments.deeds.iter().any(|(key, _)| *key == Id::Win(id.0)) {
@@ -284,6 +303,7 @@ impl Engines {
                 }
             }
             _ => {
+                let undone = if let Command::UndoDeed(Id::Trellis(deed)) = command { Some(deed) } else { None };
                 let message = match command {
                     Command::HoldWork(Id::Trellis(work), on) => ToTrellis::Hold { work, on },
                     Command::UndoDeed(Id::Trellis(deed)) => ToTrellis::Undo { deed },
@@ -298,15 +318,20 @@ impl Engines {
                 }) != Some(true)
                 {
                     reply.say(words::move_failed())
+                } else {
+                    self.tasks.undoing.extend(undone);
                 }
             }
         }
     }
 
-    pub(super) fn trellis_news(&self, change: TrellisChange, state: &mut State, reply: &mut Reply) {
+    pub(super) fn trellis_news(&mut self, change: TrellisChange, state: &mut State, reply: &mut Reply) {
         let moments = &mut state.moments;
         match change {
-            TrellisChange::Gone => moments.forget_trellis(),
+            TrellisChange::Gone => {
+                moments.forget_trellis();
+                self.tasks.undoing.clear();
+            }
             TrellisChange::Said(FromTrellis::Work(work)) => {
                 if work.state == WorkState::Failed {
                     reply.say(words::move_failed())
@@ -320,7 +345,12 @@ impl Engines {
             TrellisChange::Said(FromTrellis::Undone { deed, worked }) => {
                 moments.deeds.retain(|(id, _)| *id != Id::Trellis(deed));
                 moments.close_empty_history();
-                if !worked {
+                // Trellis also says this about old deeds that nobody asked about.
+                let asked = self.tasks.undoing.iter().position(|known| *known == deed);
+                if let Some(at) = asked {
+                    self.tasks.undoing.remove(at);
+                }
+                if !worked && asked.is_some() {
                     reply.say(words::undo_failed())
                 }
             }

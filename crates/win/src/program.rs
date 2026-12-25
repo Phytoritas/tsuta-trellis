@@ -334,6 +334,10 @@ impl<F: Frames> Program<F> {
     fn open(&mut self, screen: Screen, part: Part, origin: Option<Origin>) {
         let place = origin.map_or(self.home, |origin| origin.site);
         let Some(site) = self.sites.get(place).or(self.sites.first()).copied() else { return };
+        // Nothing comes up over a program that fills the monitor.
+        if screen == Screen::Moments && site.covered {
+            return;
+        }
         let room = Room { anchor: origin.and_then(|origin| origin.anchor), ..site.room };
         let known = self.panes.iter().position(|pane| pane.shown.screen == Some(screen));
         let index = match known {
@@ -583,6 +587,10 @@ impl<F: Frames> Program<F> {
                 } else if !self.state.is_open(Screen::Moments) {
                     self.open(Screen::Moments, Part::Usual, origin)
                 }
+                // Only the user sends these, so the pane may have the keys now.
+                if let Some(pane) = self.panes.iter().find(|pane| pane.is_open() && pane.shown.screen == Some(Screen::Moments)) {
+                    self.frames.focus(&pane.frame);
+                }
             }
             Command::Quit => self.ended = true,
             _ => {
@@ -808,6 +816,9 @@ impl<F: Frames> Program<F> {
         }
         if orders.moved && pane.is_open() {
             self.place(index, false);
+        }
+        if orders.keyboard && self.panes[index].is_open() {
+            self.frames.focus(&self.panes[index].frame);
         }
         if orders.close {
             self.leave(index, true);

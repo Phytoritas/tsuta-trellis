@@ -245,6 +245,7 @@ pub fn show_cursor(cursor: Cursor) {
         Cursor::Text => IDC_IBEAM,
         Cursor::Move => IDC_SIZEALL,
         Cursor::Sideways => IDC_SIZEWE,
+        Cursor::Cross => IDC_CROSS,
     };
     unsafe { SetCursor(LoadCursorW(None, shape).ok()) };
 }
@@ -321,6 +322,8 @@ pub fn listener() -> Result<HWND> {
 /// What other threads made for a panel.
 pub enum Made {
     Dropped(Option<(Content, String)>),
+    /// Something is dragged over this window, or no longer.
+    Over(WindowId, bool),
     Done(u64, Box<dyn Any + Send>),
     Pasted(u64, String),
 }
@@ -486,13 +489,17 @@ impl Frames for Glass {
         if self.aside {
             return;
         }
-        let made = self.made.clone();
         let listener = WindowId::from(self.listener);
-        frame.drops = drag::register(frame.window, move |item| {
-            made.lock().unwrap_or_else(PoisonError::into_inner).push(Made::Dropped(item));
-            let _ = unsafe { PostMessageW(Some(listener.handle()), WM_RESULT, WPARAM(0), LPARAM(0)) };
-        })
-        .ok();
+        let window = WindowId::from(frame.window);
+        let tell = |made: Arc<Mutex<Vec<Made>>>| {
+            move |news| {
+                made.lock().unwrap_or_else(PoisonError::into_inner).push(news);
+                let _ = unsafe { PostMessageW(Some(listener.handle()), WM_RESULT, WPARAM(0), LPARAM(0)) };
+            }
+        };
+        let (over, dropped) = (tell(self.made.clone()), tell(self.made.clone()));
+        let over = move |on| over(Made::Over(window, on));
+        frame.drops = drag::register(frame.window, over, move |item| dropped(Made::Dropped(item))).ok();
     }
 
     fn drag(&mut self, things: Vec<crate::drawer::Thing>) {

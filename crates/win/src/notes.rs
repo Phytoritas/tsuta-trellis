@@ -14,6 +14,9 @@ pub struct Todo {
     /// Minutes since midnight.
     #[serde(default)]
     pub minute: Option<u16>,
+    /// Seconds since 1970, None for a task from before this was written down.
+    #[serde(default)]
+    pub created: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,13 +51,14 @@ pub struct Notes {
 }
 
 impl Notes {
-    pub fn add_todo(&mut self, text: &str) -> Option<u64> {
+    pub fn add_todo(&mut self, text: &str, created: i64) -> Option<u64> {
         let text = text.trim();
         if text.is_empty() {
             return None;
         }
         let id = self.number();
-        self.todos.push(Todo { id, text: text.to_owned(), done: false, date: None, minute: None });
+        let created = Some(created);
+        self.todos.push(Todo { id, text: text.to_owned(), done: false, date: None, minute: None, created });
         Some(id)
     }
 
@@ -149,7 +153,8 @@ mod tests {
     fn old_notes_keep_ids_text_times_and_completion() {
         let old = r#"{"next":13,"todos":[{"id":10,"text":"기록","done":true}],"plans":[{"id":13,"date":[2026,12,25],"begin":0,"length":45,"title":"온실"}]}"#;
         let mut notes: Notes = serde_json::from_str(old).unwrap();
-        assert_eq!(notes.todos[0], Todo { id: 10, text: "기록".into(), done: true, date: None, minute: None });
+        let todo = Todo { id: 10, text: "기록".into(), done: true, date: None, minute: None, created: None };
+        assert_eq!(notes.todos[0], todo);
         let plan = &notes.plans[0];
         assert_eq!(
             (plan.id, plan.date, plan.begin, plan.length, plan.title.as_str(), plan.memo.as_str()),
@@ -169,8 +174,8 @@ mod tests {
         let late = notes.add_plan(date, Some(1170), 60, "가족과 저녁");
         notes.add_plan(date, None, 0, "성탄절");
         notes.add_plan(date.plus(-1), Some(630), 60, "온습도계 점검");
-        let todo = notes.add_todo("  종이 두께 묻기 ").unwrap();
-        assert_eq!(notes.add_todo("  "), None);
+        let todo = notes.add_todo("  종이 두께 묻기 ", 42).unwrap();
+        assert_eq!(notes.add_todo("  ", 42), None);
         notes.todo(todo).unwrap().done = true;
         let read: Notes = serde_json::from_str(&serde_json::to_string(&notes).unwrap()).unwrap();
         assert_eq!(read, notes);

@@ -148,6 +148,8 @@ pub enum Cursor {
     /// Something can be moved in every direction.
     Move,
     Sideways,
+    /// For choosing a part of the screen.
+    Cross,
 }
 
 /// What a part of a panel is, for programs that read the screen aloud.
@@ -206,7 +208,12 @@ pub struct Orders {
     /// The area that the commands of this moment come from.
     pub anchor: Option<Rect>,
     pub jobs: Vec<Job>,
+    pub keyboard: bool,
 }
+
+/// Comes to [Panel::done] when something from another program is dragged over the window, and when it goes again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DragOver(pub bool);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Paint {
@@ -293,6 +300,11 @@ impl Orders {
     /// The shape of the pointer, until the next move.
     pub fn cursor(&mut self, cursor: Cursor) {
         self.cursor = Some(cursor);
+    }
+
+    /// A quiet panel asks for the keyboard, because the user has turned to it.
+    pub fn take_keyboard(&mut self) {
+        self.keyboard = true;
     }
 
     /// Does something slow on another thread. The result comes to [Panel::done], unless the panel is gone by then.
