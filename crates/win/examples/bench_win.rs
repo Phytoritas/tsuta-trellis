@@ -27,7 +27,8 @@ use windows::Win32::System::Threading::*;
 use windows::Win32::System::WindowsProgramming::{QueryProcessCycleTime, QueryThreadCycleTime};
 use windows::core::{HSTRING, PCWSTR};
 
-const SCREENS: [Screen; 5] = [Screen::Sheet, Screen::Sound, Screen::Find, Screen::Tidy, Screen::Resume];
+const SCREENS: [Screen; 7] =
+    [Screen::Sheet, Screen::Sound, Screen::Find, Screen::Tidy, Screen::Resume, Screen::Drawer, Screen::Moments];
 
 fn main() {
     if trellis_files::serve_pages() || tsuta_shell::windows::serve_looks() {
@@ -253,6 +254,12 @@ impl Bench {
 
     /// From the command to the moment Windows has the first picture. The first round has to make the window.
     fn opening(&mut self, screen: Screen, rounds: u64) {
+        // These two are empty until the user does something.
+        match screen {
+            Screen::Drawer => demo::drawer(&mut self.host.program.borrow_mut().state),
+            Screen::Moments => demo::moments(&mut self.host.program.borrow_mut().state),
+            _ => {}
+        }
         let mut times = Vec::new();
         let mut moving = 0.0;
         for _ in 0..rounds {

@@ -1,7 +1,7 @@
 //! Draws the panels of Tsuta Win into picture files, without a window and without touching this PC. All content is
 //! that of the approved pictures. Usage
 //!     capture_win [screen=sheet] [part=notes] [theme=light|dark] [size=1600x900] [scale=2] [lang=ko|en]
-//!                 [wall=summer|file] [art=folder] [edge=top|bottom] step...
+//!                 [wall=summer|file] [art=folder] [edge=top|bottom] [with=drawer] step...
 //! With screen the state is that of the picture of this screen, and the screen is opened first. Steps are
 //!     click:100,20 right:100,20 middle:100,20 double:100,20 move:100,20 down:100,20 up:100,20 wheel:100,20,-1
 //!     key:ctrl+a type:text compose:text commit:text wait:300
@@ -127,6 +127,9 @@ fn main() -> Result<()> {
 
     let mut demo = Demo::new(Some(art));
     let mut state = demo::state_of(screen, part, dark);
+    if option("with") == Some("drawer") {
+        demo::drawer(&mut state);
+    }
     demo.dress(&mut state);
     let mut program = Program::new(state, Box::new(demo), Device::quick()?, Paper::default())?;
     let whole = Rect::new(0.0, 0.0, width, height);
@@ -140,7 +143,7 @@ fn main() -> Result<()> {
         walk.program.command(Command::Open(screen, part));
         walk.settle();
     }
-    let options = ["lang", "theme", "screen", "part", "scale", "size", "art", "wall", "edge"];
+    let options = ["lang", "theme", "screen", "part", "scale", "size", "art", "wall", "edge", "with"];
     let is_step = |word: &&String| !word.split_once('=').is_some_and(|(name, _)| options.contains(&name));
     for step in arguments.iter().filter(is_step) {
         walk.step(step)?;

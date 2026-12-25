@@ -296,7 +296,7 @@ fn clips() -> Vec<Clip> {
     ]
 }
 
-fn drawer(state: &mut State) {
+pub fn drawer(state: &mut State) {
     use crate::drawer::{Kind, Thing};
     let now = when::seconds(state.now) as u64;
     let photos = vec!["오후의 온실.jpg", "어린 모종.jpg", "수확한 열매.jpg"];
@@ -363,7 +363,7 @@ fn chart() -> Picture {
     Picture { width: 240, height: 160, pixels }
 }
 
-fn moments(state: &mut State) {
+pub fn moments(state: &mut State) {
     use crate::moments::{Id, Moment};
     use tsuta_shell::workspace::{
         downloads::Received,
