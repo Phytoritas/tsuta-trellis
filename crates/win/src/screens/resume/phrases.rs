@@ -14,42 +14,44 @@ macro_rules! phrases {
 
 phrases! {
     // Desks.
-    whole_day: "오늘 하루 보기", "See today";
     note: "나에게 남긴 말", "A note to myself";
     note_hint: "돌아왔을 때 읽을 말을 적어 두세요", "Write what you want to read when you return";
-    lay_out: "그대로 펼치기", "Lay it out";
-    edit_note: "남긴 말 고치기", "Edit the note";
+    lay_out: "다시 열기", "Open again";
     write_note: "남길 말 적기", "Write a note";
     edited: "다 고쳤어요", "Done";
-    put_away: "지금 책상 덮어 두기", "Put this desk away";
+    put_away: "지금 책상 저장", "Save this desk";
     putting_away: "지금 책상", "This desk";
-    keep: "덮어 두기", "Put it away";
+    new_desk: "새 책상", "New desk";
+    keep: "저장", "Save";
     never_mind: "그만두기", "Never mind";
     name_hint: "책상 이름", "Name of the desk";
-    name: "이름 고치기", "Change the name";
+    name: "이름 바꾸기", "Change the name";
+    rename: "이름 바꾸기", "Rename";
+    delete: "삭제", "Delete";
     remove: "이 책상 지우기", "Delete this desk";
     undo: "되돌리기", "Undo";
-    tick_one: "펼칠 창을 골라 주세요", "Choose a window";
+    tick_one: "창을 골라 주세요", "Choose a window";
     exact: "그대로 열려요", "Opens as it was";
     likely: "아마 이 파일이에요", "Probably this file";
     program_only: "프로그램만 열려요", "Only the program opens";
     missing: "파일을 찾을 수 없어요", "The file is not there";
-    no_desk: "아직 덮어 둔 책상이 없어요", "No desk has been put away yet";
-    no_desk_more: "지금 열린 창과 자리를 기억해 두었다가 나중에 다시 펼쳐 드려요",
-        "The open windows and their places are remembered, so you can lay them out again later";
+    no_desk: "아직 저장한 책상이 없어요", "No desk has been saved yet";
+    no_desk_more: "지금 열린 창과 자리를 저장해 두면 나중에 그대로 다시 열어 드려요",
+        "Save the open windows with their places, and they open again later just as they were";
     no_window: "열린 창이 없어요", "No window is open";
     earlier_desks: "앞의 책상 보기", "Newer desks";
     later_desks: "뒤의 책상 보기", "Older desks";
     folder_words: " 폴더", " folder";
 
     // The day.
+    today: "오늘의 덩굴", "Vine of the day";
     stays: "이 PC에만 남고 30일 뒤에 지워져요", "Stays on this PC and goes after 30 days";
     paused: "기록을 잠시 멈췄어요", "Recording is paused";
-    record: "하루 기록", "Record the day";
-    desks: "두고 간 책상", "Desks put away";
+    record: "활동 기록", "Record the day";
+    desks: "두고 간 책상", "Saved desks";
     away: "자리 비움", "Away";
     away_long: "자리를 비운 시간이에요", "You were away";
-    go_back: "이때로 돌아가기", "Go back to this time";
+    go_back: "그때 책상으로 열기", "Open that desk";
     files_only: "파일만 열기", "Open the files only";
     forget: "이날 기록 지우기", "Forget this day";
     forget_ask: "이날 기록을 모두 지울까요?", "Delete everything of this day?";
@@ -84,8 +86,8 @@ pub fn lay_out_some(count: usize, of: usize) -> String {
     match (count, is_korean()) {
         (0, _) => tick_one().to_owned(),
         (count, _) if count == of => lay_out().to_owned(),
-        (count, true) => format!("{count}개만 펼치기"),
-        (count, false) => format!("Lay out {count} of {of}"),
+        (count, true) => format!("{count}개만 다시 열기"),
+        (count, false) => format!("Open {count} of {of}"),
     }
 }
 
@@ -134,14 +136,14 @@ pub fn when_short(then: Moment, today: Date) -> String {
     format!("{} {} {}:{minute:02}", day(then.date, today), part_of_day(hour), (hour + 11) % 12 + 1)
 }
 
-/// 어제 저녁 6시 40분에 덮어 둠.
+/// 어제 저녁 6시 40분에 저장했어요.
 pub fn when_long(then: Moment, today: Date) -> String {
     if !is_korean() {
-        return format!("Put away {} at {}", lower_day(then.date, today), words::clock(then.minute));
+        return format!("Saved {} at {}", lower_day(then.date, today), words::clock(then.minute));
     }
     let (hour, minute) = (then.minute / 60, then.minute % 60);
     let minute = if minute == 0 { String::new() } else { format!(" {minute}분") };
-    format!("{} {} {}시{minute}에 덮어 둠", day(then.date, today), part_of_day(hour), (hour + 11) % 12 + 1)
+    format!("{} {} {}시{minute}에 저장했어요", day(then.date, today), part_of_day(hour), (hour + 11) % 12 + 1)
 }
 
 fn lower_day(date: Date, today: Date) -> String {
@@ -238,17 +240,17 @@ mod tests {
     #[test]
     fn times_read_like_in_the_picture() {
         let _turn = words::speak(Language::Korean);
-        assert_eq!(when_long(then(23, 1120), TODAY), "어제 저녁 6시 40분에 덮어 둠");
+        assert_eq!(when_long(then(23, 1120), TODAY), "어제 저녁 6시 40분에 저장했어요");
         assert_eq!(when_short(then(23, 1120), TODAY), "어제 저녁 6:40");
         assert_eq!(when_short(then(22, 972), TODAY), "화요일 오후 4:12");
         assert_eq!(when_short(then(21, 690), TODAY), "월요일 오전 11:30");
         assert_eq!(when_short(then(20, 1265), TODAY), "일요일 밤 9:05");
-        assert_eq!(when_long(then(3, 720), TODAY), "12월 3일 오후 12시에 덮어 둠");
+        assert_eq!(when_long(then(3, 720), TODAY), "12월 3일 오후 12시에 저장했어요");
         assert_eq!(title_of_day(TODAY, TODAY, 3), "오늘은 세 가지 일을 오갔어요");
         assert_eq!(title_of_day(then(23, 0).date, TODAY, 1), "어제는 한 가지 일을 했어요");
         assert_eq!(title_of_day(then(21, 0).date, TODAY, 5), "월요일에는 다섯 가지 일을 오갔어요");
         assert_eq!(length_of_day(504, 7), "8시간 24분 동안 7번 옮겨 다녔어요");
-        assert_eq!(lay_out_some(3, 4), "3개만 펼치기");
+        assert_eq!(lay_out_some(3, 4), "3개만 다시 열기");
     }
 
     #[test]
@@ -264,8 +266,8 @@ mod tests {
     #[test]
     fn english_is_whole() {
         let _turn = words::speak(Language::English);
-        assert_eq!(when_long(then(23, 1120), TODAY), "Put away yesterday at 6:40 PM");
-        assert_eq!(when_long(then(22, 1120), TODAY), "Put away on Tuesday at 6:40 PM");
+        assert_eq!(when_long(then(23, 1120), TODAY), "Saved yesterday at 6:40 PM");
+        assert_eq!(when_long(then(22, 1120), TODAY), "Saved on Tuesday at 6:40 PM");
         assert_eq!(title_of_day(TODAY, TODAY, 3), "Today went between three things");
         assert_eq!(open_windows(1), "1 open window");
         assert_eq!(doing("화방.jpg", None, "photos.exe"), "Looking at “화방”");

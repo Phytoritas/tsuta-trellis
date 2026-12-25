@@ -1,5 +1,5 @@
 //! 두고 간 책상 and 오늘의 덩굴 in one screen. Desks that were put away with a picture of their windows, and the day as a
-//! vine of pieces of work. The window covers everything below the bar, and both parts change places in it.
+//! vine of pieces of work. Both are parts of one floating pane and change places in it.
 
 mod day;
 mod desks;
@@ -20,7 +20,7 @@ pub use view::day_view;
 use crate::panel::*;
 use crate::parts;
 use crate::state::{Command, Part, State, What};
-use layout::{BUTTON_GROUND, FOCUS, FOCUS_GAP, ICON_GAP, LINE, TEXT_MOST, TEXT_PARTS, WINDOW};
+use layout::*;
 use pictures::Pictures;
 use std::any::Any;
 use std::time::Duration;
@@ -33,16 +33,20 @@ use tsuta_ui::motion::Curve;
 use tsuta_ui::text_field::TextField;
 use tsuta_ui::theme::Desk;
 
-const APPEARS: u64 = 170;
-const LEAVES: u64 = 110;
+/// The layers of a part come and go so fast when the other one is shown.
+const COMES: u64 = 140;
+const GOES: u64 = 70;
 /// What takes longest is made so many milliseconds after the first picture, which is still almost invisible then.
 const LATER: u64 = 12;
 
 /// Everything that can be pressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Spot {
-    // Desks.
+    // Both parts, which are also the way from one to the other.
+    Desks,
     Today,
+    // Desks.
+    Save,
     Title,
     Note,
     Window(usize),
@@ -56,8 +60,9 @@ pub enum Spot {
     Keep,
     NeverMind,
     Undo,
+    Rename,
+    Delete,
     // The day.
-    Desks,
     Record,
     Before,
     After,
@@ -83,20 +88,22 @@ pub struct Place {
     pub role: Role,
 }
 
-/// Turns lengths of the design into those of the window. Texts do not shrink as much as everything else.
+/// Turns lengths of the design into those of the window.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Grid {
     origin: Point,
     pub part: f32,
     /// Sizes of texts in the design are taken this many times.
-    pub words: f32,
+    words: f32,
+    dark: bool,
 }
 
 impl Grid {
-    fn of(area: Rect) -> Grid {
-        let part = (area.w / WINDOW.0).min(area.h / WINDOW.1).max(0.3);
-        let origin = Point { x: (area.w - WINDOW.0 * part) / 2.0, y: (area.h - WINDOW.1 * part) / 2.0 };
-        Grid { origin, part, words: (part.clamp(TEXT_PARTS.0, TEXT_PARTS.1) / part).min(TEXT_MOST) }
+    fn of(view: &View) -> Grid {
+        let pane = parts::inner(view.area);
+        let part = (pane.w / WINDOW.0).max(0.3);
+        let words = part * (part.max(TEXT_LEAST) / part).min(TEXT_MOST);
+        Grid { origin: Point { x: pane.x, y: pane.y }, part, words, dark: view.desk.theme.dark }
     }
 
     pub fn area(&self, area: Rect) -> Rect {
@@ -112,20 +119,33 @@ impl Grid {
         length * self.part
     }
 
-    pub fn text(&self, size: f32) -> Style {
-        parts::text(size * self.part * self.words)
+    fn sized(&self, style: Style) -> Style {
+        Style { size: style.size * self.words, ..style }
     }
 
-    pub fn medium(&self, size: f32) -> Style {
-        Style { weight: Weight::Medium, ..self.text(size) }
+    pub fn body(&self) -> Style {
+        self.sized(parts::body(self.dark))
     }
 
-    pub fn bold(&self, size: f32) -> Style {
-        parts::bold(size * self.part * self.words)
+    pub fn strong(&self) -> Style {
+        self.sized(parts::strong())
     }
 
-    pub fn heading(&self, size: f32) -> Style {
-        Style { weight: Weight::Bold, ..self.text(size) }.tracked(-0.045)
+    pub fn fact(&self) -> Style {
+        self.sized(parts::fact(self.dark))
+    }
+
+    pub fn small(&self) -> Style {
+        self.sized(parts::small(self.dark))
+    }
+
+    /// Words on buttons.
+    pub fn label(&self, size: f32) -> Style {
+        self.sized(parts::bold(size))
+    }
+
+    pub fn title(&self, size: f32) -> Style {
+        self.sized(Style { weight: Weight::Bold, ..parts::text(size) }.tracked(-0.025))
     }
 
     /// The width of a text in lengths of the design.
@@ -146,18 +166,12 @@ pub struct Common {
     /// Chosen with the keyboard.
     pub focus: Option<Spot>,
     pub pictures: Pictures,
-    /// Below and above what is painted, for the layers of the part that is shown.
-    under: Option<Layer>,
+    /// Above what is painted, for the layers of the part that is shown.
     over: Option<Layer>,
     ring: Option<Layer>,
 }
 
 impl Common {
-    /// Puts a layer below everything painted.
-    pub fn add_under(&self, layer: &Layer) {
-        self.under.iter().for_each(|under| under.add(layer));
-    }
-
     /// Puts a layer over everything painted.
     pub fn add_over(&self, layer: &Layer) {
         self.over.iter().for_each(|over| over.add(layer));
@@ -175,6 +189,21 @@ impl Common {
         self.places.iter().find(|place| place.spot == spot)
     }
 
+    /// Forgets all places and puts the two parts first, which stand in the same corner in both.
+    fn begin(&mut self, canvas: &mut Canvas, view: &View) {
+        self.grid = Grid::of(view);
+        self.places.clear();
+        let (grid, mut x) = (self.grid, SIDE_EDGE);
+        for (spot, _, words) in tabs() {
+            // As wide as in bold letters, so that nothing moves when the other one opens.
+            let width = TAB.side * 2.0 + TAB_ICON + ICON_GAP + grid.width(canvas, words, grid.strong()) + 1.0;
+            let area = grid.area(Rect::new(x, HEAD - TAB.height / 2.0, width, TAB.height));
+            let is_open = (spot == Spot::Today) == (view.part == Part::Day);
+            self.put(spot, area, grid.long(TAB.radius), words, Role::Entry(is_open));
+            x += width + USUAL_GAP / 2.0;
+        }
+    }
+
     fn at(&self, at: Point) -> Option<Spot> {
         self.places.iter().find(|place| place.area.contains(at) && place.role != Role::Text).map(|place| place.spot)
     }
@@ -188,11 +217,16 @@ impl Common {
     /// Puts the outline around what the keyboard is on.
     pub fn show_focus(&mut self, cx: &mut Cx) {
         let place = self.focus.and_then(|spot| self.place(spot)).map(|place| (place.area, place.radius));
-        let Some(ring) = &self.ring else { return };
         let Some((area, radius)) = place else {
             self.focus = None;
-            return ring.fade_to(0.0, Motion::new(90, Curve::EVEN));
+            return self.ring.iter().for_each(|ring| ring.fade_to(0.0, Motion::new(90, Curve::EVEN)));
         };
+        let ring = self.ring.get_or_insert_with(|| {
+            let ring = cx.stage.painted(cx.canvas, 8.0, 8.0, |_| {});
+            ring.fade_to(0.0, Motion::AT_ONCE);
+            cx.stage.above.add(&ring);
+            ring
+        });
         let around = area.inset(-FOCUS_GAP, -FOCUS_GAP);
         ring.size_to(around.w, around.h, Motion::AT_ONCE);
         ring.move_to(Point { x: around.x, y: around.y }, Motion::AT_ONCE);
@@ -203,83 +237,143 @@ impl Common {
         ring.fade_to(1.0, Motion::new(90, Curve::EVEN));
     }
 
-    /// A button with words, and an icon in front of them. Its area is the whole of it.
-    pub fn button(&self, canvas: &mut Canvas, spot: Spot, words: &str, look: Look, view: &View) {
+    /// Finds the place of a button, whose words say what it does.
+    pub fn add(&mut self, canvas: &mut Canvas, spot: Spot, (x, y): (f32, f32), look: Look) -> f32 {
+        let wide = look.wide(canvas, self.grid);
+        let area = self.grid.area(Rect::new(x, y, wide, look.build.height));
+        self.put(spot, area, self.grid.long(look.build.radius), look.words, Role::Button);
+        wide
+    }
+
+    /// The same with its right end there.
+    pub fn add_before(&mut self, canvas: &mut Canvas, spot: Spot, (x, y): (f32, f32), look: Look) -> f32 {
+        let wide = look.wide(canvas, self.grid);
+        self.add(canvas, spot, (x - wide, y), look)
+    }
+
+    /// A button at its place.
+    pub fn button(&self, canvas: &mut Canvas, spot: Spot, look: Look, view: &View) {
         let Some(place) = self.place(spot) else { return };
-        let desk = view.desk;
+        let (desk, grid) = (view.desk, self.grid);
         let (hovered, pressed) = (self.hovered == Some(spot), self.pressed == Some(spot));
+        let lifted = if pressed {
+            0.05
+        } else if hovered {
+            0.1
+        } else {
+            0.0
+        };
         let (ground, ink) = match look.main {
-            true if hovered || pressed => (desk.chosen.mix(desk.chosen_ink, if pressed { 0.04 } else { 0.1 }), desk.chosen_ink),
-            true => (desk.chosen, desk.chosen_ink),
-            false if hovered || pressed => (desk.band, desk.ink),
-            false if look.bare => (Color::rgb(0).alpha(0.0), desk.ink),
-            false => (desk.fill_strong.fade(BUTTON_GROUND), desk.ink),
+            true => (desk.chosen.mix(desk.chosen_ink, lifted), desk.chosen_ink),
+            false if look.bare => (Color::rgb(0).alpha(0.0), desk.ink_soft),
+            false => (desk.ink.alpha(if desk.theme.dark { 0.1 } else { 0.075 }), desk.ink),
         };
         canvas.faded(place.area, if look.off { 0.45 } else { 1.0 }, |canvas| {
             canvas.round(place.area, place.radius, ground);
-            let width = canvas.width(words, look.style);
-            let side = look.icon.map_or(0.0, |(_, side)| self.grid.long(side));
-            let gap = if side > 0.0 && !words.is_empty() { self.grid.long(look.gap) } else { 0.0 };
-            let mut x = place.area.center().x - (width + side + gap) / 2.0;
-            let sign = |canvas: &mut Canvas, x: f32| {
-                if let Some((icon, _)) = look.icon {
-                    parts::sign(canvas, icon, Rect::new(x, place.area.center().y - side / 2.0, side, side), ink);
-                }
-            };
-            if !look.behind {
-                sign(canvas, x);
-                x += side + gap;
+            if !look.main && (hovered || pressed) {
+                canvas.round(place.area, place.radius, if pressed { desk.theme.press } else { desk.theme.hover });
             }
-            canvas.text(words, Rect::new(x, place.area.y, width + 3.0, place.area.h), look.style, ink);
-            if look.behind {
-                sign(canvas, x + width + gap);
+            let (style, small) = (grid.label(look.build.text), grid.small());
+            let mut x = place.area.center().x - grid.long(look.wide(canvas, grid) - look.build.side * 2.0) / 2.0;
+            if let Some(icon) = look.icon {
+                let side = grid.long(ICON);
+                parts::sign(canvas, icon, Rect::new(x, place.area.center().y - side / 2.0, side, side), ink);
+                x += side + grid.long(ICON_GAP);
+            }
+            let width = canvas.width(look.words, style);
+            canvas.text(look.words, Rect::new(x, place.area.y, width + 3.0, place.area.h), style, ink);
+            if !look.key.is_empty() {
+                x += width + grid.long(KEY_GAP);
+                let width = canvas.width(look.key, small) + 3.0;
+                let soft = if look.main { ink.fade(0.94) } else { desk.ink_soft };
+                canvas.text(look.key, Rect::new(x, place.area.y, width, place.area.h), small, soft);
             }
         });
+    }
+
+    /// A small button with nothing but its icon. Its ground is only seen below the pointer.
+    pub fn small_button(&self, canvas: &mut Canvas, spot: Spot, icon: Icon, side: f32, view: &View) {
+        let Some(place) = self.place(spot) else { return };
+        self.touch(canvas, spot, place.area, place.radius, view);
+        let (side, ink) = (self.grid.long(side), if self.hovered == Some(spot) { view.desk.ink } else { view.desk.ink_soft });
+        parts::sign(canvas, icon, place.area.centered(side, side), ink);
+    }
+
+    /// The ground of a row or a small button below the pointer.
+    pub fn touch(&self, canvas: &Canvas, spot: Spot, area: Rect, radius: f32, view: &View) {
+        let theme = &view.desk.theme;
+        if self.pressed == Some(spot) {
+            canvas.round(area, radius, theme.press);
+        } else if self.hovered == Some(spot) {
+            canvas.round(area, radius, theme.hover);
+        }
     }
 }
 
 /// How a button is drawn.
 #[derive(Clone, Copy)]
-pub struct Look {
-    pub style: Style,
-    pub icon: Option<(Icon, f32)>,
-    pub gap: f32,
-    /// The icon stands behind the words.
-    pub behind: bool,
+pub struct Look<'a> {
+    pub words: &'a str,
+    pub build: Build,
+    pub icon: Option<Icon>,
+    /// The key that does the same.
+    pub key: &'a str,
     pub main: bool,
     pub bare: bool,
     pub off: bool,
 }
 
-impl Look {
-    pub fn new(style: Style) -> Look {
-        Look { style, icon: None, gap: ICON_GAP, behind: false, main: false, bare: false, off: false }
+impl<'a> Look<'a> {
+    pub fn new(words: &'a str) -> Look<'a> {
+        Look { words, build: USUAL, icon: None, key: "", main: false, bare: false, off: false }
     }
 
-    pub fn main(style: Style) -> Look {
-        Look { main: true, ..Look::new(style) }
+    pub fn main(words: &'a str) -> Look<'a> {
+        Look { main: true, ..Look::new(words) }
     }
 
-    pub fn with(self, icon: Icon, side: f32) -> Look {
-        Look { icon: Some((icon, side)), ..self }
+    pub fn with(self, icon: Icon) -> Look<'a> {
+        Look { icon: Some(icon), ..self }
     }
-}
 
-/// Second colour of texts on a ground that is not a pane.
-pub fn soft(desk: &Desk) -> Color {
-    if desk.theme.dark { desk.ink_soft.mix(desk.ink, 0.5) } else { desk.ink_soft }
+    pub fn key(self, key: &'a str) -> Look<'a> {
+        Look { key, ..self }
+    }
+
+    fn wide(&self, canvas: &mut Canvas, grid: Grid) -> f32 {
+        let icon = if self.icon.is_some() { ICON + ICON_GAP } else { 0.0 };
+        let key = if self.key.is_empty() { 0.0 } else { KEY_GAP + grid.width(canvas, self.key, grid.small()) };
+        self.build.side * 2.0 + icon + grid.width(canvas, self.words, grid.label(self.build.text)) + key
+    }
 }
 
 /// A short message or a small round button that lies over pictures.
 pub fn floating(canvas: &mut Canvas, area: Rect, radius: f32, desk: &Desk) {
-    canvas.shade(area, radius, Shade { down: 6.0, blur: 18.0, grow: -4.0, color: Color::rgb(0).alpha(0.4) });
-    canvas.outline(area.inset(-LINE, -LINE), radius + LINE, LINE, desk.rim);
+    canvas.shade(area, radius, Shade { down: 4.0, blur: 14.0, grow: -2.0, color: Color::rgb(0).alpha(0.34) });
     canvas.round(area, radius, desk.ground);
+    canvas.outline(area, radius, 1.0, desk.theme.popup_edge);
+}
+
+/// The fine line around a picture.
+pub fn picture_line(canvas: &Canvas, area: Rect, radius: f32, desk: &Desk) {
+    let half = PICTURE_LINE / 2.0;
+    canvas.outline(
+        area.inset(-half, -half),
+        radius + half,
+        PICTURE_LINE,
+        desk.ink.alpha(if desk.theme.dark { 0.2 } else { 0.16 }),
+    );
+}
+
+/// A line of one pixel between two areas.
+pub fn hairline(canvas: &Canvas, x: f32, y: f32, width: f32, desk: &Desk) {
+    let line = Rect::new(x, canvas.snap(y), width, 1.0f32.max(1.0 / canvas.scale()));
+    canvas.fill(line, desk.theme.line.fade(if desk.theme.dark { 1.2 } else { 1.35 }));
 }
 
 /// One of the two parts.
 trait Half {
-    /// Makes the layers with [Common::add_under] and [Common::add_over]. They stay while the other part is shown.
+    /// Makes the layers with [Common::add_over]. They stay while the other part is shown.
     fn layers(&mut self, common: &mut Common, cx: &mut Cx);
 
     fn opened(&mut self, _: &mut Common, _: &mut Cx) {}
@@ -344,8 +438,8 @@ pub struct Resume {
     desks: desks::Desks,
     day: day::Day,
     day_shown: bool,
-    /// The lower and the upper layers of both parts, first those of the desks. Each part gets them when it is first shown.
-    made: [Option<(Layer, Layer)>; 2],
+    /// The layers of both parts, first those of the desks. Each part gets them when it is first shown.
+    made: [Option<Layer>; 2],
     held: bool,
     open: bool,
     /// The layers are new and were not seen yet.
@@ -367,11 +461,10 @@ impl Resume {
         self.held = false;
         self.arrange(cx.canvas, &cx.view);
         let known = self.made[usize::from(self.day_shown)].clone();
-        let (under, over) = known.clone().unwrap_or_else(|| (cx.stage.group(), cx.stage.group()));
-        (self.common.under, self.common.over) = (Some(under.clone()), Some(over.clone()));
+        let over = known.clone().unwrap_or_else(|| cx.stage.group());
+        self.common.over = Some(over.clone());
         if known.is_none() {
-            self.made[usize::from(self.day_shown)] = Some((under.clone(), over.clone()));
-            cx.stage.below.add(&under);
+            self.made[usize::from(self.day_shown)] = Some(over.clone());
             cx.stage.above.add(&over);
             if let Some(ring) = &self.common.ring {
                 // The outline lies above everything.
@@ -381,21 +474,52 @@ impl Resume {
             let (half, common) = self.both();
             half.layers(common, cx);
         }
-        let Some((lower, upper)) = before else { return };
-        for layer in [&lower, &upper] {
-            layer.fade_to(0.0, Motion::new(LEAVES, Curve::EVEN));
-        }
-        for layer in [&under, &over] {
-            layer.fade_to(0.0, Motion::AT_ONCE);
-            layer.fade_to(1.0, Motion::new(APPEARS, Curve::EVEN));
+        if let Some(before) = before {
+            before.fade_to(0.0, Motion::new(GOES, Curve::EVEN));
+            over.fade_to(0.0, Motion::AT_ONCE);
+            over.fade_to(1.0, Motion::new(COMES, Curve::EVEN));
         }
     }
 
     fn arrange(&mut self, canvas: &mut Canvas, view: &View) {
-        self.common.grid = Grid::of(view.area);
-        self.common.places.clear();
+        self.common.begin(canvas, view);
         let (half, common) = self.both();
         half.arrange(common, canvas, view);
+    }
+
+    /// The two parts in the upper left corner, the open one like an open folder in Trellis.
+    fn paint_tabs(&self, canvas: &mut Canvas, view: &View) {
+        let (grid, desk, common) = (self.common.grid, view.desk, &self.common);
+        for (spot, icon, words) in tabs() {
+            let Some(place) = common.place(spot) else { continue };
+            let is_open = (spot == Spot::Today) == self.day_shown;
+            if is_open {
+                canvas.round(place.area, place.radius, desk.theme.open);
+                canvas.outline(place.area.inset(0.5, 0.5), place.radius - 0.5, 1.0, desk.theme.side_edge);
+            } else {
+                common.touch(canvas, spot, place.area, place.radius, view);
+            }
+            let ink = if is_open { desk.ink } else { desk.ink_soft };
+            let (side, x) = (grid.long(TAB_ICON), place.area.x + grid.long(TAB.side));
+            parts::sign(canvas, icon, Rect::new(x, place.area.center().y - side / 2.0, side, side), ink);
+            let x = x + side + grid.long(ICON_GAP);
+            let style = if is_open { grid.strong() } else { grid.body() };
+            canvas.text(words, Rect::new(x, place.area.y, place.area.right() - x, place.area.h), style, ink);
+        }
+    }
+
+    fn press(&mut self, spot: Spot, cx: &mut Cx) {
+        let part = match spot {
+            Spot::Desks => Part::Desks,
+            Spot::Today => Part::Day,
+            _ => {
+                let (half, common) = self.both();
+                return half.press(spot, common, cx);
+            }
+        };
+        if part != cx.part {
+            cx.send(Command::Open(crate::screens::Screen::Resume, part));
+        }
     }
 
     /// What lies at a place now.
@@ -440,28 +564,22 @@ impl Resume {
 
 impl Panel for Resume {
     fn place(&mut self, room: &Room, _: &State, _: &mut Canvas) -> Rect {
-        room.free()
+        parts::around(pane_in(room))
     }
 
     fn backdrop(&self, view: &View) -> Backdrop {
-        if view.part == Part::Day {
-            Backdrop::Rounds(vec![(day::pane(Grid::of(view.area)), PANE_RADIUS)])
-        } else {
-            Backdrop::Whole
-        }
+        parts::pane_backdrop(view)
     }
 
     fn holds(&self, at: Point) -> bool {
-        !self.day_shown || day::pane(self.common.grid).contains(at)
+        self.common.grid.area(Rect::new(0.0, 0.0, WINDOW.0, WINDOW.1)).contains(at)
     }
 
     fn layers(&mut self, cx: &mut Cx) {
         // All earlier layers are gone.
         self.made = [None, None];
         self.common.pictures.begin(cx);
-        let ring = cx.stage.painted(cx.canvas, 8.0, 8.0, |_| {});
-        ring.fade_to(0.0, Motion::AT_ONCE);
-        self.common.ring = Some(ring);
+        self.common.ring = None;
         (self.fresh, self.common.first) = (!self.open, !self.open);
         self.turn(cx);
     }
@@ -472,23 +590,14 @@ impl Panel for Resume {
             let (half, common) = self.both();
             half.left(common, cx);
             self.turn(cx);
-            // What is painted changes at once and appears.
-            cx.stage.content.fade_to(0.0, Motion::AT_ONCE);
-            cx.stage.content.fade_to(1.0, Motion::new(APPEARS, Curve::EVEN));
         }
         if std::mem::take(&mut self.fresh) {
             cx.stage.all.fade_to(0.0, Motion::AT_ONCE);
-            for layer in [&cx.stage.content, &cx.stage.above] {
-                layer.move_to(Point { x: 0.0, y: 8.0 }, Motion::AT_ONCE);
-            }
         }
+        parts::appear(cx.stage);
         self.open = true;
         if self.common.first {
             cx.wake_in(Duration::from_millis(LATER));
-        }
-        cx.stage.all.fade_to(1.0, Motion::new(APPEARS, Curve::EVEN));
-        for layer in [&cx.stage.content, &cx.stage.above] {
-            layer.move_to(Point::default(), Motion::new(APPEARS + 90, Curve::SETTLE));
         }
         let (half, common) = self.both();
         half.opened(common, cx);
@@ -500,15 +609,22 @@ impl Panel for Resume {
         self.open = false;
         let (half, common) = self.both();
         half.left(common, cx);
-        cx.stage.all.fade_to(0.0, Motion::new(LEAVES, Curve::EVEN));
-        for layer in [&cx.stage.content, &cx.stage.above] {
-            layer.move_to(Point { x: 0.0, y: 8.0 }, Motion::new(LEAVES, Curve::LEAVE));
-        }
-        Duration::from_millis(LEAVES)
+        parts::vanish(cx.stage)
     }
 
     fn paint(&mut self, canvas: &mut Canvas, area: Rect, view: &View) {
         self.arrange(canvas, view);
+        let pane = parts::inner(view.area);
+        let within = pane.inset(RIM, RIM);
+        if within.contains(Point { x: area.x, y: area.y }) && within.contains(Point { x: area.right(), y: area.bottom() }) {
+            // A part within the pane needs neither its shadows nor its rim.
+            canvas.pane_ground(pane, PANE_RADIUS, view.desk, view.state.ground);
+        } else {
+            parts::floating(canvas, view);
+        }
+        if area.y < self.common.grid.point(0.0, TOP).y {
+            self.paint_tabs(canvas, view);
+        }
         let (half, common) = self.both();
         half.paint(common, canvas, area, view);
     }
@@ -550,8 +666,7 @@ impl Panel for Resume {
                 let pressed = self.common.pressed.take();
                 self.common.repaint(pressed, cx);
                 if let Some(pressed) = pressed.filter(|pressed| spot == Some(*pressed)) {
-                    let (half, common) = self.both();
-                    half.press(pressed, common, cx);
+                    self.press(pressed, cx);
                 }
             }
             Pointer::Leave => {
@@ -584,8 +699,7 @@ impl Panel for Resume {
                     true
                 }
                 (Key::Enter | Key::Space, Some(spot)) => {
-                    let (half, common) = self.both();
-                    half.press(spot, common, cx);
+                    self.press(spot, cx);
                     true
                 }
                 _ => false,
@@ -673,4 +787,22 @@ impl Panel for Resume {
 /// A text in the middle of its area.
 pub fn centred(style: Style) -> Style {
     style.aligned(Align::Center)
+}
+
+fn tabs() -> [(Spot, Icon, &'static str); 2] {
+    [(Spot::Desks, Icon::Desktops, phrases::desks()), (Spot::Today, Icon::Flow, phrases::today())]
+}
+
+/// The pane in the middle of the free part of the screen.
+fn pane_in(room: &Room) -> Rect {
+    let free = room.free();
+    let part = ((free.w - FREE.0) / WINDOW.0).min((free.h - FREE.1) / WINDOW.1).clamp(0.3, 1.0);
+    let (width, height) = (WINDOW.0 * part, WINDOW.1 * part);
+    Rect::new((free.center().x - width / 2.0).round(), (free.center().y - height / 2.0).round(), width, height)
+}
+
+/// The whole screen in lengths of the window.
+pub fn screen_in(room: &Room) -> Rect {
+    let window = parts::around(pane_in(room));
+    room.screen.moved(-window.x, -window.y)
 }

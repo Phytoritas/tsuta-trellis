@@ -4,6 +4,7 @@ use super::{Place, Resume, Spot, phrases as say};
 use crate::demo::{self, Demo};
 use crate::engine::{Engine, Reply};
 use crate::panel::*;
+use crate::parts;
 use crate::program::{Frames, Program, Site};
 use crate::screens::Screen;
 use crate::shown::Shown;
@@ -16,6 +17,7 @@ use std::time::Duration;
 use trellis_words::Language;
 use tsuta_shell::{Rect as Pixels, WindowId};
 use tsuta_ui::canvas::Canvas;
+use tsuta_ui::desk::BAR_HEIGHT;
 use tsuta_ui::geometry::{Point, Rect};
 use tsuta_ui::graphics::Device;
 use tsuta_ui::layers::{self, Stage};
@@ -110,7 +112,7 @@ impl Walk {
         let engine = Box::new(Watched(Demo::new(None), asked.clone()));
         let mut program = Program::new(state, engine, Device::quick().unwrap(), Paper::default()).unwrap();
         let whole = Rect::new(0.0, 0.0, size.0, size.1);
-        let bar = Rect::new(0.0, 0.0, size.0, 44.0);
+        let bar = Rect::new(0.0, 0.0, size.0, BAR_HEIGHT);
         let room = Room { screen: whole, work: whole, bar, at_bottom: false, anchor: None, monitor: 1 };
         program.set_sites(vec![Site { room, scale: 1.0, corner: (0, 0), slim: false, covered: false }]);
         program.command(Command::Open(Screen::Resume, part));
@@ -351,9 +353,15 @@ fn both_parts_are_one_key_away() {
     walk.key(Key::Tab, CTRL);
     assert!(walk.has(say::handle()));
     walk.press(say::desks());
-    assert!(!walk.has(say::handle()) && walk.has(say::whole_day()));
-    walk.press(say::whole_day());
+    assert!(!walk.has(say::handle()));
+    assert_eq!(walk.named(say::desks()).role, Role::Entry(true));
+    walk.press(say::today());
     assert!(walk.has(say::handle()));
+    assert_eq!(walk.named(say::today()).role, Role::Entry(true));
+    // The open part stays as it is when it is pressed again.
+    walk.asked();
+    walk.press(say::today());
+    assert!(walk.asked().is_empty() && walk.has(say::handle()));
 }
 
 #[test]
@@ -465,9 +473,9 @@ fn crowded_and_tiny_days_stay_in_their_place() {
         work(index * 3 % 5, from, from + if index.is_multiple_of(4) { 0.004 } else { 0.1 }, "아주 긴 이름을 가진 온실 관찰 기록")
     };
     walk.change_day(DayView { lanes, works: (0..140).map(piece).collect() });
-    let pane = walk.shown().1.inside();
+    let pane = parts::inner(walk.shown().1.inside());
     for named in walk.names() {
-        assert!(named.area.w >= 1.0 && named.area.x >= 0.0 && named.area.right() <= pane.w, "{named:?}");
+        assert!(named.area.w >= 1.0 && named.area.x >= pane.x && named.area.right() <= pane.right(), "{named:?}");
     }
     let one = DayView { lanes: vec!["a".to_owned()], works: vec![work(0, 23.99, 24.0, "a")] };
     walk.change_day(one);
@@ -484,7 +492,7 @@ fn crowded_and_tiny_days_stay_in_their_place() {
 #[test]
 fn everything_has_a_name_a_place_and_a_key() {
     for language in [Language::Korean, Language::English] {
-        for size in [(1280.0, 720.0), (1600.0, 900.0), (3440.0, 1440.0)] {
+        for size in [(1024.0, 600.0), (1280.0, 720.0), (1600.0, 900.0), (3440.0, 1440.0)] {
             for part in [Part::Desks, Part::Day] {
                 let mut walk = Walk::new(part, language, size, |_| {});
                 let steps: &[(Key, Mods)] = match part {
@@ -501,13 +509,46 @@ fn everything_has_a_name_a_place_and_a_key() {
     }
 }
 
+/// The pane is as large as it wants to be, and smaller only where the screen is.
+#[test]
+fn the_pane_floats_in_the_middle_of_the_free_screen() {
+    for (size, wanted) in
+        [((1600.0, 900.0), (1120.0, 620.0)), ((1280.0, 720.0), (1120.0, 620.0)), ((1024.0, 600.0), (968.3, 536.0))]
+    {
+        let mut walk = Walk::new(Part::Desks, Language::Korean, size, |_| {});
+        let shown = walk.shown().1;
+        let (free, pane) = (shown.room.free(), parts::inner(shown.area));
+        assert!((pane.w - wanted.0).abs() < 1.1 && (pane.h - wanted.1).abs() < 1.1, "{pane:?}");
+        let (one, other) = (free.center(), pane.center());
+        assert!((one.x - other.x).abs() < 1.1 && (one.y - other.y).abs() < 1.1, "{pane:?} in {free:?}");
+        // Around the pane there is only its shadow.
+        let inside = parts::inner(shown.inside());
+        assert!(!shown.panel.holds(Point { x: inside.x - 4.0, y: inside.center().y }));
+        assert!(shown.panel.holds(inside.center()));
+    }
+}
+
+#[test]
+fn the_buttons_rename_and_remove_the_chosen_desk() {
+    let mut walk = Walk::usual(Part::Desks);
+    let desk = walk.program.state.desks[0].clone();
+    walk.press(say::rename());
+    walk.letters("봄 온실");
+    walk.key(Key::Enter, PLAIN);
+    walk.has_asked(&[Command::SaveDesk(tsuta_shell::workspace::desks::Desk { name: "봄 온실".to_owned(), ..desk.clone() })]);
+    walk.press(say::delete());
+    assert!(walk.has(say::undo()) && walk.asked().is_empty());
+    walk.wait(9000);
+    walk.has_asked(&[Command::RemoveDesk(desk.id)]);
+}
+
 fn check(walk: &mut Walk) {
-    let inside = walk.shown().1.inside();
+    let inside = parts::inner(walk.shown().1.inside());
     let names = walk.names();
     assert!(names.len() > 4);
     for named in &names {
         let area = named.area;
-        let fits = area.x >= 0.0 && area.y >= 0.0 && area.right() <= inside.w && area.bottom() <= inside.h;
+        let fits = area.x >= inside.x && area.y >= inside.y && area.right() <= inside.right() && area.bottom() <= inside.bottom();
         assert!(fits && !named.name.trim().is_empty(), "{named:?} in {inside:?}");
     }
 }
@@ -519,7 +560,7 @@ fn tab_reaches_everything_and_comes_back() {
         let state = demo::state_of(Some(Screen::Resume), part, false);
         let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
         let stage = Stage::without_window(&canvas.device, 1.0);
-        let (area, mut orders) = (Rect::new(0.0, 0.0, 1600.0, 856.0), Orders::default());
+        let (area, mut orders) = (parts::around(Rect::new(0.0, 0.0, 1120.0, 620.0)).moved(48.0, 24.0), Orders::default());
         let (room, now, window) = (Room::default(), layers::now(), WindowId::default());
         let view = View { state: &state, desk: state.desk(), now, scale: 1.0, area, room, part, window };
         canvas.begin(1.0);

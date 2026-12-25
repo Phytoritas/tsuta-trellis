@@ -6,16 +6,16 @@ use super::mini::scene_of;
 use super::note::{Note, wrapped};
 use super::phrases as say;
 use super::pictures::{Shape, Sight, Size, Subject};
-use super::{Common, Half, Look, Spot, floating, soft, view as names};
+use super::{Common, Half, Look, Spot, floating, picture_line, screen_in, view as names};
 use crate::panel::*;
 use crate::parts::{self, sign};
-use crate::screens::Screen;
-use crate::state::{Command, Part, State, What};
+use crate::scenery::Scene;
+use crate::state::{Command, State, What};
 use crate::when;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use tsuta_shell::workspace::desks::{Certainty, Desk, Stand};
-use tsuta_ui::canvas::{Canvas, Shade, Style};
+use tsuta_ui::canvas::{Canvas, Style, Weight};
 use tsuta_ui::emblems::{Emblem, Tone};
 use tsuta_ui::geometry::{Color, Point, Rect};
 use tsuta_ui::icons::Icon;
@@ -24,12 +24,10 @@ use tsuta_ui::motion::Curve;
 use tsuta_ui::text_field::TextField;
 use tsuta_ui::theme;
 
-/// Around a tile in its layer, for its rim and shadow.
-const AROUND: f32 = 14.0;
-/// The bar above the window, which the picture covers when it is laid out.
-const BAR: f32 = tsuta_ui::desk::BAR_HEIGHT;
+/// Around a tile in its layer, for the outline of the chosen one.
+const AROUND: f32 = 4.0;
 
-const GROWS: u64 = 440;
+const GROWS: u64 = 360;
 const SLIDES: u64 = 260;
 /// A removed desk can be brought back so long.
 const REGRET: Duration = Duration::from_secs(7);
@@ -98,6 +96,8 @@ pub struct Desks {
     pressed: bool,
     plan: Plan,
     big: Option<Layer>,
+    /// What the large picture grows in while the desk is laid out.
+    lens: Option<Layer>,
     /// What the large picture shows.
     shown: Option<(Subject, usize)>,
     pieces: Vec<(usize, Layer)>,
@@ -282,24 +282,35 @@ impl Desks {
         let chosen = self.ticked(cx.state);
         let Some(id) = self.chosen.filter(|_| !chosen.is_empty() && self.laying.is_none()) else { return };
         cx.send(Command::LayOut(id, chosen));
-        // The picture becomes the screen, with the drawn bar where the real one is.
+        // The picture grows until everything in it has the size and the place of the real windows. The pane is an opening
+        // to it, and goes when the windows are there.
         if let (Some(big), Some(ground)) = (&self.big, &self.ground) {
+            let grid = common.grid;
             let motion = Motion::new(GROWS, Curve::SETTLE);
-            let grown = (cx.area.h + BAR) / common.grid.long(BIG.h);
-            let grown = grown.max(cx.area.w / common.grid.long(BIG.w));
+            let pane = grid.area(Rect::new(0.0, 0.0, WINDOW.0, WINDOW.1)).inset(RIM, RIM);
+            let lens = cx.stage.group();
+            lens.size_to(pane.w, pane.h, Motion::AT_ONCE);
+            lens.cut_to([0.0; 4], Motion::AT_ONCE);
+            lens.move_to(Point { x: pane.x, y: pane.y }, Motion::AT_ONCE);
             ground.remove(big);
-            common.add_over(big);
+            lens.add(big);
+            common.add_over(&lens);
+            let from = grid.point(BIG.x, BIG.y);
+            big.move_to(Point { x: from.x - pane.x, y: from.y - pane.y }, Motion::AT_ONCE);
+            let screen = screen_in(&cx.room);
+            let grown = (screen.h / grid.long(BIG.h)).max(screen.w / grid.long(BIG.w));
             big.scale_to(grown, motion);
-            let above = if cx.room.at_bottom { 0.0 } else { -BAR };
-            big.move_to(Point { x: (cx.area.w - common.grid.long(BIG.w) * grown) / 2.0, y: above }, motion);
+            let x = screen.x + (screen.w - grid.long(BIG.w) * grown) / 2.0;
+            big.move_to(Point { x: x - pane.x, y: screen.y - pane.y }, motion);
+            self.lens = Some(lens);
             for (window, layer) in &self.pieces {
                 if self.off.contains(&(id, *window)) {
                     layer.fade_to(0.0, Motion::new(160, Curve::EVEN));
                 }
             }
         }
-        self.laying = Some(cx.now + Duration::from_millis(GROWS - 60));
-        cx.wake_in(Duration::from_millis(GROWS - 60));
+        self.laying = Some(cx.now + Duration::from_millis(GROWS - 40));
+        cx.wake_in(Duration::from_millis(GROWS - 40));
     }
 
     fn toggle(&mut self, row: usize, common: &mut Common, cx: &mut Cx) {
@@ -311,7 +322,12 @@ impl Desks {
         }
         // The list and the button below it.
         let top = self.plan.list.y - 2.0;
-        cx.orders.repaint_area(common.grid.area(Rect::new(SIDE.x - 4.0, top, SIDE.w + 8.0, SIDE.bottom() - top + 4.0)));
+        cx.orders.repaint_area(common.grid.area(Rect::new(
+            SIDE.x - ROW_OUT,
+            top,
+            SIDE.w + ROW_OUT * 2.0,
+            SIDE.bottom() - top + 2.0,
+        )));
     }
 
     fn remove(&mut self, id: u64, common: &mut Common, cx: &mut Cx) {
@@ -384,10 +400,35 @@ impl Desks {
         }
     }
 
+    /// The outline of the chosen desk and the bin, which are seen only together with tiles.
+    fn make_marks(&mut self, common: &Common, cx: &mut Cx) {
+        let (grid, desk, edge) = (common.grid, cx.desk, common.grid.long(AROUND));
+        let mark = cx.stage.painted(cx.canvas, grid.long(TILE.0) + edge * 2.0, grid.long(TILE.1) + edge * 2.0, |canvas| {
+            let picture = Rect::new(edge, edge, grid.long(TILE.0), grid.long(TILE.1));
+            let radius = grid.long(PICTURE_RADIUS) + TILE_MARK;
+            canvas.outline(picture.inset(-TILE_MARK, -TILE_MARK), radius, TILE_MARK, desk.accent);
+        });
+        // Nothing slides when the screen opens.
+        let index = self.list(cx.state).iter().position(|desk| Some(desk.id) == self.chosen).unwrap_or(0);
+        mark.move_to(Point { x: grid.long(index as f32 * TILE_STEP), y: 0.0 }, Motion::AT_ONCE);
+        let room = grid.long(12.0);
+        let bin = cx.stage.painted(cx.canvas, grid.long(BIN) + room * 2.0, grid.long(BIN) + room * 2.0, |canvas| {
+            let area = Rect::new(room, room, grid.long(BIN), grid.long(BIN));
+            floating(canvas, area, grid.long(TILE_MARK * 3.0), desk);
+            sign(canvas, Icon::Trash, area.centered(area.w * 0.57, area.h * 0.57), desk.ink);
+        });
+        bin.fade_to(0.0, Motion::AT_ONCE);
+        common.add_over(&bin);
+        (self.mark, self.bin) = (Some(mark), Some(bin));
+    }
+
     /// Makes the tiles that can be seen and moves the row to its place.
     fn show_tiles(&mut self, common: &mut Common, cx: &mut Cx) {
         let grid = common.grid;
         let Some(rail) = self.rail.clone().filter(|_| !common.first) else { return };
+        if self.mark.is_none() {
+            self.make_marks(common, cx);
+        }
         let list = self.list(cx.state);
         let near = |index: usize| index + 1 >= self.first && index <= self.first + COLUMNS;
         let ids: HashSet<u64> = list
@@ -410,7 +451,7 @@ impl Desks {
             let words = (desk.name.clone(), say::when_short(when::moment((desk.id / 1000) as i64), cx.state.now.date));
             let view = cx.view;
             let tile = self.tiles.entry(desk.id).or_insert_with(|| {
-                let size = (grid.long(TILE.0 + AROUND * 2.0), grid.long(TILE.1 + AROUND + TILE_WORDS + 8.0));
+                let size = (grid.long(TILE.0 + AROUND * 2.0), grid.long(TILE.1 + AROUND + TILE_WORDS + 2.0));
                 let layer = cx.stage.painted(cx.canvas, size.0, size.1, |canvas| tile(canvas, &words, common, &view));
                 layer.move_to(place(index), Motion::AT_ONCE);
                 rail.add(&layer);
@@ -471,7 +512,7 @@ impl Desks {
         let words = say::removed(&name);
         let grid = common.grid;
         let area = pill(common, cx.canvas, &words);
-        let style = grid.medium(MESSAGE.text);
+        let style = grid.label(MESSAGE.text);
         let room = grid.long(24.0);
         let pill_area = Rect::new(room, room, area.w, area.h);
         let desk = cx.desk;
@@ -481,8 +522,8 @@ impl Desks {
             let line =
                 Rect { x: pill_area.x + grid.long(MESSAGE.side), w: undo.x - pill_area.x - grid.long(MESSAGE.side), ..pill_area };
             canvas.text(&words, line, style, desk.ink);
-            canvas.round(undo, grid.long(BARE.radius), desk.fill_strong);
-            canvas.text(say::undo(), undo, super::centred(grid.bold(USUAL.text)), desk.accent.mix(desk.ink, 0.25));
+            canvas.round(undo, grid.long(MESSAGE.radius - 2.0), desk.fill_strong);
+            canvas.text(say::undo(), undo, super::centred(grid.label(MESSAGE.text)), desk.accent.mix(desk.ink, 0.25));
         });
         layer.move_to(Point { x: area.x - room, y: area.y - room }, Motion::AT_ONCE);
         layer.fade_to(0.0, Motion::AT_ONCE);
@@ -504,7 +545,7 @@ impl Desks {
         let motion = Motion::new(110, Curve::EVEN);
         match index.and_then(|index| common.place(Spot::Remove(index))) {
             Some(place) => {
-                let room = common.grid.long(10.0);
+                let room = common.grid.long(12.0);
                 bin.move_to(Point { x: place.area.x - room, y: place.area.y - room }, Motion::AT_ONCE);
                 bin.fade_to(1.0, motion);
             }
@@ -516,48 +557,46 @@ impl Desks {
 
     fn paint_side(&mut self, common: &mut Common, canvas: &mut Canvas, view: &View) {
         let (grid, desk, state) = (common.grid, view.desk, view.state);
-        let ink = soft(desk);
         let is_empty = self.chosen.is_none() && !self.is_new();
         let when = match self.desk(state) {
             _ if self.is_new() => say::putting_away().to_owned(),
             Some(put_away) => say::when_long(when::moment((put_away.id / 1000) as i64), state.now.date),
             None => say::putting_away().to_owned(),
         };
-        let line = grid.area(Rect::new(SIDE.x, SIDE.y, SIDE.w, BARE.height));
-        let room = common.place(Spot::Today).map_or(line.right(), |place| place.area.x) - line.x;
-        canvas.text(&when, Rect { w: room, ..line }, grid.text(WHEN_TEXT), ink);
-        let today = Look { bare: true, ..Look::new(grid.bold(BARE.text)).with(Icon::Flow, WHEN_ICON) };
-        common.button(canvas, Spot::Today, say::whole_day(), today, view);
+        let line = grid.area(Rect::new(SIDE.x, SIDE.y - 2.0, SIDE.w, WHEN_HEIGHT));
+        canvas.text(&when, line, grid.fact(), desk.ink_soft);
 
         if is_empty {
             let title = grid.area(TITLE);
-            canvas.text(say::no_desk(), title, grid.heading(EMPTY_TEXT).tracked(-0.035), desk.ink);
-            let area = grid.area(Rect::new(SIDE.x, TITLE.bottom(), SIDE.w, EMPTY_HEIGHT));
-            canvas.paragraph(say::no_desk_more(), area, grid.text(EMPTY_MORE_TEXT), ink);
+            canvas.text(say::no_desk(), title, grid.title(TITLE_TEXT), desk.ink);
+            let area = grid.area(Rect::new(SIDE.x, TITLE.bottom() + 2.0, SIDE.w, EMPTY_LINE * 2.0));
+            canvas.paragraph(say::no_desk_more(), area, grid.fact(), desk.ink_soft);
         } else {
             self.paint_words(common, canvas, view);
         }
         self.paint_list(common, canvas, view);
-        let style = grid.bold(LARGE.text);
-        if self.is_new() || is_empty {
-            let off = self.plan.rows.is_empty();
-            let (spot, words) = if is_empty { (Spot::New, say::put_away()) } else { (Spot::Keep, say::keep()) };
-            common.button(canvas, spot, words, Look { off, ..Look::main(style) }, view);
-            common.button(canvas, Spot::NeverMind, say::never_mind(), Look::new(style), view);
-        } else {
-            let count = self.ticked(state).len();
-            let words = say::lay_out_some(count, self.plan.rows.len());
-            common.button(canvas, Spot::LayOut, &words, Look { off: count == 0, ..Look::main(style) }, view);
-            common.button(canvas, Spot::EditNote, self.note_button(state), Look::new(style), view);
-        }
+        self.buttons(state, |spot, look| common.button(canvas, spot, look, view));
     }
 
-    fn note_button(&self, state: &State) -> &'static str {
-        match self.writing {
-            Writing::Note(..) => say::edited(),
-            _ if self.desk(state).is_some_and(|desk| desk.note.is_empty()) => say::write_note(),
-            _ => say::edit_note(),
+    /// The buttons at the end of the column, from left to right.
+    fn buttons(&self, state: &State, mut each: impl FnMut(Spot, Look)) {
+        if self.is_new() || self.chosen.is_none() {
+            let off = open_windows(state).is_empty();
+            if self.is_new() {
+                each(Spot::Keep, Look { off, ..Look::main(say::keep()).key("Ctrl+Enter") });
+                each(Spot::NeverMind, Look::new(say::never_mind()).key("Esc"));
+            } else {
+                each(Spot::Save, Look { off, ..Look::main(say::put_away()).key("Ctrl+N") });
+            }
+            return;
         }
+        let (count, of) = (self.ticked(state).len(), self.desk(state).map_or(0, |desk| desk.windows.len()));
+        each(Spot::LayOut, Look { off: count == 0, ..Look::main(&say::lay_out_some(count, of)).key("Enter") });
+        match self.writing {
+            Writing::Note(..) => each(Spot::EditNote, Look::new(say::edited()).key("Ctrl+Enter")),
+            _ => each(Spot::Rename, Look::new(say::rename())),
+        }
+        each(Spot::Delete, Look::new(say::delete()));
     }
 
     /// The name and the note.
@@ -566,15 +605,15 @@ impl Desks {
         let title = grid.area(TITLE);
         let known = self.chosen.and_then(|id| view.state.desks.iter().find(|desk| desk.id == id));
         let field_line = |canvas: &mut Canvas| {
-            canvas.round(Rect::new(title.x, title.bottom() + 1.0, title.w, FOCUS), FOCUS / 2.0, desk.mark);
+            canvas.round(Rect::new(title.x, title.bottom() + 1.0, title.w, 1.5), 0.75, desk.accent);
         };
         match &mut self.writing {
             Writing::Name(_, name) => {
-                parts::edit(canvas, name, title, grid.heading(TITLE_TEXT), say::name_hint(), view);
+                parts::edit(canvas, name, title, grid.title(TITLE_TEXT), say::name_hint(), view);
                 field_line(canvas);
             }
             Writing::New { name, in_note, .. } => {
-                let style = grid.heading(TITLE_NEW_TEXT);
+                let style = grid.title(TITLE_TEXT);
                 if *in_note {
                     let words = if name.text().is_empty() { say::name_hint() } else { name.text() };
                     canvas.text(words, title, style, if name.text().is_empty() { desk.ink_faint } else { desk.ink });
@@ -584,28 +623,27 @@ impl Desks {
                 }
             }
             _ => {
+                let ground = title.inset(-grid.long(ROW_OUT), 0.0);
+                common.touch(canvas, Spot::Title, ground, grid.long(USUAL.radius), view);
                 let name = known.map_or("", |desk| &*desk.name);
                 let (name, ink) = if name.is_empty() { (say::name_hint(), desk.ink_faint) } else { (name, desk.ink) };
-                canvas.text(name, title, grid.heading(TITLE_TEXT), ink);
+                canvas.text(name, title, grid.title(TITLE_TEXT), ink);
             }
         }
 
         let slip = grid.area(self.plan.slip);
-        let color = Color::rgb(if desk.theme.dark { 0x000000 } else { 0x60480A }).alpha(if desk.theme.dark { 0.7 } else { 0.42 });
-        canvas.shade(
-            slip,
-            grid.long(NOTE_RADIUS),
-            Shade { down: grid.long(15.0), blur: grid.long(30.0), grow: grid.long(-14.0), color },
-        );
-        canvas.round(slip, grid.long(NOTE_RADIUS), desk.note);
-        let small =
-            grid.area(Rect::new(self.plan.slip.x + NOTE_SIDE, self.plan.slip.y + NOTE_TOP, NOTE_WIDTH, NOTE_SMALL_TEXT * 1.48));
-        canvas.text(say::note(), small, grid.text(NOTE_SMALL_TEXT), desk.note_soft);
+        let radius = grid.long(NOTE_RADIUS);
+        let color = Color::rgb(if desk.theme.dark { 0x000000 } else { 0x60480A }).alpha(if desk.theme.dark { 0.4 } else { 0.2 });
+        canvas.shadow(slip, radius, 3.0, color);
+        canvas.round(slip, radius, desk.note);
+        if common.hovered == Some(Spot::Note) && matches!(self.writing, Writing::Nothing) {
+            canvas.round(slip, radius, desk.note_ink.alpha(0.05));
+        }
         let (area, style) = (grid.area(self.plan.note), note_style(common));
         match &mut self.writing {
             Writing::Note(_, note) | Writing::New { note, in_note: true, .. } => {
                 note.paint(canvas, area, style, NOTE_LINE, say::note_hint(), view);
-                canvas.outline(slip.inset(-1.0, -1.0), grid.long(NOTE_RADIUS) + 1.0, FOCUS, desk.mark);
+                canvas.outline(slip.inset(-1.0, -1.0), radius + 1.0, FOCUS, desk.accent);
             }
             Writing::New { note, .. } => still_note(canvas, note.field.text(), area, style, desk),
             _ => still_note(canvas, known.map_or("", |desk| &*desk.note), area, style, desk),
@@ -618,9 +656,7 @@ impl Desks {
         if plan.rows.is_empty() {
             return;
         }
-        let plate = grid.area(plan.list);
-        canvas.round(plate, grid.long(LIST_RADIUS), plate_ground(desk));
-        let inside = Rect::new(plan.list.x, plan.list.y + LIST_END, plan.list.w, plan.list.h - LIST_END * 2.0);
+        let inside = plan.list;
         let sight = common.pictures.sight(self.subject());
         let is_new = self.is_new() || self.chosen.is_none();
         let draw = |canvas: &mut Canvas| {
@@ -629,21 +665,13 @@ impl Desks {
                 if y + ROW < inside.y || y > inside.bottom() {
                     continue;
                 }
-                let area = Rect::new(inside.x + LIST_SIDE, y, inside.w - LIST_SIDE * 2.0, ROW);
+                let area = Rect::new(inside.x, y, inside.w, ROW);
                 let spot = Spot::Window(index);
                 let is_on = is_new || self.chosen.is_some_and(|id| !self.off.contains(&(id, row.window)));
-                if !is_new && common.hovered == Some(spot) {
-                    canvas.round(
-                        grid.area(Rect::new(inside.x + LIST_END, y + 1.0, inside.w - LIST_END * 2.0, ROW - 3.0)),
-                        grid.long(ROW_RADIUS),
-                        desk.fill,
-                    );
+                if !is_new {
+                    common.touch(canvas, spot, grid.area(area.inset(-ROW_OUT, 0.0)), grid.long(USUAL.radius), view);
                 }
-                if index + 1 < plan.rows.len() {
-                    let line = grid.area(Rect::new(area.x, area.bottom() - 1.0, area.w, 1.0));
-                    canvas.fill(Rect { y: canvas.snap(line.y), h: 1.0f32.max(1.0 / canvas.scale()), ..line }, desk.line);
-                }
-                let icon = Rect::new(area.x, y + (ROW - 1.0 - ROW_ICON) / 2.0, ROW_ICON, ROW_ICON);
+                let icon = Rect::new(area.x, y + (ROW - ROW_ICON) / 2.0, ROW_ICON, ROW_ICON);
                 let face = sight.and_then(|sight| sight.faces.get(row.window));
                 canvas.faded(grid.area(icon.inset(-2.0, -2.0)), if is_on { 1.0 } else { 0.45 }, |canvas| {
                     let photo = sight.and_then(|sight| sight.icon(row.window, view.state));
@@ -652,21 +680,16 @@ impl Desks {
                 let right = if is_new { area.right() } else { area.right() - TICK - ROW_GAP };
                 let shows = !row.hint.is_empty()
                     && (row.warm || common.hovered == Some(spot) || common.focus == Some(spot) || row.always());
-                let hint = if shows { grid.width(canvas, row.hint, grid.text(ROW_HINT_TEXT)) + ROW_GAP } else { 0.0 };
+                let hint = if shows { grid.width(canvas, row.hint, grid.small()) + ROW_GAP } else { 0.0 };
                 if shows {
-                    let place = Rect::new(right - hint + 4.0, y, hint, ROW - 1.0);
-                    canvas.text(
-                        row.hint,
-                        grid.area(place),
-                        grid.text(ROW_HINT_TEXT),
-                        if row.warm { desk.warm } else { soft(desk) },
-                    );
+                    let place = Rect::new(right - hint + ROW_GAP, y, hint, ROW);
+                    canvas.text(row.hint, grid.area(place), grid.small(), if row.warm { desk.warm } else { desk.ink_soft });
                 }
-                let words = Rect::new(icon.right() + ROW_GAP, y, right - hint - icon.right() - ROW_GAP - 4.0, ROW - 1.0);
-                let ink = if is_on { desk.ink } else { soft(desk) };
-                canvas.text(&row.words, grid.area(words), grid.text(ROW_TEXT), ink);
+                let words = Rect::new(icon.right() + ROW_GAP, y, right - hint - icon.right() - ROW_GAP - 2.0, ROW);
+                let ink = if is_on { desk.ink } else { desk.ink_faint };
+                canvas.text(&row.words, grid.area(words), grid.body(), ink);
                 if !is_new {
-                    let place = Rect::new(area.right() - TICK, y + (ROW - 1.0 - TICK) / 2.0, TICK, TICK);
+                    let place = Rect::new(area.right() - TICK, y + (ROW - TICK) / 2.0, TICK, TICK);
                     tick(canvas, grid.area(place), is_on, desk);
                 }
             }
@@ -674,7 +697,7 @@ impl Desks {
         if plan.push > 0.0 {
             let above = (self.push / 2.0).min(SOFT_END);
             let below = ((plan.push - self.push) / 2.0).min(SOFT_END);
-            canvas.soft_ends(grid.area(inside), grid.long(above), grid.long(below), draw);
+            canvas.soft_ends(grid.area(inside.inset(-ROW_OUT, 0.0)), grid.long(above), grid.long(below), draw);
         } else {
             draw(canvas);
         }
@@ -688,34 +711,25 @@ impl Row {
     }
 }
 
-/// The box in front of a window, with a finer mark than in lists of notes.
+/// The box behind a window, as in all lists of Tsuta.
 fn tick(canvas: &mut Canvas, area: Rect, on: bool, desk: &theme::Desk) {
+    let radius = area.w * 0.3;
     if on {
-        canvas.round(area, area.w * 0.3, desk.mark);
-        sign(canvas, Icon::Check, area.centered(area.w * 0.7, area.h * 0.7), desk.on_mark);
+        canvas.round(area, radius, desk.chosen);
+        sign(canvas, Icon::Check, area.centered(area.w * 0.72, area.h * 0.72), desk.chosen_ink);
     } else {
-        canvas.tick(area, false, desk);
+        canvas.outline(area.inset(0.7, 0.7), radius - 0.7, 1.4, desk.ink_faint);
     }
 }
 
-fn plate_ground(desk: &theme::Desk) -> Color {
-    let ground = if desk.theme.dark { desk.ground.mix(Color::rgb(0), 0.12).alpha(0.58) } else { desk.sheet.alpha(0.62) };
-    ground.fade(LIST_GROUND)
-}
-
-fn rim(desk: &theme::Desk) -> Color {
-    if desk.theme.dark { desk.band.mix(desk.ground, 0.42) } else { desk.sheet }
-}
-
 fn note_style(common: &Common) -> Style {
-    let style = common.grid.bold(NOTE_TEXT);
-    Style { weight: tsuta_ui::canvas::Weight::Medium, ..style }.tracked(-0.03)
+    Style { weight: Weight::Medium, ..common.grid.body() }
 }
 
 fn still_note(canvas: &mut Canvas, words: &str, area: Rect, style: Style, desk: &theme::Desk) {
     let step = style.size * NOTE_LINE;
     if words.is_empty() {
-        canvas.text(say::note_hint(), Rect { h: step, ..area }, Style { size: style.size * 0.8, ..style }, desk.note_soft);
+        canvas.text(say::note_hint(), Rect { h: step, ..area }, style, desk.note_soft);
         return;
     }
     let room = ((area.h + 1.0) / step).floor().max(1.0) as usize;
@@ -762,39 +776,37 @@ pub fn icon_of(
                 Kind::Page => Icon::Page,
                 _ => Icon::Program,
             };
-            sign(canvas, icon, area.inset(area.w * 0.06, area.h * 0.06), soft(desk));
+            sign(canvas, icon, area.inset(area.w * 0.06, area.h * 0.06), desk.ink_soft);
         }
     }
 }
 
-/// The ring, the shadow and the words of a desk in the row. Its picture is a layer above.
+/// The outline and the words of a desk in the row. Its picture is a layer above.
 fn tile(canvas: &mut Canvas, (name, then): &(String, String), common: &Common, view: &View) {
     let (grid, colors) = (common.grid, view.desk);
     let long = |length: f32| grid.long(length);
     let picture = Rect::new(long(AROUND), long(AROUND), long(TILE.0), long(TILE.1));
-    let color = Color::rgb(0x00140E).alpha(0.6);
-    canvas.shade(picture, long(TILE_RADIUS), Shade { down: long(10.0), blur: long(18.0), grow: long(-9.0), color });
-    let edge = long(TILE_RIM);
-    canvas.round(picture.inset(-edge - LINE, -edge - LINE), long(TILE_RADIUS) + edge + LINE, colors.rim);
-    canvas.round(picture.inset(-edge, -edge), long(TILE_RADIUS) + edge, rim(colors));
+    let radius = long(PICTURE_RADIUS);
+    canvas.round(picture, radius, colors.fill_strong);
+    picture_line(canvas, picture, radius, colors);
     let line = |y: f32, height: f32| Rect::new(picture.x, picture.bottom() + long(y), picture.w, long(height));
     let name = if name.is_empty() { say::name_hint() } else { name };
-    canvas.text(name, line(TILE_NAME_GAP, TILE_NAME_LINE), grid.bold(TILE_NAME_TEXT), colors.ink);
-    canvas.text(then, line(TILE_NAME_GAP + TILE_NAME_LINE, TILE_TIME_LINE), grid.text(TILE_TIME_TEXT), soft(colors));
+    canvas.text(name, line(TILE_NAME_GAP, TILE_NAME_LINE), grid.strong(), colors.ink);
+    canvas.text(then, line(TILE_NAME_GAP + TILE_NAME_LINE, TILE_TIME_LINE), grid.small(), colors.ink_soft);
 }
 
 fn pill(common: &Common, canvas: &mut Canvas, words: &str) -> Rect {
     let grid = common.grid;
-    let width = canvas.width(words, grid.medium(MESSAGE.text))
+    let width = canvas.width(words, grid.label(MESSAGE.text))
         + undo_width(common, canvas)
-        + grid.long(MESSAGE.side + LARGE_GAP + MESSAGE_EDGE)
+        + grid.long(MESSAGE.side * 2.0 + MESSAGE_EDGE)
         + 4.0;
-    let middle = grid.point(BIG.center().x, BIG.bottom() - MESSAGE.height - 4.0);
+    let middle = grid.point(BIG.center().x, BIG.bottom() - MESSAGE.height - 12.0);
     Rect::new(middle.x - width / 2.0, middle.y, width, grid.long(MESSAGE.height))
 }
 
 fn undo_width(common: &Common, canvas: &mut Canvas) -> f32 {
-    canvas.width(say::undo(), common.grid.bold(USUAL.text)) + common.grid.long(SMALL.side * 2.0)
+    canvas.width(say::undo(), common.grid.label(MESSAGE.text)) + common.grid.long(USUAL.side * 2.0)
 }
 
 fn undo_in(common: &Common, canvas: &mut Canvas, pill: Rect) -> Rect {
@@ -816,7 +828,8 @@ fn present(state: &State) -> Sight {
     let mut faces: Vec<Face> = open_windows(state).into_iter().map(face).collect();
     let drawn = faces::scattered(&mut faces, 4);
     let boards = vec![faces::Board { size: (1600.0, 900.0), area: Rect::new(0.0, 0.0, 1600.0, 900.0) }];
-    Sight::new(faces, drawn, boards, scene_of(state.now.date), state.now)
+    let scene = if state.dark { Scene::Crossing } else { Scene::Hill };
+    Sight::new(faces, drawn, boards, scene, state.now)
 }
 
 fn title_of(app: &crate::state::App, window: &crate::state::Open) -> String {
@@ -826,30 +839,14 @@ fn title_of(app: &crate::state::App, window: &crate::state::Open) -> String {
 
 impl Half for Desks {
     fn layers(&mut self, common: &mut Common, cx: &mut Cx) {
-        let (grid, desk) = (common.grid, cx.desk);
+        let grid = common.grid;
         (self.big, self.shown, self.ground, self.pill) = (None, None, None, None);
+        self.lens = None;
         self.pieces.clear();
         self.tiles.clear();
         self.old.clear();
-        common.pictures.shape(Size::Large, Shape { width: grid.long(BIG.w), radius: grid.long(BIG_RADIUS), apart: true });
-        common.pictures.shape(Size::Tile, Shape { width: grid.long(TILE.0), radius: grid.long(TILE_RADIUS), apart: false });
-
-        // Soft colours need few pixels.
-        const COARSE: f32 = 8.0;
-        let (width, height) = (cx.area.w / COARSE, cx.area.h / COARSE);
-        let dim = cx.stage.painted(cx.canvas, width, height, |canvas| {
-            let area = Rect::new(0.0, 0.0, width, height);
-            if desk.theme.dark {
-                let shade = desk.ground.mix(Color::rgb(0), 0.42);
-                let stops = [(0.0, shade.alpha(GLASS_DARK.0)), (1.0, shade.alpha(GLASS_DARK.1))];
-                canvas.blend(area, 0.0, Point::default(), Point { x: 0.0, y: height }, &stops);
-            } else {
-                canvas.fill(area, desk.ground.alpha(GLASS_LIGHT));
-            }
-        });
-        dim.turn_about(Point::default());
-        dim.scale_to(COARSE, Motion::AT_ONCE);
-        common.add_under(&dim);
+        common.pictures.shape(Size::Large, Shape { width: grid.long(BIG.w), radius: grid.long(PICTURE_RADIUS), apart: true });
+        common.pictures.shape(Size::Tile, Shape { width: grid.long(TILE.0), radius: grid.long(PICTURE_RADIUS), apart: false });
 
         let ground = cx.stage.group();
         common.add_over(&ground);
@@ -858,7 +855,7 @@ impl Half for Desks {
         let edge = grid.long(AROUND);
         strip.size_to(
             grid.long(COLUMNS as f32 * TILE_STEP - TILE_GAP + AROUND * 2.0),
-            grid.long(TILE.1 + AROUND + TILE_WORDS + 8.0),
+            grid.long(TILE.1 + AROUND + TILE_WORDS + 2.0),
             Motion::AT_ONCE,
         );
         strip.cut_to([0.0; 4], Motion::AT_ONCE);
@@ -866,37 +863,19 @@ impl Half for Desks {
         strip.move_to(Point { x: corner.x - edge, y: corner.y - edge }, Motion::AT_ONCE);
         let rail = cx.stage.group();
         strip.add(&rail);
-        let mark = cx.stage.painted(cx.canvas, grid.long(TILE.0 + AROUND * 2.0), grid.long(TILE.1 + AROUND * 2.0), |canvas| {
-            let picture = Rect::new(edge, edge, grid.long(TILE.0), grid.long(TILE.1));
-            let thick = grid.long(TILE_MARK);
-            canvas.outline(picture.inset(-thick, -thick), grid.long(TILE_RADIUS) + thick, thick, desk.mark);
-        });
-        common.add_over(&strip);
-        rail.add(&mark);
         rail.move_to(Point { x: -grid.long(self.first as f32 * TILE_STEP), y: 0.0 }, Motion::AT_ONCE);
-        (self.rail, self.mark) = (Some(rail), Some(mark));
-
-        let room = grid.long(10.0);
-        let bin = cx.stage.painted(cx.canvas, grid.long(BIN) + room * 2.0, grid.long(BIN) + room * 2.0, |canvas| {
-            let area = Rect::new(room, room, grid.long(BIN), grid.long(BIN));
-            floating(canvas, area, grid.long(SMALL.radius), desk);
-            sign(canvas, Icon::Trash, area.centered(area.w * 0.57, area.h * 0.57), desk.ink);
-        });
-        bin.fade_to(0.0, Motion::AT_ONCE);
-        common.add_over(&bin);
-        self.bin = Some(bin);
+        common.add_over(&strip);
+        self.rail = Some(rail);
+        (self.mark, self.bin) = (None, None);
         self.renew(common, cx);
-        // Nothing slides when the screen opens.
-        if let (Some(mark), Some(index)) = (&self.mark, self.list(cx.state).iter().position(|desk| Some(desk.id) == self.chosen))
-        {
-            mark.move_to(Point { x: grid.long(index as f32 * TILE_STEP), y: 0.0 }, Motion::AT_ONCE);
-        }
     }
 
     fn opened(&mut self, common: &mut Common, cx: &mut Cx) {
-        if self.laying.take().is_some() {
-            // It was opened again while the desk was being laid out.
-            self.shown = None;
+        self.laying = None;
+        if let Some(lens) = self.lens.take() {
+            // The picture has grown out of its place, a new one takes it.
+            common.take_away(&lens);
+            (self.big, self.shown) = (None, None);
         }
         if matches!(self.writing, Writing::Nothing) {
             self.push = 0.0;
@@ -967,13 +946,13 @@ impl Half for Desks {
             }
             let area = pill(common, canvas, &say::removed(&name));
             let undo = undo_in(common, canvas, area);
-            common.put(Spot::Undo, undo, grid.long(BARE.radius), format!("{}, {}", say::undo(), name), Role::Button);
+            common.put(Spot::Undo, undo, grid.long(MESSAGE.radius - 2.0), format!("{}, {}", say::undo(), name), Role::Button);
         }
 
-        let width = grid.width(canvas, say::whole_day(), grid.bold(BARE.text)) + BARE.side * 2.0 + WHEN_ICON + ICON_GAP;
-        let today = grid.area(Rect::new(SIDE.right() + BARE.side - width, SIDE.y, width, BARE.height));
-        common.put(Spot::Today, today, grid.long(BARE.radius), say::whole_day(), Role::Button);
-
+        if !is_empty && !is_new {
+            let save = Look::new(say::put_away()).with(Icon::Plus);
+            common.add_before(canvas, Spot::Save, (RIGHT, HEAD - USUAL.height / 2.0), save);
+        }
         if !is_empty {
             let title = match &self.writing {
                 Writing::Name(_, name) | Writing::New { name, .. } => Role::Field(name.text().to_owned()),
@@ -981,7 +960,7 @@ impl Half for Desks {
             };
             let name = self.desk(state).map_or(String::new(), |desk| desk.name.clone());
             let words = if title == Role::Button { format!("{name}, {}", say::name()) } else { say::name_hint().to_owned() };
-            common.put(Spot::Title, grid.area(TITLE), grid.long(ROW_RADIUS), words, title);
+            common.put(Spot::Title, grid.area(TITLE), grid.long(USUAL.radius), words, title);
 
             let note = match &self.writing {
                 Writing::Note(_, note) | Writing::New { note, .. } => note.field.text().to_owned(),
@@ -991,79 +970,74 @@ impl Half for Desks {
             let step = style.size * NOTE_LINE / grid.part;
             let lines = wrapped(canvas, &note, grid.long(NOTE_WIDTH) - 4.0, style).len();
             let room = BUTTONS - LIST_GAP - NOTE;
-            let least = LIST_GAP + LIST_END * 2.0 + ROW * plan.rows.len().min(3) as f32;
-            let most = ((room - least - NOTE_FIRST - NOTE_BELOW) / step).floor().max(1.0) as usize;
+            let least = LIST_GAP + ROW * plan.rows.len().min(5) as f32;
+            let most = (((room - least - NOTE_TOP * 2.0) / step).floor().max(1.0) as usize).max(NOTE_LINES);
             let writes = matches!(self.writing, Writing::Note(..) | Writing::New { .. });
             let lines = lines.max(if writes { 2 } else { 1 }).min(most) as f32;
-            plan.slip = Rect::new(SIDE.x, NOTE, SIDE.w, NOTE_FIRST + lines * step + NOTE_BELOW);
-            plan.note = Rect::new(SIDE.x + NOTE_SIDE, NOTE + NOTE_FIRST, NOTE_WIDTH, lines * step);
+            plan.slip = Rect::new(SIDE.x, NOTE, SIDE.w, NOTE_TOP * 2.0 + lines * step);
+            plan.note = Rect::new(SIDE.x + NOTE_SIDE, NOTE + NOTE_TOP, NOTE_WIDTH, lines * step);
             let role = if writes { Role::Field(note.clone()) } else { Role::Button };
             let words = if note.is_empty() { say::write_note().to_owned() } else { format!("{}, {note}", say::note()) };
             common.put(Spot::Note, grid.area(plan.slip), grid.long(NOTE_RADIUS), words, role);
         }
 
-        let top = if is_empty { TITLE.bottom() + EMPTY_HEIGHT } else { plan.slip.bottom() + LIST_GAP };
-        let whole = LIST_END * 2.0 + ROW * plan.rows.len() as f32;
+        let top = if is_empty {
+            {
+                let lines = (grid.width(canvas, say::no_desk_more(), grid.fact()) / SIDE.w).ceil().clamp(1.0, 2.0);
+                TITLE.bottom() + EMPTY_LINE * lines + LIST_GAP * 1.5
+            }
+        } else {
+            plan.slip.bottom() + LIST_GAP
+        };
+        let whole = ROW * plan.rows.len() as f32;
         let height = whole.min(BUTTONS - LIST_GAP - top);
         plan.list = Rect::new(SIDE.x, top, SIDE.w, height);
         plan.push = (whole - height).max(0.0);
         self.push = self.push.clamp(0.0, plan.push);
         if !is_new && !is_empty {
             for (index, row) in plan.rows.iter().enumerate() {
-                let y = top + LIST_END + index as f32 * ROW - self.push;
-                let area = Rect::new(SIDE.x + LIST_END, y, SIDE.w - LIST_END * 2.0, ROW).overlap(plan.list.inset(0.0, LIST_END));
+                let y = top + index as f32 * ROW - self.push;
+                let wide = plan.list.inset(-ROW_OUT, 0.0);
+                let area = Rect::new(wide.x, y, wide.w, ROW).overlap(wide);
                 if area.h > 12.0 {
                     let is_on = self.chosen.is_some_and(|id| !self.off.contains(&(id, row.window)));
                     let name = format!("{}, {}", row.words, row.hint);
-                    common.put(Spot::Window(index), grid.area(area), grid.long(ROW_RADIUS), name, Role::Switch(is_on));
+                    common.put(Spot::Window(index), grid.area(area), grid.long(USUAL.radius), name, Role::Switch(is_on));
                 }
             }
         }
 
-        let style = grid.bold(LARGE.text);
         let mut x = SIDE.x;
-        let mut button = |common: &mut Common, canvas: &mut Canvas, spot: Spot, words: &str| {
-            let width = grid.width(canvas, words, style) + LARGE.side * 2.0;
-            common.put(spot, grid.area(Rect::new(x, BUTTONS, width, LARGE.height)), grid.long(LARGE.radius), words, Role::Button);
-            x += width + LARGE_GAP;
-        };
-        if is_new {
-            button(common, canvas, Spot::Keep, say::keep());
-            button(common, canvas, Spot::NeverMind, say::never_mind());
-        } else if is_empty {
-            button(common, canvas, Spot::New, say::put_away());
-        } else {
-            button(common, canvas, Spot::LayOut, &say::lay_out_some(self.ticked(state).len(), plan.rows.len()));
-            button(common, canvas, Spot::EditNote, self.note_button(state));
-        }
+        self.buttons(state, |spot, look| x += common.add(canvas, spot, (x, BUTTONS), look) + USUAL_GAP);
 
         let tile = |column: usize| Rect::new(BIG.x + column as f32 * TILE_STEP, TILES, TILE.0, TILE.1);
         for (index, desk) in self.list(state).iter().enumerate().skip(self.first).take(COLUMNS) {
             let area = tile(index - self.first);
-            let bin = Rect::new(area.right() - BIN - 8.0, area.y + 8.0, BIN, BIN);
+            let bin = Rect::new(area.right() - BIN - 6.0, area.y + 6.0, BIN, BIN);
             let name = format!("{}, {}", desk.name, say::remove());
-            common.put(Spot::Remove(index), grid.area(bin), grid.long(SMALL.radius), name, Role::Button);
+            common.put(Spot::Remove(index), grid.area(bin), grid.long(TILE_MARK * 3.0), name, Role::Button);
             let name = format!("{}, {}", desk.name, say::when_short(when::moment((desk.id / 1000) as i64), state.now.date));
             let area = Rect { h: area.h + TILE_WORDS, ..area };
             common.put(
                 Spot::Tile(index),
                 grid.area(area),
-                grid.long(TILE_RADIUS),
+                grid.long(PICTURE_RADIUS),
                 name,
                 Role::Entry(Some(desk.id) == self.chosen),
             );
         }
         plan.plus = tile(plan.tiles.min(COLUMNS));
         let area = Rect { h: TILE.1 + TILE_WORDS, ..plan.plus };
-        common.put(Spot::New, grid.area(area), grid.long(TILE_RADIUS), say::put_away(), Role::Button);
-        let (middle, edge) = (TILES + TILE.1 / 2.0, ((DESKS_SIDE - ARROW) / 2.0).max(0.0));
-        if self.first > 0 {
-            let area = Rect::new(edge, middle - ARROW / 2.0, ARROW, ARROW);
-            common.put(Spot::Newer, grid.area(area), grid.long(USUAL.radius), say::earlier_desks(), Role::Button);
-        }
-        if self.first + COLUMNS < plan.tiles {
-            let area = Rect::new(WINDOW.0 - edge - ARROW, middle - ARROW / 2.0, ARROW, ARROW);
-            common.put(Spot::Older, grid.area(area), grid.long(USUAL.radius), say::later_desks(), Role::Button);
+        common.put(Spot::New, grid.area(area), grid.long(PICTURE_RADIUS), say::new_desk(), Role::Button);
+        // The arrows stand in the edges beside the row.
+        for (spot, x, name, shows) in [
+            (Spot::Newer, 0.0, say::earlier_desks(), self.first > 0),
+            (Spot::Older, RIGHT, say::later_desks(), self.first + COLUMNS < plan.tiles),
+        ] {
+            if shows {
+                let area = Rect::new(x, TILES, SIDE_EDGE, TILE.1).inset(1.0, 0.0);
+                common.put(spot, grid.area(area), grid.long(TILE_MARK * 3.0), name, Role::Button);
+            }
         }
         self.plan = plan;
     }
@@ -1071,47 +1045,50 @@ impl Half for Desks {
     fn paint(&mut self, common: &mut Common, canvas: &mut Canvas, area: Rect, view: &View) {
         let (grid, desk) = (common.grid, view.desk);
         let is_near = |part: Rect| !grid.area(part).overlap(area).is_empty();
-        if is_near(BIG.inset(-60.0, -60.0)) {
-            let picture = grid.area(BIG);
-            let (radius, edge) = (grid.long(BIG_RADIUS), grid.long(BIG_RIM));
-            let color = if desk.theme.dark { Color::rgb(0).alpha(0.8) } else { Color::rgb(0x143C2C).alpha(0.5) };
-            let shade = Shade { down: grid.long(34.0), blur: grid.long(72.0), grow: grid.long(-20.0), color };
-            canvas.shade(picture, radius, shade);
-            canvas.round(picture.inset(-edge - LINE, -edge - LINE), radius + edge + LINE, desk.rim);
-            canvas.round(picture.inset(-edge, -edge), radius + edge, rim(desk));
-            canvas.round(picture, radius, desk.fill_strong);
+        if is_near(Rect::new(SIDE.x, 0.0, SIDE.w, TOP)) {
+            common.button(canvas, Spot::Save, Look::new(say::put_away()).with(Icon::Plus), view);
         }
-        if is_near(Rect::new(SIDE.x - 30.0, SIDE.y - 10.0, SIDE.w + 60.0, SIDE.h + 20.0)) {
+        if is_near(BIG.inset(-2.0, -2.0)) {
+            let (picture, radius) = (grid.area(BIG), grid.long(PICTURE_RADIUS));
+            canvas.round(picture, radius, desk.fill_strong);
+            picture_line(canvas, picture, radius, desk);
+        }
+        if is_near(SIDE.inset(-ROW_OUT, -2.0)) {
             self.paint_side(common, canvas, view);
         }
         let plus = self.plan.plus;
         if is_near(Rect { h: TILE.1 + TILE_WORDS, ..plus }.inset(-4.0, -4.0)) {
             let place = grid.area(plus);
-            let is_on = common.hovered == Some(Spot::New) || self.is_new();
-            canvas.round(place, grid.long(TILE_RADIUS), plate_ground(desk));
-            if is_on {
-                canvas.round(place, grid.long(TILE_RADIUS), desk.fill);
+            let radius = grid.long(PICTURE_RADIUS);
+            canvas.round(place, radius, desk.theme.hover);
+            common.touch(canvas, Spot::New, place, radius, view);
+            if self.is_new() {
+                canvas.outline(place.inset(-1.0, -1.0), radius + 1.0, TILE_MARK, desk.accent);
+            } else {
+                picture_line(canvas, place, radius, desk);
             }
-            canvas.outline(place, grid.long(TILE_RADIUS), if self.is_new() { PLUS_RIM * 1.9 } else { PLUS_RIM }, desk.mark);
-            sign(canvas, Icon::Plus, place.centered(grid.long(PLUS), grid.long(PLUS)), desk.mark);
+            let is_on = common.hovered == Some(Spot::New) || self.is_new();
+            let ink = if is_on { desk.ink } else { desk.ink_soft };
+            sign(canvas, Icon::Plus, place.centered(grid.long(PLUS), grid.long(PLUS)), ink);
             let line = |y: f32, height: f32| grid.area(Rect::new(plus.x, plus.bottom() + y, plus.w, height));
-            canvas.text(say::put_away(), line(TILE_NAME_GAP, TILE_NAME_LINE), grid.bold(TILE_NAME_TEXT), desk.ink);
+            canvas.text(say::new_desk(), line(TILE_NAME_GAP, TILE_NAME_LINE), grid.strong(), desk.ink);
             let count = open_windows(view.state).len();
             canvas.text(
                 &say::open_windows(count),
                 line(TILE_NAME_GAP + TILE_NAME_LINE, TILE_TIME_LINE),
-                grid.text(TILE_TIME_TEXT),
-                soft(desk),
+                grid.small(),
+                desk.ink_soft,
             );
         }
-        common.button(canvas, Spot::Newer, "", Look::new(grid.bold(USUAL.text)).with(Icon::Back, ARROW / 2.0), view);
-        common.button(canvas, Spot::Older, "", Look::new(grid.bold(USUAL.text)).with(Icon::Forward, ARROW / 2.0), view);
+        if is_near(Rect::new(0.0, TILES, WINDOW.0, TILE.1)) {
+            common.small_button(canvas, Spot::Newer, Icon::Left, ARROW, view);
+            common.small_button(canvas, Spot::Older, Icon::Right, ARROW, view);
+        }
     }
 
     fn press(&mut self, spot: Spot, common: &mut Common, cx: &mut Cx) {
         match spot {
-            Spot::Today => cx.send(Command::Open(Screen::Resume, Part::Day)),
-            Spot::Title if matches!(self.writing, Writing::Nothing) => self.write_name(common, cx),
+            Spot::Title | Spot::Rename if matches!(self.writing, Writing::Nothing) => self.write_name(common, cx),
             Spot::Note if matches!(self.writing, Writing::Nothing) => self.write_note(common, cx),
             Spot::Window(row) => self.toggle(row, common, cx),
             Spot::LayOut => self.lay_out(common, cx),
@@ -1119,14 +1096,14 @@ impl Half for Desks {
                 self.save(cx);
                 cx.orders.repaint();
             }
-            Spot::EditNote => self.write_note(common, cx),
+            Spot::Delete => self.chosen.into_iter().for_each(|id| self.remove(id, common, cx)),
             Spot::Tile(index) => self.choose(index, common, cx),
             Spot::Remove(index) => {
                 if let Some(id) = self.list(cx.state).get(index).map(|desk| desk.id) {
                     self.remove(id, common, cx);
                 }
             }
-            Spot::New if !self.is_new() => self.begin(common, cx),
+            Spot::New | Spot::Save if !self.is_new() => self.begin(common, cx),
             Spot::Newer => {
                 self.first = self.first.saturating_sub(COLUMNS);
                 self.renew(common, cx);
@@ -1216,7 +1193,7 @@ impl Half for Desks {
             let before = self.push;
             self.push = (self.push - by * ROW).clamp(0.0, self.plan.push);
             if self.push != before {
-                cx.orders.repaint_area(grid.area(self.plan.list));
+                cx.orders.repaint_area(grid.area(self.plan.list.inset(-ROW_OUT, 0.0)));
             }
         } else if at.y > grid.point(0.0, TILES - 20.0).y {
             let most = self.plan.tiles.saturating_sub(COLUMNS);
@@ -1304,12 +1281,12 @@ impl Half for Desks {
                 };
                 // The row comes into sight before the outline goes there.
                 let top = next as f32 * ROW;
-                let height = self.plan.list.h - LIST_END * 2.0;
+                let height = self.plan.list.h;
                 self.push = self.push.min(top).max(top + ROW - height).clamp(0.0, self.plan.push);
                 self.arrange_again(common, cx);
                 common.focus = Some(Spot::Window(next));
                 common.show_focus(cx);
-                cx.orders.repaint_area(common.grid.area(self.plan.list));
+                cx.orders.repaint_area(common.grid.area(self.plan.list.inset(-ROW_OUT, 0.0)));
             }
             Key::Enter if common.focus.is_none() && count > 0 => self.lay_out(common, cx),
             Key::Delete => {
@@ -1335,7 +1312,7 @@ impl Half for Desks {
     }
 
     fn edited(&mut self, common: &mut Common, cx: &mut Cx) {
-        cx.orders.repaint_area(common.grid.area(SIDE.inset(-16.0, -8.0)));
+        cx.orders.repaint_area(common.grid.area(SIDE.inset(-ROW_OUT, -2.0)));
     }
 
     fn changed(&mut self, what: What, common: &mut Common, cx: &mut Cx) {
@@ -1411,7 +1388,7 @@ impl Half for Desks {
 
 impl Desks {
     fn arrange_again(&mut self, common: &mut Common, cx: &mut Cx) {
-        common.places.clear();
+        common.begin(cx.canvas, &cx.view);
         self.arrange(common, cx.canvas, &cx.view);
     }
 }
