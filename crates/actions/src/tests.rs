@@ -415,6 +415,8 @@ fn changed_copy_is_not_undone() {
         .success(copy(&source, &tmp.0), None)
         .results
         .remove(0);
+    // The copy has the time of its source, and the clock of files moves in steps of 16 ms.
+    std::thread::sleep(std::time::Duration::from_millis(50));
     fs::write(&duplicate, b"peach").unwrap();
     let result = client.finish(client.actions.undo_latest().unwrap(), None);
     assert_eq!(result.failures[0].reason, Reason::InUse);
