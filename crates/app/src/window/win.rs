@@ -6,6 +6,7 @@ use trellis_actions::api::ActionId;
 use tsuta_shell::workspace::link::{self, FromTrellis, LinkToWin, ToTrellis, TrellisWindow};
 
 pub(super) const MAIL: u32 = WM_APP + 8;
+pub(super) const QUIT_ALL: u32 = WM_APP + 10;
 
 pub(super) struct Desk {
     pub windows: Vec<Rc<Window>>,
@@ -14,6 +15,8 @@ pub(super) struct Desk {
     outgoing: Option<Sender<FromTrellis>>,
     joined: bool,
     again: bool,
+    /// Trellis was asked to end, so its open questions end with it. Closing a window leaves them alone.
+    ending: bool,
     front: HWND,
 }
 
@@ -21,7 +24,8 @@ impl Desk {
     pub fn new(window: Rc<Window>, enabled: bool) -> Self {
         let here = if enabled { link::here_message() } else { 0 };
         let front = window.handle;
-        Self { windows: vec![window], here, incoming: None, outgoing: None, joined: false, again: false, front }
+        let (joined, again, ending) = (false, false, false);
+        Self { windows: vec![window], here, incoming: None, outgoing: None, joined, again, ending, front }
     }
 
     pub fn call(&mut self) {
@@ -200,6 +204,13 @@ impl Desk {
     }
 
     pub fn dispatch(&mut self, message: &MSG) -> bool {
+        if message.message == QUIT_ALL && message.hwnd == HWND::default() {
+            self.ending = true;
+            for window in &self.windows {
+                window.quit();
+            }
+            return true;
+        }
         if message.message == MAIL {
             self.receive();
             return true;
@@ -215,6 +226,7 @@ impl Desk {
         }
         false
     }
+
     pub fn after(&mut self) {
         if self.windows.len() > 1 {
             // Only one store writes tags. Siblings begin with the same revision and
@@ -239,6 +251,9 @@ impl Desk {
             }
         }
         self.windows.retain(|window| !window.closing.get());
+        if self.ending && self.windows.is_empty() {
+            questions::cancel_all();
+        }
         if self.windows.len() > 1 {
             let handle = unsafe { GetActiveWindow() };
             if self.windows.iter().any(|w| w.handle == handle) {
