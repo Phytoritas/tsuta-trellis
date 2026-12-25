@@ -6919,8 +6919,19 @@ the following restrictions:
 
 ## SIL Open Font License 1.1
 
+Tsuta Win embeds these fonts. The downloads include both original notices in the licenses folder.
+
 - Tsuta Sans KR, made from [Pretendard](https://github.com/orioncactus/pretendard). Copyright (c) 2021, Kil Hyung-jin, with Reserved Font Name Pretendard.
 - [Song Myung](https://github.com/google/fonts/tree/main/ofl/songmyung), reduced to the letters of the headings. Copyright 2018 The SongMyung Project Authors.
+
+The project page distributes its own font subsets. Each notice is in [site/src/fonts](https://github.com/Phytoritas/tsuta-win/tree/main/site/src/fonts).
+
+- Alegreya Sans. Copyright 2013 The Alegreya Sans Project Authors.
+- Asta Sans. Copyright 2024 The Asta Sans Project Authors.
+- Courier Prime. Copyright 2015 The Courier Prime Project Authors.
+- Shippori Mincho. Copyright 2021 The Shippori Mincho Project Authors.
+- Song Myung. Copyright 2018 The SongMyung Project Authors.
+- Young Serif. Copyright 2023 The Young Serif Project Authors.
 
 ~~~text
 SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
