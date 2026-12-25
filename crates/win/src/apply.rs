@@ -64,6 +64,10 @@ impl State {
                 self.settings.gauges = *on;
                 return Some(What::Settings);
             }
+            Command::Instead(on) => {
+                self.settings.instead = *on;
+                return Some(What::Settings);
+            }
             Command::City(city) => {
                 self.settings.city = city.clone();
                 self.weather = None;

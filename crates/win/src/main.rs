@@ -2,18 +2,20 @@
 
 use std::process::ExitCode;
 use tsuta_shell::bars::{BarOptions, Mode, watch_taskbar_if_asked};
+use tsuta_shell::startup::Startup;
 use tsuta_shell::windows::serve_looks;
 use tsuta_ui::desk::BAR_HEIGHT;
-use tsuta_win::engines::Engines;
+use tsuta_win::engines::{Engines, PROGRAM};
 use tsuta_win::host::{Host, Only, Options, Stand, is_running};
 use tsuta_win::settings;
 
 /// tsuta-win.exe [--trial [--edge top|bottom] | --appbar | --replace-bar] [--monitor number] [--no-keys]
-/// tsuta-win.exe --quit
+/// tsuta-win.exe --quit | --forget
 ///
 /// A trial bar lies above the other windows and changes nothing of Windows. It is the usual way as long as
-/// TaskbarGlass runs or TSUTA_HOME is set. Monitors count from 1. The program ends with 2 when another one runs for the same folder,
-/// and with 3 when Windows did not let it start.
+/// TaskbarGlass runs or TSUTA_HOME is set. Monitors count from 1. The program ends with 2 when another one runs
+/// for the same folder, and with 3 when Windows did not let it start. With --forget it only takes back what
+/// Windows knows about it, before it is removed.
 fn main() -> ExitCode {
     // The same program also reads foreign documents, looks up icons and brings the taskbar back, each in a process of its own.
     if trellis_files::serve_pages() || serve_looks() || watch_taskbar_if_asked() {
@@ -24,6 +26,10 @@ fn main() -> ExitCode {
     trellis_files::keep_shell_apart();
     let value = |name: &str| given.iter().position(|word| word == name).and_then(|place| given.get(place + 1));
     let home = settings::home();
+    if has("--forget") {
+        let forgotten = Startup::of_this(PROGRAM).is_none_or(|startup| startup.forget().is_ok());
+        return if forgotten { ExitCode::SUCCESS } else { ExitCode::from(1) };
+    }
     if has("--quit") {
         return if Only::end_the_other(&home) { ExitCode::SUCCESS } else { ExitCode::from(1) };
     }

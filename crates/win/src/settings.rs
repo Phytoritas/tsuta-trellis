@@ -31,6 +31,8 @@ pub struct Settings {
     /// Bars with windows, clock and bell on the other monitors.
     pub slim_bars: bool,
     pub record_day: bool,
+    /// The taskbar of Windows is hidden as long as this program runs.
+    pub instead: bool,
     /// None until something was changed.
     pub scenery: Option<Scenery>,
 }
@@ -44,6 +46,7 @@ impl Default for Settings {
             gauges: true,
             slim_bars: true,
             record_day: false,
+            instead: false,
             scenery: None,
         }
     }

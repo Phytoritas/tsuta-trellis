@@ -1129,6 +1129,13 @@ pub fn own_menu(state: &State) -> Menu {
         theme(words::follow(), ThemeChoice::Follow),
         theme(words::light(), ThemeChoice::Light),
         theme(words::dark(), ThemeChoice::Dark),
+    ];
+    if let Some(starts) = state.starts {
+        let instead = state.settings.instead;
+        items.push(Entry::new(words::with_windows(), None, Command::StartWithWindows(!starts)).ticked(starts).apart());
+        items.push(Entry::new(words::instead(), None, Command::Instead(!instead)).ticked(instead));
+    }
+    items.extend([
         Entry::new(words::gauges(), None, Command::Gauges(!state.settings.gauges)).ticked(state.settings.gauges).apart(),
         Entry::new(words::share(), None, Command::Share(!share)).ticked(share),
         Entry::new(words::drawer(), None, Command::Open(Screen::Drawer, Part::Usual)).apart(),
@@ -1136,7 +1143,7 @@ pub fn own_menu(state: &State) -> Menu {
         Entry::new(words::recent_deeds(), None, Command::ShowMoment(crate::moments::Moment::Deeds)),
         Entry::new(words::tidy(), Some(Icon::Desktops), Command::Open(Screen::Tidy, Part::Usual)).apart(),
         Entry::new(words::pick_city(), Some(Icon::Sunny), Command::Menu(city_menu(state))),
-    ];
+    ]);
     for running in &state.moments.works {
         items.push(Entry::new(&running.work.title, None, Command::ShowMoment(crate::moments::Moment::Work(running.id))));
     }

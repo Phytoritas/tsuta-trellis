@@ -12,6 +12,7 @@ mod monitors;
 mod picture;
 mod pump;
 mod services;
+pub mod startup;
 mod store;
 pub mod system;
 mod text;

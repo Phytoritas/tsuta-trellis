@@ -19,7 +19,8 @@ use trellis_files::Files;
 use trellis_files::api::{FilesEvent, PageKey, Picture, Preview, PreviewBody, PreviewId, Thumbnail};
 use tsuta_audio::Player;
 use tsuta_index::{Apps, Ask, Date, Finder, Folders, local_now};
-use tsuta_shell::bars::BarChange;
+use tsuta_shell::bars::{BarChange, Mode};
+use tsuta_shell::startup::Startup;
 use tsuta_shell::system::clipboard::{self, Content};
 use tsuta_shell::system::load::{CardMeter, LoadState, LoadWatch};
 use tsuta_shell::system::media::{MediaChange, Progress, Track};
@@ -37,6 +38,9 @@ use windows::Win32::System::Threading::GetSystemTimes;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SW_SHOWNORMAL};
 use windows::core::{HSTRING, PCWSTR, w};
+
+/// The name in the list of the programs that start with Windows.
+pub const PROGRAM: &str = "Tsuta Win";
 
 /// How often processor and memory are looked at while nobody points at the rings. It costs a few microseconds.
 const LOAD_EVERY: Duration = Duration::from_secs(20);
@@ -178,6 +182,8 @@ pub struct Engines {
     /// Somebody could see a prompt when news came last.
     present: bool,
     keeps_room: bool,
+    /// None while the program is only tried.
+    startup: Option<Startup>,
 }
 
 impl Engines {
@@ -187,7 +193,7 @@ impl Engines {
         window: HWND,
         message: u32,
         home: &Path,
-        options: Options,
+        mut options: Options,
         keeps_room: bool,
     ) -> std::io::Result<(Engines, State)> {
         std::fs::create_dir_all(home)?;
@@ -197,6 +203,12 @@ impl Engines {
         let own = post.clone();
         let (mut kept, settings, notes) = Kept::open(home, move || own.put(News::NotSaved));
         let mut state = State::new(local_now(), settings, notes);
+        let startup = if keeps_room { Startup::of_this(PROGRAM) } else { None };
+        state.starts = startup.as_ref().map(Startup::is_on);
+        match options.bars.mode {
+            Mode::Beside if state.settings.instead => options.bars.mode = Mode::Instead,
+            mode => state.settings.instead = mode == Mode::Instead,
+        }
         state.moments.folders = kept.download_folders();
         let pins = Pins::open(home);
         let (errands, waiting) = channel::<Errand>();
@@ -254,6 +266,7 @@ impl Engines {
             hushed: false,
             present: true,
             keeps_room,
+            startup,
         };
         state.day.recording = state.settings.record_day;
         engines.list_apps(&mut state);
@@ -666,6 +679,10 @@ impl Engines {
                 }
                 reply.change(What::Desks);
             }
+            Event::Bars(BarChange::TaskbarStays) => {
+                state.settings.instead = false;
+                reply.say(words::taskbar_stays());
+            }
             Event::Bars(change) => self.bars.push(change),
             Event::Received(file) => {
                 state.moments.offer(file);
@@ -914,6 +931,9 @@ impl Engine for Engines {
         if self.keeps_room {
             self.shell.start(Service::Bars);
         }
+        if let Some(startup) = &self.startup {
+            startup.make_known();
+        }
         SERVICES.into_iter().for_each(|service| self.shell.start(service));
         if let Some(windows) = self.shell.windows() {
             windows.follow_titles(false);
@@ -1144,6 +1164,19 @@ impl Engine for Engines {
                 self.watched = on;
                 self.watch = if on { self.shell.load().watch().ok() } else { None };
             }
+            Command::StartWithWindows(on) => {
+                if let Some(startup) = &self.startup {
+                    if startup.set(on).is_err() {
+                        reply.say(words::startup_failed());
+                    }
+                    state.starts = Some(startup.is_on());
+                }
+            }
+            Command::Instead(on) => {
+                if let Some(bars) = self.shell.bars() {
+                    bars.set_mode(if on { Mode::Instead } else { Mode::Beside });
+                }
+            }
             _ => {}
         }
         if reply.changed.iter().any(|what| matches!(what, What::Settings | What::Weather | What::Scenery | What::Day)) {
@@ -1185,6 +1218,8 @@ impl Engine for Engines {
         if state.weather != before {
             reply.change(What::Weather);
         }
+        // The task manager can switch it off as well.
+        state.starts = self.startup.as_ref().map(Startup::is_on);
         reply
     }
 
@@ -1444,10 +1479,14 @@ mod tests {
         assert_eq!(reply.changed, [What::Notes]);
         assert!(matches!(&reply.commands[..], [Command::Say(_)]));
         engines.carry_out(&mut state, Command::Gauges(false));
+        engines.carry_out(&mut state, Command::Instead(true));
         engines.finish(&state);
         drop(engines);
         let (engines, state) = Engines::start(HWND::default(), 0, &home, Options::default(), false).unwrap();
-        assert_eq!((state.notes.todos.len(), state.settings.gauges), (1, false));
+        assert_eq!((state.notes.todos.len(), state.settings.gauges, state.settings.instead), (1, false, true));
+        // While it is only tried, nothing of Windows may change, so nobody is asked about it.
+        assert_eq!(state.starts, None);
+        assert!(!crate::bar::own_menu(&state).items.iter().any(|item| item.text == words::with_windows()));
         drop(engines);
         std::fs::remove_dir_all(home).unwrap();
     }

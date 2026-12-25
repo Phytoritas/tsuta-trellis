@@ -236,6 +236,8 @@ pub struct State {
     pub dark: bool,
     pub ground: Ground,
     pub settings: Settings,
+    /// Whether Windows starts this program. None while it is only tried and must not change anything of Windows.
+    pub starts: Option<bool>,
     /// The screens that are open.
     pub open: Vec<Screen>,
     /// The monitor whose bar has no ground of its own, because a sheet lies under it.
@@ -290,6 +292,7 @@ impl State {
             dark: false,
             ground: Ground::Glass,
             settings,
+            starts: None,
             open: Vec::new(),
             melted: None,
             apps: Vec::new(),
@@ -593,6 +596,9 @@ pub enum Command {
 
     Theme(ThemeChoice),
     Gauges(bool),
+    StartWithWindows(bool),
+    /// Hide the taskbar of Windows as long as this program runs.
+    Instead(bool),
     /// Measure the load all the time, while somebody looks at it. Otherwise it is measured now and then.
     WatchLoad(bool),
     Quit,
