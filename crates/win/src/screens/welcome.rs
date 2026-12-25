@@ -180,7 +180,8 @@ impl Panel for Welcome {
         let mark = Rect::new(pane.x + SIDE - 2.0, pane.y + TOP, MARK, MARK);
         canvas.emblem(if dark { Emblem::MarkDusk } else { Emblem::Mark }, mark, 1.0);
         let title = Rect::new(mark.right() + 9.0, mark.y, pane.w - SIDE * 2.0 - MARK - 40.0, MARK);
-        canvas.text(either("Tsuta Win을 처음 켰어요", "Welcome to Tsuta Win"), title, TITLE, desk.ink);
+        let style = if words::is_korean() { TITLE } else { parts::bold(18.0) };
+        canvas.text(either("Tsuta Win을 처음 켰어요", "Welcome to Tsuta Win"), title, style, desk.ink);
         canvas.paragraph(story(), self.story, plain(13.0, dark), desk.ink_soft);
         for (index, (icon, words)) in Self::choices(view.state).into_iter().enumerate() {
             let spot = Spot::Choice(index);
