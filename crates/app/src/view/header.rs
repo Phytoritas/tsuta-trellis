@@ -24,14 +24,31 @@ impl App {
         };
         let sign = Rect::new(left, middle - width / 2.0, width, width);
         canvas.emblem(Emblem::Folder(Tone::Jade), sign, 1.0);
-        let name = Rect::new(start, 0.0, side - start - 7.0, HEADER);
         let choosing = self.choosing.is_some();
-        let text = self.choosing.as_ref().map_or("Tsuta Trellis", |choosing| &choosing.title);
-        canvas.text(text, name, Style::new(size, Weight::Semibold), theme.ink);
+        let style = Style::new(size, Weight::Semibold);
+        if !choosing {
+            let name = Rect::new(start, 0.0, side - start - 7.0, HEADER);
+            canvas.text("Tsuta Trellis", name, style, theme.ink);
+        }
 
         let mut right = self.paint_window_buttons(canvas) - 8.0;
         // In a narrow window the field unfolds when it is used.
-        let find_width = if self.width > 900.0 || self.find.is_some() { 196.0 } else { 40.0 };
+        let mut find_width: f32 = if self.width > 900.0 || self.find.is_some() { 196.0 } else { 40.0 };
+        // The question may extend beyond the sidebar. Let paint_crumbs shorten the middle
+        // of the path first. Keep the arrows and room for the current folder even during search.
+        let mut path = side;
+        if let Some(question) = &self.choosing {
+            const PATH: f32 = 4.0 + 72.0 + 66.0;
+            let room = right - 12.0 - PATH;
+            let wanted = side.max(start + canvas.width(&question.title, style).ceil() + 8.0);
+            find_width = find_width.min((room - wanted).max(104.0));
+            path = wanted.min(room - find_width);
+            let name = Rect::new(start, 0.0, path - start - 7.0, HEADER);
+            if canvas.text(&question.title, name, style, theme.ink) && self.hot(name) {
+                let title = question.title.clone();
+                self.hint(name, &title);
+            }
+        }
         self.paint_find_box(canvas, Rect::new(right - find_width, middle - CAPSULE / 2.0, find_width, CAPSULE));
         right -= find_width + 12.0;
         // Leave room for the history buttons when search unfolds over the view controls.
@@ -41,8 +58,8 @@ impl App {
             self.paint_view_menu(canvas, Rect::new(right - 38.0, middle - CAPSULE / 2.0, 38.0, CAPSULE));
             right -= 38.0 + 14.0;
         }
-        if right - side >= 100.0 {
-            self.paint_path(canvas, 0, Rect::new(side + 4.0, 0.0, right - side - 4.0, HEADER));
+        if right - path >= 100.0 {
+            self.paint_path(canvas, 0, Rect::new(path + 4.0, 0.0, right - path - 4.0, HEADER));
         }
         if let Some(bar) = frame.lower_bar {
             let line = Rect::new(bar.x - 4.0, bar.y, bar.w, 1.0);
@@ -239,7 +256,8 @@ impl App {
         for (index, label) in labels.iter().enumerate() {
             let last = index + 1 == count;
             if left_out.contains(&index) {
-                if index == left_out.start {
+                // At the chooser's minimum width the ellipsis itself can crowd out the folder name.
+                if index == left_out.start && (self.choosing.is_none() || total(&left_out) <= room.w) {
                     let names = labels[left_out.clone()].join(" › ");
                     let dots = Rect::new(x, room.y, 20.0, room.h);
                     canvas.text("…", dots, CRUMB.aligned(Align::Center), theme.ink_soft);

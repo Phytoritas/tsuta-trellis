@@ -367,6 +367,62 @@ fn a_press_counts_only_for_the_question_it_was_made_on() {
 }
 
 #[test]
+fn a_folder_question_stays_whole_when_a_long_path_gives_way() {
+    use tsuta_trellis::canvas::{Style, Weight};
+
+    let middle = "A long folder name between the starting point and the selected folder";
+    let leaf = format!("{middle}\\Leaves");
+    let mut walk = Walk::choosing("question-header", &[&format!("{leaf}\\")], "");
+    walk.click(0, middle, NONE);
+    walk.settle();
+    walk.click(0, &leaf, NONE);
+    walk.settle();
+    assert_eq!(walk.app.pane().columns.len(), 3);
+    walk.app.mouse = Some(Point { x: 70.0, y: 29.0 });
+    for (width, search) in [(980.0, false), (800.0, false), (640.0, false), (640.0, true)] {
+        walk.app.width = width;
+        if search {
+            walk.key(VK_F, CTRL);
+            assert!(walk.app.find.is_some());
+        }
+        for title in [
+            "Choose where to move",
+            "Choose where to collect",
+            "Choose where to create the ZIP",
+            "Select folder",
+            "옮길 폴더 선택",
+            "모을 폴더 선택",
+            "ZIP을 만들 폴더 선택",
+            "작업 폴더 선택",
+        ] {
+            walk.app.choosing.as_mut().unwrap().title = title.into();
+            walk.frame();
+            let end = 51.0 + walk.canvas.width(title, Style::new(18.0, Weight::Semibold));
+            let areas = &walk.app.areas;
+            let back = areas
+                .iter()
+                .find(|(area, target)| area.y < 20.0 && matches!(target, Target::History { .. } | Target::Blank))
+                .unwrap()
+                .0;
+            assert!(back.x > end && walk.app.tip.is_none(), "{title} at {width}, ends at {end}, arrows at {}", back.x);
+            let crumb = |column| areas.iter().find(|(_, target)| *target == Target::Crumb { pane: 0, column });
+            let find = areas.iter().find(|(_, target)| *target == Target::FindBox).unwrap().0;
+            assert!(crumb(2).unwrap().0.right() < find.x);
+            if width <= 800.0 {
+                assert!(crumb(1).is_none());
+                let room = find.x - 12.0 - (back.x + 60.0 + 10.0);
+                let first = walk.canvas.width("시작", Style::new(14.5, Weight::Medium));
+                let last = walk.canvas.width("Leaves", Style::new(15.0, Weight::Bold));
+                assert!(crumb(2).unwrap().0.w >= last + 13.0, "leaf cut for {title} at {width}");
+                // Only the middle goes if both padded labels and the separators around … still fit.
+                let need = first + last + 2.0 * 13.0 + 2.0 * 16.0 + 20.0;
+                assert_eq!(crumb(0).is_some(), room >= need, "{title} at {width}, room {room}, need {need}");
+            }
+        }
+    }
+}
+
+#[test]
 fn only_folders_can_be_chosen_for_another_program() {
     let mut walk = Walk::choosing("folders-only", &["가\\a.txt", "나\\안\\", "다.txt", "가\\"], "");
     assert_eq!(walk.chosen_folder(), "");
