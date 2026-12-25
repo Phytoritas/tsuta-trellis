@@ -7,7 +7,10 @@ use crate::{
     journal::{self, Mark},
     source::{Delivery, Desk},
 };
-use std::sync::{Condvar, Mutex, PoisonError};
+use std::sync::{
+    Condvar, Mutex, PoisonError,
+    atomic::{AtomicU64, Ordering},
+};
 use windows::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN, THREAD_PRIORITY,
     THREAD_PRIORITY_BELOW_NORMAL,
@@ -20,6 +23,10 @@ pub(crate) struct Job {
     pub whole: Vec<Wide>,
     /// Drives where only the changes after a mark are of interest.
     pub since: Vec<Mark>,
+    /// Roots already gone before a scan began.
+    pub gone: Vec<Wide>,
+    /// Journal positions taken before the first directory was read.
+    pub first: Vec<Mark>,
 }
 
 /// Adds a folder, unless one around it is there already.
@@ -38,12 +45,13 @@ fn set_priority(priority: THREAD_PRIORITY) {
 
 impl Job {
     pub fn is_empty(&self) -> bool {
-        self.whole.is_empty() && self.since.is_empty()
+        self.whole.is_empty() && self.since.is_empty() && self.gone.is_empty()
     }
 
     pub fn run(self, plan: &Plan, desk: &Desk) {
         set_priority(THREAD_PRIORITY_BELOW_NORMAL);
         let mut whole = self.whole;
+        let mut touched = Vec::new();
         for mark in &self.since {
             let wanted = |path: &[u16]| {
                 plan.holds(path) || plan.roots.iter().any(|root| starts_with_path(root, path))
@@ -59,20 +67,7 @@ impl Job {
                 }
                 continue;
             };
-            let mut buffer = Buffer::new();
-            desk.deliver(Delivery::Begin(Vec::new()));
-            for folder in changes.touched.iter().filter(|folder| plan.holds(folder)) {
-                if desk.closed() {
-                    return;
-                }
-                if let Ok((delivery, _)) = read_one(plan, folder, &mut buffer) {
-                    desk.deliver(match delivery {
-                        Delivery::Folder(path, listing) => Delivery::Look(path, listing),
-                        other => other,
-                    });
-                }
-            }
-            desk.deliver(Delivery::End);
+            touched.extend(changes.touched);
             for folder in changes.arrived {
                 // Each root is read by itself, also one that came with a folder around it.
                 for root in plan
@@ -84,13 +79,58 @@ impl Job {
                         whole.push(root.clone());
                     }
                 }
+                // A containing tree never includes a nested root. Neither can
+                // replace the other when a folder arrived while we were away.
                 if plan.holds(&folder) && !plan.is_root(&folder) {
-                    want(&mut whole, folder);
+                    let root = plan.root_of(&folder);
+                    if !whole.iter().any(|known| {
+                        plan.root_of(known) == root && starts_with_path(&folder, known)
+                    }) {
+                        whole.push(folder);
+                    }
                 }
             }
         }
-        if !whole.is_empty() && !desk.closed() {
-            read_whole(plan, desk, whole);
+        // A journal fallback can request even an unavailable root. It must
+        // stay gone, rather than become a kept, unreadable directory.
+        if !self.gone.is_empty() {
+            let available = |path: &Wide| {
+                plan.root_of(path)
+                    .is_none_or(|root| !self.gone.contains(&plan.roots[root]))
+            };
+            touched.retain(available);
+            whole.retain(available);
+        }
+        // A resumed pass must stay open through both journal replay and the remaining trees.
+        let paths = whole
+            .iter()
+            .chain(&self.gone)
+            .map(|path| path_buf(path))
+            .collect();
+        if desk.closed() || !desk.deliver(Delivery::Begin(paths)) {
+            return;
+        }
+        let mut buffer = Buffer::new();
+        for folder in touched.iter().filter(|folder| plan.holds(folder)) {
+            if !desk.can_scan() {
+                return;
+            }
+            if whole.iter().any(|known| {
+                starts_with_path(folder, known) && plan.root_of(known) == plan.root_of(folder)
+            }) {
+                continue;
+            }
+            if let Ok((delivery, _)) = read_one(plan, folder, &mut buffer) {
+                desk.deliver(match delivery {
+                    Delivery::Folder(path, listing) => Delivery::Look(path, listing),
+                    other => other,
+                });
+            }
+        }
+        if whole.is_empty() {
+            desk.deliver(Delivery::End);
+        } else {
+            read_whole(plan, desk, whole, &self.first);
         }
     }
 }
@@ -98,7 +138,7 @@ impl Job {
 /// Folders still to be read, and how many threads are reading one that may add more.
 type Queue = Mutex<(Vec<Wide>, usize)>;
 
-fn read_whole(plan: &Plan, desk: &Desk, mut folders: Vec<Wide>) {
+fn read_whole(plan: &Plan, desk: &Desk, mut folders: Vec<Wide>, first: &[Mark]) {
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
     // The first time somebody may be waiting. Later nothing else should notice. More threads than
     // this only wait for each other, because every folder passes the virus scanner.
@@ -107,9 +147,19 @@ fn read_whole(plan: &Plan, desk: &Desk, mut folders: Vec<Wide>) {
     } else {
         ((cores / 4).clamp(1, 2), THREAD_MODE_BACKGROUND_BEGIN)
     };
-    desk.deliver(Delivery::Begin(
-        folders.iter().map(|path| path_buf(path)).collect(),
-    ));
+    let mut complete = 0u64;
+    if !first.is_empty() && plan.roots.len() <= 64 {
+        for (number, root) in plan.roots.iter().enumerate() {
+            if folders.contains(root)
+                && journal::is_direct(root)
+                && journal::drive_of(root)
+                    .is_some_and(|drive| journal::mark_for(first, &drive).is_some())
+            {
+                complete |= 1 << number;
+            }
+        }
+    }
+    let missed = AtomicU64::new(0);
     // They are taken from the end, and the roots people work in are named first.
     folders.reverse();
     let queue: Queue = Mutex::new((folders, 0));
@@ -119,20 +169,41 @@ fn read_whole(plan: &Plan, desk: &Desk, mut folders: Vec<Wide>) {
             let thread = std::thread::Builder::new().stack_size(1 << 18);
             let _ = thread.spawn_scoped(scope, || {
                 set_priority(priority);
-                read_queue(plan, desk, &queue, &more);
+                read_queue(plan, desk, &queue, &more, &missed);
             });
         }
     });
-    let unread = queue.into_inner().unwrap_or_else(PoisonError::into_inner).0;
-    // Without the end nothing is taken for missing.
+    let (unread, busy) = queue.into_inner().unwrap_or_else(PoisonError::into_inner);
+    if busy != 0 {
+        return;
+    }
     if unread.is_empty() && !desk.closed() {
         desk.deliver(Delivery::End);
+    } else if complete != 0 && desk.closed() {
+        // Only complete roots may use the journal. A partly read tree starts again,
+        // as do roots on redirected paths and drives without a usable journal.
+        complete &= !missed.into_inner();
+        for path in unread {
+            let Some(number) = plan.root_of(&path) else {
+                return;
+            };
+            complete &= !(1 << number);
+        }
+        if complete != 0 {
+            let mut partial = journal::PARTIAL.to_vec();
+            partial.extend(journal::write(plan.number(), !complete, first));
+            desk.deliver(Delivery::Bookmark(partial));
+        }
     }
 }
 
-fn read_queue(plan: &Plan, desk: &Desk, queue: &Queue, more: &Condvar) {
+fn read_queue(plan: &Plan, desk: &Desk, queue: &Queue, more: &Condvar, missed: &AtomicU64) {
     let mut buffer = Buffer::new();
     loop {
+        if !desk.can_scan() {
+            more.notify_all();
+            return;
+        }
         let folder = {
             let mut waiting = queue.lock().unwrap_or_else(PoisonError::into_inner);
             loop {
@@ -153,6 +224,12 @@ fn read_queue(plan: &Plan, desk: &Desk, queue: &Queue, more: &Condvar) {
         };
         let (delivery, mut next) = read_one(plan, &folder, &mut buffer)
             .unwrap_or_else(|_| (Delivery::Unreadable(path_buf(&folder)), Vec::new()));
+        if matches!(delivery, Delivery::Unreadable(_)) {
+            let bit = plan
+                .root_of(&folder)
+                .map_or(u64::MAX, |number| 1 << (number % 64));
+            missed.fetch_or(bit, Ordering::Relaxed);
+        }
         desk.deliver(delivery);
         let mut waiting = queue.lock().unwrap_or_else(PoisonError::into_inner);
         waiting.1 -= 1;

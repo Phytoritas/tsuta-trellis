@@ -54,6 +54,27 @@ pub struct Answer {
     /// The kinds among all that fit.
     pub kinds: Kinds,
     pub took: Duration,
+    /// Entries that this search could see. A newer state can arrive in the same batch.
+    pub entries: usize,
+    signals: std::sync::Weak<Signals>,
+}
+
+impl Answer {
+    /// Let the scanner give way while somebody browses the answer.
+    pub fn interacting(&self) {
+        if let Some(signals) = self.signals.upgrade()
+            && signals.building.load(Ordering::Acquire)
+        {
+            signals.interacting();
+        }
+    }
+
+    /// The first pass can still add results, even when this answer is empty.
+    pub fn building(&self) -> bool {
+        self.signals
+            .upgrade()
+            .is_some_and(|signals| signals.building.load(Ordering::Acquire))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -283,6 +304,14 @@ fn keep(
     let mut loaded = saved::load(&file);
     let index = loaded.index.take();
     let fresh = index.is_none();
+    let partial = loaded
+        .bookmarks
+        .iter()
+        .any(|(_, bytes)| bytes.starts_with(crate::journal::PARTIAL));
+    shared
+        .signals
+        .building
+        .store(fresh || partial, Ordering::Release);
     if let Some(index) = index {
         shared.shelf.replace(index);
     }
@@ -301,6 +330,7 @@ fn keep(
         let _ = thread.stack_size(1 << 19).spawn(move || source.run(desk));
     }
     drop(sender);
+    let mut progress = Instant::now();
     let mut end = None;
     let mut save_by: Option<Instant> = None;
     loop {
@@ -325,11 +355,24 @@ fn keep(
                 Wish::Save => save_by = Some(Instant::now() + PATIENCE),
             }
         }
-        if let Ok(Message::From(source, delivery)) = message
-            && keeper.take(source, delivery)
-        {
-            shared.reading.store(keeper.is_reading(), Ordering::Release);
-            (shared.report)(Event::State(state(shared)));
+        if let Ok(Message::From(source, delivery)) = message {
+            if matches!(delivery, crate::Delivery::Folder(..))
+                && shared.signals.building.load(Ordering::Acquire)
+            {
+                shared.signals.yield_to_input();
+            }
+            let changed = keeper.take(source, delivery);
+            if changed
+                || (shared.signals.building.load(Ordering::Acquire)
+                    && progress.elapsed() >= Duration::from_millis(500))
+            {
+                progress = Instant::now();
+                if !keeper.is_reading() {
+                    shared.signals.building.store(false, Ordering::Release);
+                }
+                shared.reading.store(keeper.is_reading(), Ordering::Release);
+                (shared.report)(Event::State(state(shared)));
+            }
         }
         if save_by.is_some_and(|by| by <= Instant::now()) {
             save_by = None;
@@ -343,6 +386,7 @@ fn keep(
 fn answer_all(shared: &Shared) {
     hurry();
     let mut search = Search::default();
+    let mut last = String::new();
     loop {
         let (id, ask) = {
             let mut asked = lock(&shared.asked);
@@ -356,6 +400,7 @@ fn answer_all(shared: &Shared) {
                 if shared.rests.swap(false, Ordering::AcqRel) {
                     // Its helpers end with it.
                     search = Search::default();
+                    last.clear();
                     shared.shelf.read(Index::let_rest);
                 }
                 asked = shared
@@ -364,6 +409,11 @@ fn answer_all(shared: &Shared) {
                     .unwrap_or_else(PoisonError::into_inner);
             }
         };
+        // An automatic refresh of the same question must not starve its own scan.
+        if ask.text != last {
+            shared.signals.interacting();
+            last.clone_from(&ask.text);
+        }
         let live = || shared.newest.load(Ordering::Relaxed) == id;
         let begin = Instant::now();
         let answer = shared
@@ -373,6 +423,7 @@ fn answer_all(shared: &Shared) {
             && live()
         {
             answer.id = id;
+            answer.signals = Arc::downgrade(&shared.signals);
             answer.took = begin.elapsed();
             (shared.report)(Event::Answer(Box::new(answer)));
         }
@@ -449,6 +500,8 @@ pub(crate) fn answer(
         total: found.total,
         kinds: found.kinds,
         took: Duration::ZERO,
+        entries: index.count(),
+        signals: Default::default(),
     })
 }
 

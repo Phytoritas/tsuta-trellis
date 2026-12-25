@@ -232,6 +232,9 @@ fn real_path(folder: &Owned) -> Option<Wide> {
     }
 }
 
+/// A partial pass is not a normal bookmark. Older readers must scan it in full.
+pub(crate) const PARTIAL: &[u8] = b"FirstPass";
+
 /// Marks of all drives as bytes. The number stands for the folders they belong to, and a bit is set
 /// for each root that could not be read by then.
 pub(crate) fn write(owner: u64, lost: u64, marks: &[Mark]) -> Vec<u8> {

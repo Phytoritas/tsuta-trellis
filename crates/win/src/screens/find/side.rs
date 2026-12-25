@@ -25,14 +25,31 @@ fn see(side: Rect) -> Rect {
 
 /// What is known of the content of the chosen file, the sharp one and the small picture.
 #[derive(Default)]
-pub struct Content(Option<Arc<Preview>>, Option<Arc<Picture>>);
+pub struct Content {
+    subject: Option<Subject>,
+    preview: Option<Arc<Preview>>,
+    small: Option<Arc<Picture>>,
+    icon: Option<Arc<Picture>>,
+}
+
+#[derive(PartialEq)]
+enum Subject {
+    File(Hit),
+    Window(tsuta_shell::WindowId, Face, bool, bool),
+    Plan(Appointment, Vec<crate::notes::Plan>),
+    Result(Reading, String),
+    Action(Row),
+}
 
 impl PartialEq for Content {
     fn eq(&self, other: &Content) -> bool {
         fn same<T>(one: &Option<Arc<T>>, other: &Option<Arc<T>>) -> bool {
             one.as_ref().map(Arc::as_ptr) == other.as_ref().map(Arc::as_ptr)
         }
-        same(&self.0, &other.0) && same(&self.1, &other.1)
+        self.subject == other.subject
+            && same(&self.preview, &other.preview)
+            && same(&self.small, &other.small)
+            && same(&self.icon, &other.icon)
     }
 }
 
@@ -48,20 +65,93 @@ pub fn living(id: WindowId, side: Rect, cx: &Cx) -> Option<Thumbnail> {
 }
 
 impl Find {
-    pub(super) fn content(&self, state: &State, scale: f32) -> Content {
-        let Some(hit) = self.hit().filter(|hit| hit.kind != Kind::App) else { return Content::default() };
-        let sharp = state.preview.as_ref().filter(|preview| preview.path == hit.path);
-        Content(sharp.cloned(), state.thumbnails.get(&rows::photo_key(hit, scale)).cloned().flatten())
+    fn content(&self, view: &View) -> Content {
+        let state = view.state;
+        let mut content = Content::default();
+        let subject = match self.row() {
+            Some(Row::Hit(_)) => {
+                let Some(hit) = self.hit() else { return content };
+                if hit.kind != Kind::App {
+                    content.preview = state.preview.as_ref().filter(|preview| preview.path == hit.path).cloned();
+                    let body = content.preview.as_ref().map(|preview| &preview.body);
+                    if matches!(body, None | Some(PreviewBody::Loading | PreviewBody::Pages(_))) {
+                        content.small = state.thumbnails.get(&rows::photo_key(hit, view.scale)).cloned().flatten();
+                    }
+                }
+                let paints_body = content.preview.as_ref().is_some_and(|preview| match &preview.body {
+                    PreviewBody::Picture(_) | PreviewBody::Text { .. } => true,
+                    PreviewBody::Tables(tables) => !tables.is_empty(),
+                    _ => false,
+                });
+                if !paints_body && content.small.is_none() && hit.kind != Kind::Folder {
+                    content.icon = self.icons.of(hit, state);
+                }
+                // The same file can rank differently for two questions.
+                Subject::File(Hit { points: 0, ..hit.clone() })
+            }
+            Some(Row::Window { app, id }) => {
+                let minimized = state
+                    .app(app)
+                    .and_then(|app| app.windows.iter().find(|open| open.id == *id))
+                    .is_some_and(|open| open.minimized);
+                Subject::Window(*id, self.face(self.at, view), minimized, self.live.is_some())
+            }
+            Some(Row::Plan) => {
+                let Some(plan) = self.answer.as_deref().and_then(rows::appointment) else { return content };
+                Subject::Plan(plan.clone(), state.notes.plans_of(plan.date).cloned().collect())
+            }
+            Some(row @ (Row::Deed(_) | Row::Todo(_) | Row::Words { .. } | Row::Web(_))) => Subject::Action(row.clone()),
+            _ => {
+                let Some(reading) = self.answer.as_deref().map(rows::meant) else { return content };
+                Subject::Result(reading.clone(), self.answered.clone())
+            }
+        };
+        content.subject = Some(subject);
+        content
     }
 
-    pub(super) fn paint_side(&mut self, canvas: &mut Canvas, places: &Places, view: &View) {
-        self.buttons.clear();
-        self.seen = self.content(view.state, view.scale);
+    pub(super) fn update_side(&self, cx: &mut Cx) {
+        let next = self.content(&cx.view);
+        if next == self.seen {
+            return;
+        }
+        let side = Places::of(cx.area).side;
+        let mut area = side.inset(-4.0, -4.0);
+        if let (Some(Subject::File(before)), Some(Subject::File(after))) = (&self.seen.subject, &next.subject)
+            && (before.kind == Kind::App) == (after.kind == Kind::App)
+        {
+            // Keep the controls. A pair of files with the same empty preview needs
+            // only its name and facts replaced.
+            area.h = side.h - FOOT + 8.0;
+            if before.kind == after.kind
+                && before.kind != Kind::Folder
+                && self.seen.preview.is_none()
+                && next.preview.is_none()
+                && self.seen.small.is_none()
+                && next.small.is_none()
+                && self.seen.icon.as_ref().map(Arc::as_ptr) == next.icon.as_ref().map(Arc::as_ptr)
+            {
+                area.y += see(side).h + 4.0;
+                area.h -= see(side).h + 4.0;
+            }
+        }
+        cx.orders.repaint_area(area);
+    }
+
+    pub(super) fn paint_side(&mut self, canvas: &mut Canvas, places: &Places, dirty: Rect, view: &View) {
         let side = places.side;
         let above = Rect { h: (side.h - FOOT).max(0.0), ..side };
+        if dirty.bottom() > side.bottom() - L.button - 4.0 {
+            self.buttons.clear();
+            self.paint_buttons(canvas, side, view);
+        }
+        if dirty.y >= above.bottom() {
+            return;
+        }
+        self.seen = self.content(view);
         let reading = self.answer.as_ref().filter(|_| !self.sent.is_empty()).map(|answer| rows::meant(answer));
         match (self.row(), reading) {
-            (Some(Row::Hit(_)), _) => self.paint_hit(canvas, side, view),
+            (Some(Row::Hit(_)), _) => self.paint_hit(canvas, side, dirty, view),
             (Some(Row::Window { app, id }), _) => self.paint_window(canvas, side, app, *id, view),
             (Some(Row::Deed(id)), _) => paint_deed(canvas, side, *id, view),
             (Some(Row::Plan), Some(Reading::When(plan))) => paint_day(canvas, above, plan, view),
@@ -87,7 +177,6 @@ impl Find {
             }
             _ => {}
         }
-        self.paint_buttons(canvas, side, view);
     }
 
     fn paint_buttons(&mut self, canvas: &mut Canvas, side: Rect, view: &View) {
@@ -96,8 +185,9 @@ impl Find {
         for (index, (act, name, key)) in self.acts().into_iter().enumerate() {
             let first = index == 0;
             let (text, keys) = (Style::new(L.button_text, Weight::Semibold).tabular(), parts::small(desk.theme.dark));
-            let (length, tail) = (canvas.width(name, text), canvas.width(key, keys));
-            let area = Rect::new(x, side.bottom() - L.button, 2.0 * L.button_pad + length + KEY_GAP + tail, L.button);
+            let length = canvas.width(name, text);
+            let tail = if key.is_empty() { 0.0 } else { KEY_GAP + canvas.width(key, keys) };
+            let area = Rect::new(x, side.bottom() - L.button, 2.0 * L.button_pad + length + tail, L.button);
             x = area.right() + 8.0;
             let over = self.over == Some(Spot::Act(act));
             let quiet = desk.ink.alpha(if desk.theme.dark { 0.1 } else { 0.075 });
@@ -111,21 +201,23 @@ impl Find {
             canvas.round(area, L.button_radius, ground);
             let words = Rect::new(area.x + L.button_pad, area.y, length + 2.0, area.h);
             canvas.text(name, words, text, ink);
-            canvas.text(key, Rect { x: words.x + length + KEY_GAP, w: tail + 2.0, ..words }, keys, soft);
+            if !key.is_empty() {
+                canvas.text(key, Rect { x: words.x + length + KEY_GAP, w: tail - KEY_GAP + 2.0, ..words }, keys, soft);
+            }
             self.paint_focus(canvas, Spot::Act(act), area, L.button_radius, view);
             self.buttons.push((act, area));
         }
     }
 
-    fn paint_hit(&self, canvas: &mut Canvas, side: Rect, view: &View) {
+    fn paint_hit(&self, canvas: &mut Canvas, side: Rect, dirty: Rect, view: &View) {
         let Some(hit) = self.hit() else { return };
         let (desk, area) = (view.desk, see(side));
-        let preview = self.seen.0.as_deref();
-        if !self.paint_content(canvas, area, hit, preview, view) {
+        let preview = self.seen.preview.as_deref();
+        if overlap(dirty, area) && !self.paint_content(canvas, area, hit, preview, view) {
             if hit.kind == Kind::Folder {
                 paint_folder(canvas, area, preview, view);
-            } else if let Some(icon) = self.icons.of(hit, view.state) {
-                canvas.picture(&icon, area.centered(L.see_icon, L.see_icon), 0.0, 1.0);
+            } else if let Some(icon) = &self.seen.icon {
+                canvas.picture(icon, area.centered(L.see_icon, L.see_icon), 0.0, 1.0);
             } else {
                 parts::sign(canvas, rows::line_icon(hit.kind), area.centered(L.see_sign, L.see_sign), desk.ink_soft);
             }
@@ -143,7 +235,7 @@ impl Find {
     fn paint_content(&self, canvas: &mut Canvas, area: Rect, hit: &Hit, preview: Option<&Preview>, view: &View) -> bool {
         let desk = view.desk;
         let body = preview.map(|preview| &preview.body);
-        match (body, &self.seen.1) {
+        match (body, &self.seen.small) {
             (Some(PreviewBody::Picture(picture)), _) => paint_picture(canvas, area, picture, is_page(hit.kind), view),
             (Some(PreviewBody::Text { text, .. }), _) => {
                 canvas.round(area, L.see_radius, desk.sheet);

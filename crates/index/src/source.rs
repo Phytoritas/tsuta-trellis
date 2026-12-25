@@ -4,10 +4,11 @@ use std::{
     ffi::OsString,
     path::PathBuf,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Condvar, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
         mpsc::SyncSender,
     },
+    time::{Duration, Instant},
 };
 
 /// Finds entries and keeps them up to date. Chosen folders and apps are such sources, and one that
@@ -113,6 +114,9 @@ type Bell = Box<dyn Fn() + Send>;
 #[derive(Default)]
 pub(crate) struct Signals {
     closed: AtomicBool,
+    quiet: Mutex<Option<Instant>>,
+    resume: Condvar,
+    pub building: AtomicBool,
     /// Some folder could not be reached.
     missing: AtomicBool,
     bells: Mutex<Vec<Bell>>,
@@ -121,7 +125,33 @@ pub(crate) struct Signals {
 impl Signals {
     pub fn close(&self) {
         self.closed.store(true, Ordering::Release);
+        *self.quiet.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.resume.notify_all();
         self.ring();
+    }
+
+    /// Let an input burst finish before taking more work from the first scan.
+    pub fn interacting(&self) {
+        let mut quiet = self.quiet.lock().unwrap_or_else(PoisonError::into_inner);
+        *quiet = Some(Instant::now() + Duration::from_millis(160));
+    }
+
+    pub fn yield_to_input(&self) -> bool {
+        let mut quiet = self.quiet.lock().unwrap_or_else(PoisonError::into_inner);
+        while !self.closed()
+            && let Some(until) = *quiet
+        {
+            let Some(left) = until.checked_duration_since(Instant::now()) else {
+                *quiet = None;
+                break;
+            };
+            quiet = self
+                .resume
+                .wait_timeout(quiet, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        !self.closed()
     }
 
     pub fn ring(&self) {
@@ -166,6 +196,14 @@ impl Desk {
 
     pub fn closed(&self) -> bool {
         self.signals.closed()
+    }
+
+    pub(crate) fn can_scan(&self) -> bool {
+        if self.signals.building.load(Ordering::Acquire) {
+            self.signals.yield_to_input()
+        } else {
+            !self.closed()
+        }
     }
 
     /// Tells whether asking again could bring back a folder that could not be reached.
