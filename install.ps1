@@ -7,8 +7,11 @@ if ($env:TSUTA_HOME -or $env:TRELLIS_HOME -or $env:TRELLIS_TEST_PIPE) {
     throw 'Install from a new terminal outside the trial environment.'
 }
 if (!$Built) {
-    cargo build --release --locked -p tsuta-win -p tsuta-trellis --target-dir (Join-Path $PSScriptRoot 'target') --manifest-path (Join-Path $PSScriptRoot 'Cargo.toml')
-    if ($LASTEXITCODE -ne 0) { throw 'The build failed.' }
+    # One command for both would put the document readers of Trellis into Tsuta Win, too.
+    foreach ($program in 'tsuta-win', 'tsuta-trellis') {
+        cargo build --release --locked -p $program --target-dir (Join-Path $PSScriptRoot 'target') --manifest-path (Join-Path $PSScriptRoot 'Cargo.toml')
+        if ($LASTEXITCODE -ne 0) { throw 'The build failed.' }
+    }
 }
 
 & (Join-Path $PSScriptRoot 'installer\pack.ps1')

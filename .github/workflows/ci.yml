@@ -31,6 +31,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- --deny warnings
+      # Released without the document readers that the workspace adds.
+      - run: cargo clippy -p tsuta-win --all-targets --locked -- --deny warnings
       - name: Test the workspace
         run: |
           # Win draws offscreen with WARP. The card meter also tests the case without a GPU.

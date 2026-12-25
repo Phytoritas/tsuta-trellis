@@ -345,7 +345,8 @@ Windows 11과 [Rust](https://rustup.rs) 1.98 이상이 필요합니다.
 ```powershell
 git clone https://github.com/Phytoritas/tsuta-win
 cd tsuta-win
-cargo build --release --locked -p tsuta-win -p tsuta-trellis
+cargo build --release --locked -p tsuta-win
+cargo build --release --locked -p tsuta-trellis
 ```
 
 실행 파일 두 개는 `target\release`에 생깁니다. `.\target\release\tsuta-win.exe --trial`로 Windows 작업 표시줄을 유지한 채 막대를 띄워 볼 수 있습니다. 소스에서 설치하려면 `.\install.ps1`을 실행하세요. 두 프로그램을 빌드하고 내 계정에 설치할 수 있는 창을 엽니다.

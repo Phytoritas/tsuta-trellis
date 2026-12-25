@@ -7,13 +7,14 @@
 Use Windows 11 on x64, [Rust](https://rustup.rs) 1.98 or newer with the MSVC toolchain, the Visual Studio C++ build tools and the Windows SDK. Run these commands in PowerShell from the repository root.
 
 ```powershell
-cargo build --release --locked -p tsuta-win -p tsuta-trellis
+cargo build --release --locked -p tsuta-win
+cargo build --release --locked -p tsuta-trellis
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- --deny warnings
 cargo test --workspace --locked --no-fail-fast
 ```
 
-Keep both executables together in `target\release`. The bar looks beside itself for Trellis. [CI](.github/workflows/ci.yml) runs the same checks on Windows. Its log names any tests that need a Windows service or desktop missing from that session.
+Build the programs one after the other. In a single command Cargo gives the document readers of Trellis to Tsuta Win as well, and its executable grows by 30 MB. Keep both executables together in `target\release`. The bar looks beside itself for Trellis. [CI](.github/workflows/ci.yml) runs the same checks on Windows. Its log names any tests that need a Windows service or desktop missing from that session.
 
 ## Try a change
 

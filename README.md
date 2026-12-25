@@ -345,7 +345,8 @@ You need Windows 11 and [Rust](https://rustup.rs) 1.98 or newer.
 ```powershell
 git clone https://github.com/Phytoritas/tsuta-win
 cd tsuta-win
-cargo build --release --locked -p tsuta-win -p tsuta-trellis
+cargo build --release --locked -p tsuta-win
+cargo build --release --locked -p tsuta-trellis
 ```
 
 The two executables are in `target\release`. Run `.\target\release\tsuta-win.exe --trial` for a floating bar alongside the Windows taskbar. To install both programs from source, `.\install.ps1` builds them and opens the installer for your account.

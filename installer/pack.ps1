@@ -11,6 +11,10 @@ foreach ($name in $programs) {
         throw "Rebuild $name for version $version."
     }
 }
+# Built in one command with Trellis, Tsuta Win gets the document readers of Trellis and 30 MB more.
+if ((Get-Item -LiteralPath (Join-Path $release 'tsuta-win.exe')).Length -gt 24MB) {
+    throw 'Build tsuta-win in a command of its own.'
+}
 
 $inno = '7.1.1'
 $known = '116CC1548C861F2F9BB9AEF9B3017ED834E49804B6435853A8B6BA2E8F76BA67'
