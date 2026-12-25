@@ -5,12 +5,12 @@ use super::layout::panel::*;
 use super::map::Map;
 use super::{snapped, whole};
 use crate::panel::Cx;
-use crate::parts::{SHADOW, bold, text};
+use crate::parts;
 use crate::scenery::{Scene, Scenery};
 use crate::words::{self, either};
 use std::sync::Arc;
 use trellis_files::api::Picture;
-use tsuta_ui::canvas::{Align, Canvas};
+use tsuta_ui::canvas::{Align, Canvas, Style, Weight};
 use tsuta_ui::geometry::{Color, Point, Rect};
 use tsuta_ui::layers::{Layer, Motion};
 use tsuta_ui::motion::Curve;
@@ -21,6 +21,8 @@ use tsuta_ui::theme::Desk;
 const KNOB_ROOM: f32 = 6.0;
 /// Around the covers, for the outline of the chosen one.
 const OUTLINE: f32 = CHOSEN.0 + CHOSEN.1 + 1.5;
+
+const CHOSEN_NAME: Style = Style::new(COVER_TEXT, Weight::Bold);
 
 pub type Covers = [Option<Arc<Picture>>; 4];
 
@@ -118,11 +120,17 @@ pub struct Pane {
     switches: [Switch; 2],
 }
 
+/// The panel in whole pixels of the screen.
+pub fn place(map: &Map, scale: f32) -> Rect {
+    let pane = map.pane;
+    Rect::new(snapped(pane.x, scale), snapped(pane.y, scale), whole(pane.w, scale), whole(pane.h, scale))
+}
+
 impl Pane {
     pub fn new(map: &Map, desk: &'static Desk, covers: &Covers, cx: &mut Cx) -> Pane {
         let (stage, scale, scenery) = (cx.stage, cx.scale, cx.state.scenery.clone());
-        let (width, height) = (map.pane.w, map.pane.h);
-        let at = Point { x: snapped(map.pane.x, scale), y: snapped(map.pane.y, scale) };
+        let place = place(map, scale);
+        let (width, height, at) = (place.w, place.h, Point { x: place.x, y: place.y });
         let layer = stage.group();
         layer.move_to(at, Motion::AT_ONCE);
         let put = |part: &Layer, x: f32, y: f32| {
@@ -131,11 +139,11 @@ impl Pane {
         };
 
         let ground = cx.state.ground;
-        let around = (whole(width + SHADOW * 2.0, scale), whole(height + SHADOW * 2.0, scale));
-        let pane = stage.painted(cx.canvas, around.0, around.1, |canvas| {
-            canvas.pane(Rect::new(SHADOW, SHADOW, width, height), desk, ground);
+        let around = parts::around(Rect::new(0.0, 0.0, width, height));
+        let pane = stage.painted(cx.canvas, around.w, around.h, |canvas| {
+            canvas.pane(Rect::new(-around.x, -around.y, width, height), desk, ground);
         });
-        put(&pane, -SHADOW, -SHADOW);
+        put(&pane, around.x, around.y);
         let touched = stage.plate(width, ROW, ROW_RADIUS, desk.fill);
         touched.fade_to(0.0, Motion::AT_ONCE);
         layer.add(&touched);
@@ -285,6 +293,7 @@ impl Pane {
 }
 
 fn paint_covers(canvas: &mut Canvas, width: f32, covers: &Covers, chosen: Scene, desk: &Desk) {
+    let dark = desk.theme.dark;
     for (index, (scene, cover)) in Scene::ALL.into_iter().zip(covers).enumerate() {
         let area = Part::Scene(index).area(width).moved(OUTLINE - SIDE, OUTLINE - TOP);
         let place = Rect::new(area.x, area.y, area.w, COVER);
@@ -292,16 +301,18 @@ fn paint_covers(canvas: &mut Canvas, width: f32, covers: &Covers, chosen: Scene,
             Some(cover) => canvas.picture(cover, place, COVER_RADIUS, 1.0),
             None => canvas.round(place, COVER_RADIUS, desk.fill_strong),
         }
-        let (style, ink) = if scene == chosen { (bold(COVER_TEXT), desk.ink) } else { (text(COVER_TEXT), desk.ink_soft) };
+        let (style, ink) =
+            if scene == chosen { (CHOSEN_NAME, desk.ink) } else { (parts::plain(COVER_TEXT, dark), desk.ink_soft) };
         let line = Rect::new(area.x - 4.0, area.y + COVER + COVER_NAME.0, area.w + 8.0, COVER_NAME.1);
         canvas.text(scene.name(), line, style.aligned(Align::Center), ink);
     }
 }
 
 fn paint_words(canvas: &mut Canvas, width: f32, scenery: &Scenery, desk: &Desk) {
+    let dark = desk.theme.dark;
     let track = Part::Volume.area(width);
     let above = Rect::new(track.x, track.y - SLIDER, track.w - NUMBER, SLIDER);
-    canvas.text(Part::Volume.name(), above, bold(TEXT), desk.ink);
+    canvas.text(Part::Volume.name(), above, parts::strong(), desk.ink);
     let line = Rect::new(track.x, track.center().y - TRACK / 2.0, track.w, TRACK);
     canvas.round(line, TRACK / 2.0, desk.fill_strong);
     for part in [Part::Sleep, Part::Duck] {
@@ -309,11 +320,11 @@ fn paint_words(canvas: &mut Canvas, width: f32, scenery: &Scenery, desk: &Desk) 
         let mut end = switch.x - BEFORE;
         if let Some(minute) = scenery.sleeps_at.filter(|_| part == Part::Sleep && scenery.sleep) {
             let clock = words::clock(minute);
-            let wide = canvas.width(&clock, text(TEXT)) + 1.0;
-            canvas.text(&clock, Rect::new(end - wide, row.y, wide, row.h), text(TEXT), desk.ink_soft);
+            let wide = canvas.width(&clock, parts::fact(dark)) + 1.0;
+            canvas.text(&clock, Rect::new(end - wide, row.y, wide, row.h), parts::fact(dark), desk.ink_soft);
             end -= wide + BEFORE;
         }
-        canvas.text(part.name(), Rect::new(row.x, row.y, end - row.x, row.h), text(TEXT), desk.ink);
+        canvas.text(part.name(), Rect::new(row.x, row.y, end - row.x, row.h), parts::body(dark), desk.ink);
         canvas.round(switch, SWITCH.1 / 2.0, desk.fill_strong);
         canvas.outline(switch, SWITCH.1 / 2.0, 1.0, desk.line);
     }
@@ -321,7 +332,7 @@ fn paint_words(canvas: &mut Canvas, width: f32, scenery: &Scenery, desk: &Desk) 
 
 fn paint_number(canvas: &mut Canvas, volume: u8, desk: &Desk) {
     let area = Rect::new(0.0, 0.0, NUMBER, SLIDER);
-    canvas.text(&format!("{volume}%"), area, text(TEXT).aligned(Align::Right), desk.ink_soft);
+    canvas.text(&format!("{volume}%"), area, parts::fact(desk.theme.dark).aligned(Align::Right), desk.ink_soft);
 }
 
 fn paint_button(canvas: &mut Canvas, playing: bool, desk: &Desk) {
