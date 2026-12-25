@@ -167,7 +167,9 @@ impl Sound {
         self.map = Map::new(&cx.room, cx.area, scene);
         let small = self.small(scene);
         self.walls.turn(&self.map, &small, desk, cx);
-        (self.held, self.over) = (Held::Nothing, None);
+        self.held = Held::Nothing;
+        // The sounds are others now, the panel stays below the pointer.
+        self.over = self.over.filter(|over| matches!(over, Stop::Pane(_)));
         let Some(floors) = &self.floors else { return };
         let old = [
             self.spots.take().map(|spots| (floors.spots.clone(), spots.layer)),
@@ -252,6 +254,7 @@ impl Sound {
             }
             self.leave(floor, old.layer, DRESSES, cx);
         }
+        self.touch(self.over, false);
     }
 
     /// The user chose another theme while the landscape stays.
@@ -432,7 +435,7 @@ impl Sound {
                 let area = self.pane.as_ref()?.area_of(part);
                 Some(match part {
                     pane::Part::Play => (area, area.w / 2.0),
-                    pane::Part::Scene(_) => (area.inset(-2.0, -2.0), layout::panel::COVER_RADIUS + 2.0),
+                    pane::Part::Scene(_) => (area.inset(1.0, 1.0), layout::panel::COVER_RADIUS + 2.0),
                     _ => (area.inset(-6.0, 0.0), layout::panel::ROW_RADIUS),
                 })
             }
@@ -648,7 +651,7 @@ impl Panel for Sound {
         match key {
             Key::Tab => self.step(if mods.shift { -1 } else { 1 }, cx),
             Key::Enter | Key::Space => self.use_stop(self.focus.unwrap_or(Stop::Pane(pane::Part::Play)), cx),
-            Key::Letter(digit @ '1'..='4') if mods.ctrl => {
+            Key::Letter(digit @ '1'..='9') if mods.ctrl && digit as usize - ('1' as usize) < Scene::ALL.len() => {
                 self.use_stop(Stop::Pane(pane::Part::Scene(digit as usize - '1' as usize)), cx);
             }
             Key::Left | Key::Right | Key::Up | Key::Down => {
@@ -844,11 +847,34 @@ mod tests {
         assert_eq!(trial.point(Pointer::Move(Point { x: 263.0, y: 528.0 })), ["SpotVolume(1, 0)"]);
         assert!(trial.point(Pointer::Up(Point { x: 263.0, y: 528.0 }, Button::Left)).is_empty());
         // Who presses a sound while all is silent wants to hear it.
-        trial.press(1249.0, 779.0);
+        trial.press(1217.0, 779.0);
         assert!(!trial.state.scenery.playing);
         assert_eq!(trial.press(1396.0, 418.0), ["SpotOn(3, true)", "PlayScenery(true)"]);
         // The sky belongs to nobody.
         assert!(trial.press(1000.0, 90.0).is_empty());
+    }
+
+    #[test]
+    fn the_last_landscape_is_reached_in_every_way() {
+        let mut trial = Trial::new();
+        let named = trial.shown.panel.names(&trial.shown.view(&trial.state));
+        let alley = named.iter().find(|named| named.name == Scene::Alley.name()).expect("a name for the reader");
+        assert_eq!(alley.role, Role::Entry(false));
+        let middle = alley.area.center();
+        assert_eq!(trial.press(middle.x, middle.y), ["Scene(Alley)"]);
+        let named = trial.shown.panel.names(&trial.shown.view(&trial.state));
+        assert!(named.iter().any(|named| named.name == Scene::Alley.name() && named.role == Role::Entry(true)));
+        // Its three sounds are there, and the way back brings the four of the hill.
+        assert_eq!(named.len(), 3 * 2 + pane::Part::ALL.len());
+        assert_eq!(trial.press(740.0, 162.0), ["SpotOn(0, false)"]);
+        let hill = named.iter().find(|named| named.name == Scene::Hill.name()).expect("a name for the reader").area.center();
+        assert_eq!(trial.press(hill.x, hill.y), ["Scene(Hill)"]);
+        assert_eq!(trial.shown.panel.names(&trial.shown.view(&trial.state)).len(), 4 * 2 + pane::Part::ALL.len());
+        // Past four sounds and four landscapes, then once back and forth with the arrows.
+        (0..9).for_each(|_| drop(trial.key(Key::Tab)));
+        trial.key(Key::Left);
+        trial.key(Key::Right);
+        assert_eq!(trial.key(Key::Enter), ["Scene(Alley)"]);
     }
 
     #[test]

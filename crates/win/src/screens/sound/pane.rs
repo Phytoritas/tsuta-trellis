@@ -24,7 +24,7 @@ const OUTLINE: f32 = CHOSEN.0 + CHOSEN.1 + 1.5;
 
 const CHOSEN_NAME: Style = Style::new(COVER_TEXT, Weight::Bold);
 
-pub type Covers = [Option<Arc<Picture>>; 4];
+pub type Covers = [Option<Arc<Picture>>; Scene::ALL.len()];
 
 /// The parts that can be used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,15 +37,26 @@ pub enum Part {
 }
 
 impl Part {
-    pub const ALL: [Part; 8] =
-        [Part::Scene(0), Part::Scene(1), Part::Scene(2), Part::Scene(3), Part::Play, Part::Volume, Part::Sleep, Part::Duck];
+    /// The scenes first, however many there are.
+    pub const ALL: [Part; Scene::ALL.len() + 4] = {
+        const SCENES: usize = Scene::ALL.len();
+        let mut all = [Part::Play; SCENES + 4];
+        let mut index = 0;
+        while index < SCENES {
+            all[index] = Part::Scene(index);
+            index += 1;
+        }
+        (all[SCENES + 1], all[SCENES + 2], all[SCENES + 3]) = (Part::Volume, Part::Sleep, Part::Duck);
+        all
+    };
 
     /// Counted from the corner of the panel.
     fn area(self, width: f32) -> Rect {
         let inner = width - SIDE * 2.0;
         match self {
             Part::Scene(index) => {
-                let cover = (inner - GAP * 3.0) / 4.0;
+                let count = Scene::ALL.len() as f32;
+                let cover = (inner - GAP * (count - 1.0)) / count;
                 Rect::new(SIDE + index as f32 * (cover + GAP), TOP, cover, COVER + COVER_NAME.0 + COVER_NAME.1)
             }
             Part::Play => Rect::new(SIDE, PLAY, BUTTON, BUTTON),

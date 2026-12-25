@@ -18,7 +18,7 @@ pub mod view {
 pub mod panel {
     use tsuta_ui::desk;
 
-    pub const WIDE: f32 = 356.0;
+    pub const WIDE: f32 = 388.0;
     pub const HIGH: f32 = ROWS + ROW * 2.0 + LAST;
     /// Between the panel and the edges of the screen.
     pub const MARGIN: f32 = 28.0;
@@ -28,11 +28,11 @@ pub mod panel {
     pub const LAST: f32 = 7.0;
 
     /// A small landscape with its name below it.
-    pub const COVER: f32 = 42.0;
+    pub const COVER: f32 = 38.0;
     pub const COVER_RADIUS: f32 = 6.0;
     pub const COVER_NAME: (f32, f32) = (4.0, 18.0);
-    pub const COVER_TEXT: f32 = 12.5;
-    pub const GAP: f32 = 10.0;
+    pub const COVER_TEXT: f32 = 12.0;
+    pub const GAP: f32 = 7.0;
     /// Line around the chosen one, and the space between them.
     pub const CHOSEN: (f32, f32) = (2.0, 2.0);
 

@@ -81,7 +81,8 @@ fn line(state: &State, begun: bool) -> String {
     let scenery = &state.scenery;
     let places = scenery.scene.places();
     let heard = places.iter().zip(scenery.spots()).filter(|(_, spot)| spot.on);
-    let names: Vec<&str> = heard.map(|(place, _)| place.name()).collect();
+    // The sentence has the word for sound already.
+    let names: Vec<&str> = heard.map(|(place, _)| place.name().trim_end_matches(" 소리")).collect();
     if names.is_empty() {
         return either("지금은 조용해요", "It is quiet now").to_owned();
     }
