@@ -73,7 +73,7 @@ impl List {
                 Row::Head(_) if index == 0 => L.head,
                 Row::Head(_) => L.head + L.head_apart,
                 Row::Nothing(..) => L.nothing,
-                _ => L.row,
+                _ => L.row + L.row_apart,
             };
         }
         tops.push(top);
@@ -84,9 +84,11 @@ impl List {
         self.tops.last().copied().unwrap_or(0.0)
     }
 
+    /// Upper end and height of a row.
     pub fn span(&self, index: usize) -> (f32, f32) {
         let top = self.tops.get(index).copied().unwrap_or(0.0);
-        (top, self.tops.get(index + 1).map_or(0.0, |end| end - top))
+        let apart = if self.rows.get(index).is_some_and(Row::is_entry) { L.row_apart } else { 0.0 };
+        (top, self.tops.get(index + 1).map_or(0.0, |end| end - top - apart))
     }
 
     /// The rows that touch this part of the list.
@@ -403,7 +405,7 @@ pub fn face(row: &Row, answer: Option<&Answer>, icons: &Icons, view: &View) -> F
         Row::Head(title) => (title.clone(), String::new(), Sign::None),
         Row::Nothing(title, small) => ((*title).to_owned(), (*small).to_owned(), Sign::None),
         Row::Hit(index) => match answer.and_then(|answer| answer.hits.get(*index)) {
-            Some(hit) => (name(hit), about(hit, state.now), sign(hit, icons, view)),
+            Some(hit) => (name(hit), shortly(hit, answer, state.now), sign(hit, icons, view)),
             None => (String::new(), String::new(), Sign::None),
         },
         Row::Window { app, id } => {
@@ -462,6 +464,30 @@ pub fn about(hit: &Hit, now: Moment) -> String {
                 (false, false) => format!("{}, {year}", words::day_long(changed.date)),
             }
         }
+    }
+}
+
+/// 토요일 오전 10:12, beside a name. A weekday is enough as long as only one day can be meant.
+fn shortly(hit: &Hit, answer: Option<&Answer>, now: Moment) -> String {
+    if hit.kind == Kind::App || hit.modified <= 0 {
+        return about(hit, now);
+    }
+    let changed = when::moment(hit.modified);
+    let (date, clock) = (changed.date, words::clock(changed.minute));
+    let ago = now.date.days() - date.days();
+    let asked = answer.and_then(|answer| answer.line.files()).and_then(|files| files.time);
+    let one_week = asked.is_some_and(|(from, to)| to.days() - from.days() < 7);
+    if ago == 0 {
+        format!("{} {clock}", words::today())
+    } else if one_week || (1..7).contains(&ago) {
+        let weekday = words::weekday(date);
+        if is_korean() { format!("{weekday}요일 {clock}") } else { format!("{weekday} {clock}") }
+    } else if date.year == now.date.year {
+        words::day(date)
+    } else if is_korean() {
+        format!("{}년 {}", date.year, words::day(date))
+    } else {
+        format!("{}, {}", words::day(date), date.year)
     }
 }
 
@@ -564,8 +590,8 @@ mod tests {
         assert_eq!((list.step(1, 8), list.step(4, -8)), (Some(4), Some(1)));
         assert_eq!(list.at(L.head + 1.0), Some(1));
         assert_eq!(list.at(5.0), None);
-        assert_eq!(list.between(0.0, L.head + L.row), 0..2);
-        assert_eq!(list.between(L.head + 1.0, L.head + L.row + 1.0), 1..3);
+        assert_eq!(list.between(0.0, L.head + L.row + L.row_apart), 0..2);
+        assert_eq!(list.between(L.head + 1.0, L.head + L.row + L.row_apart + 1.0), 1..3);
         assert_eq!(List::new(vec![head()]).step(0, 1), None);
     }
 
@@ -574,6 +600,22 @@ mod tests {
         assert_eq!((size(1_677_721), size(1_003_520), size(12)), ("1.6 MB".into(), "980 KB".into(), "12 B".into()));
         assert_eq!((grouped(6), grouped(1_234_567)), ("6".into(), "1,234,567".into()));
         assert_eq!(address("a 온"), "https://www.google.com/search?q=a%20%EC%98%A8");
+    }
+
+    #[test]
+    fn a_weekday_stands_only_where_one_day_can_be_meant() {
+        let _turn = words::speak(Language::Korean);
+        let day = |year, month, day| Moment { date: tsuta_index::Date { year, month, day }, minute: 612 };
+        let said = |changed: Moment| {
+            let path = std::path::PathBuf::from("C:/a.jpg");
+            let modified = when::seconds(changed);
+            let hit = Hit { name: "a.jpg".into(), path, kind: Kind::Picture, modified, size: 1, points: 0 };
+            shortly(&hit, None, day(2026, 12, 24))
+        };
+        assert_eq!(said(day(2026, 12, 24)), "오늘 오전 10:12");
+        assert_eq!(said(day(2026, 12, 18)), "금요일 오전 10:12");
+        assert_eq!(said(day(2026, 12, 17)), "12월 17일");
+        assert_eq!(said(day(2025, 12, 17)), "2025년 12월 17일");
     }
 
     #[test]

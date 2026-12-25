@@ -6,24 +6,39 @@ use trellis_files::api::{Facts, Picture, Preview, PreviewBody, Table};
 use tsuta_index::Appointment;
 use tsuta_shell::Rect as Pixels;
 use tsuta_shell::WindowId;
+use tsuta_ui::desk::Ground;
 use tsuta_ui::theme::{DESK_DARK, DESK_LIGHT};
 
 /// The buttons with the room above them.
 const FOOT: f32 = L.button + L.button_above;
-/// Name, facts and folders of a file, each with the room above it.
-const NAME: (f32, f32) = (14.0, L.name * 1.3);
-const FACT: (f32, f32) = (NAME.0 + NAME.1 + 3.0, L.fact * 1.45);
-const WAY: f32 = FACT.0 + FACT.1 + 6.0;
-const ABOUT: f32 = WAY + FACT.1;
+/// Name and facts below the picture, with the room above them.
+const ABOUT: f32 = L.name_above + L.name_line + L.fact_line;
+/// Between a button and its key.
+const KEY_GAP: f32 = 9.0;
+/// Between two facts.
+const APART: f32 = 16.0;
 
 /// The area of the picture above the name.
 fn see(side: Rect) -> Rect {
     Rect { h: (side.h - FOOT - ABOUT).max(0.0), ..side }
 }
 
+/// What is known of the content of the chosen file, the sharp one and the small picture.
+#[derive(Default)]
+pub struct Content(Option<Arc<Preview>>, Option<Arc<Picture>>);
+
+impl PartialEq for Content {
+    fn eq(&self, other: &Content) -> bool {
+        fn same<T>(one: &Option<Arc<T>>, other: &Option<Arc<T>>) -> bool {
+            one.as_ref().map(Arc::as_ptr) == other.as_ref().map(Arc::as_ptr)
+        }
+        same(&self.0, &other.0) && same(&self.1, &other.1)
+    }
+}
+
 /// Lets Windows draw a window into the picture.
 pub fn living(id: WindowId, side: Rect, cx: &Cx) -> Option<Thumbnail> {
-    let area = see(side).inset(14.0, 14.0);
+    let area = see(side);
     let pixel = |length: f32| (length * cx.scale).round() as i32;
     let place = Pixels::new(pixel(area.x), pixel(area.y), pixel(area.w), pixel(area.h));
     let picture = Thumbnail::new(cx.window, id).ok()?;
@@ -33,8 +48,15 @@ pub fn living(id: WindowId, side: Rect, cx: &Cx) -> Option<Thumbnail> {
 }
 
 impl Find {
+    pub(super) fn content(&self, state: &State, scale: f32) -> Content {
+        let Some(hit) = self.hit().filter(|hit| hit.kind != Kind::App) else { return Content::default() };
+        let sharp = state.preview.as_ref().filter(|preview| preview.path == hit.path);
+        Content(sharp.cloned(), state.thumbnails.get(&rows::photo_key(hit, scale)).cloned().flatten())
+    }
+
     pub(super) fn paint_side(&mut self, canvas: &mut Canvas, places: &Places, view: &View) {
         self.buttons.clear();
+        self.seen = self.content(view.state, view.scale);
         let side = places.side;
         let above = Rect { h: (side.h - FOOT).max(0.0), ..side };
         let reading = self.answer.as_ref().filter(|_| !self.sent.is_empty()).map(|answer| rows::meant(answer));
@@ -73,25 +95,23 @@ impl Find {
         let mut x = side.x;
         for (index, (act, name, key)) in self.acts().into_iter().enumerate() {
             let first = index == 0;
-            let (text, keys) =
-                (bold(L.button_text), Style::new(L.button_text * if first { 0.87 } else { 0.83 }, Weight::Semibold));
-            let (length, plate) = (canvas.width(name, text).ceil(), (canvas.width(key, keys).ceil() + 12.0).max(26.0));
-            let (pad, end) = (L.button * 0.36, L.button * 0.2);
-            let area = Rect::new(x, side.bottom() - L.button, pad + length + 12.0 + plate + end, L.button);
-            x = area.right() + 9.0;
+            let (text, keys) = (Style::new(L.button_text, Weight::Semibold).tabular(), parts::small(desk.theme.dark));
+            let (length, tail) = (canvas.width(name, text), canvas.width(key, keys));
+            let area = Rect::new(x, side.bottom() - L.button, 2.0 * L.button_pad + length + KEY_GAP + tail, L.button);
+            x = area.right() + 8.0;
             let over = self.over == Some(Spot::Act(act));
+            let quiet = desk.ink.alpha(if desk.theme.dark { 0.1 } else { 0.075 });
             let ground = match (first, over) {
                 (true, false) => desk.chosen,
                 (true, true) => desk.chosen.mix(desk.chosen_ink, 0.1),
-                (false, false) => desk.fill_strong.fade(L.grounds),
-                (false, true) => desk.band,
+                (false, false) => quiet,
+                (false, true) => quiet.fade(1.7),
             };
-            let (ink, soft) = if first { (desk.chosen_ink, desk.chosen_ink) } else { (desk.ink, desk.ink_soft) };
+            let (ink, soft) = if first { (desk.chosen_ink, desk.chosen_ink.fade(0.94)) } else { (desk.ink, desk.ink_soft) };
             canvas.round(area, L.button_radius, ground);
-            canvas.text(name, Rect::new(area.x + pad, area.y, length + 2.0, area.h), text, ink);
-            let plate = Rect::new(area.right() - end - plate, area.y, plate, area.h).centered(plate, L.button * 0.55);
-            canvas.round(plate, 6.0, if first { desk.chosen_ink.fade(0.18) } else { desk.fill_strong });
-            canvas.text(key, plate, keys.aligned(Align::Center), soft);
+            let words = Rect::new(area.x + L.button_pad, area.y, length + 2.0, area.h);
+            canvas.text(name, words, text, ink);
+            canvas.text(key, Rect { x: words.x + length + KEY_GAP, w: tail + 2.0, ..words }, keys, soft);
             self.paint_focus(canvas, Spot::Act(act), area, L.button_radius, view);
             self.buttons.push((act, area));
         }
@@ -100,15 +120,14 @@ impl Find {
     fn paint_hit(&self, canvas: &mut Canvas, side: Rect, view: &View) {
         let Some(hit) = self.hit() else { return };
         let (desk, area) = (view.desk, see(side));
-        let preview = view.state.preview.as_deref().filter(|preview| preview.path == hit.path && hit.kind != Kind::App);
+        let preview = self.seen.0.as_deref();
         if !self.paint_content(canvas, area, hit, preview, view) {
-            canvas.round(area, L.see_radius, desk.fill.fade(L.grounds));
             if hit.kind == Kind::Folder {
                 paint_folder(canvas, area, preview, view);
             } else if let Some(icon) = self.icons.of(hit, view.state) {
                 canvas.picture(&icon, area.centered(L.see_icon, L.see_icon), 0.0, 1.0);
             } else {
-                parts::sign(canvas, rows::line_icon(hit.kind), area.centered(64.0, 64.0), desk.ink_soft);
+                parts::sign(canvas, rows::line_icon(hit.kind), area.centered(L.see_sign, L.see_sign), desk.ink_soft);
             }
         }
         let mut facts = vec![rows::about(hit, view.state.now)];
@@ -124,8 +143,7 @@ impl Find {
     fn paint_content(&self, canvas: &mut Canvas, area: Rect, hit: &Hit, preview: Option<&Preview>, view: &View) -> bool {
         let desk = view.desk;
         let body = preview.map(|preview| &preview.body);
-        let small = view.state.thumbnails.get(&rows::photo_key(hit, view.scale)).cloned().flatten();
-        match (body, small) {
+        match (body, &self.seen.1) {
             (Some(PreviewBody::Picture(picture)), _) => paint_picture(canvas, area, picture, is_page(hit.kind), view),
             (Some(PreviewBody::Text { text, .. }), _) => {
                 canvas.round(area, L.see_radius, desk.sheet);
@@ -137,7 +155,7 @@ impl Find {
             }
             // The small picture is there at once and the sharp one takes its place.
             (None | Some(PreviewBody::Loading | PreviewBody::Pages(_)), Some(small)) => {
-                paint_picture(canvas, area, &small, is_page(hit.kind), view);
+                paint_picture(canvas, area, small, is_page(hit.kind), view);
             }
             _ => return false,
         }
@@ -147,14 +165,13 @@ impl Find {
     fn paint_window(&self, canvas: &mut Canvas, side: Rect, app: &str, id: WindowId, view: &View) {
         let (state, area) = (view.state, see(side));
         let known = state.app(app);
-        canvas.round(area, L.see_radius, view.desk.fill.fade(L.grounds));
         if self.live.is_none() {
             match known.and_then(|app| app.icon.as_ref().filter(|_| !app.is_trellis())) {
                 Some(icon) => canvas.picture(icon, area.centered(L.see_icon, L.see_icon), 0.0, 1.0),
                 None if known.is_some_and(|app| app.is_trellis()) => {
                     canvas.emblem(FOLDER, area.centered(L.see_icon, L.see_icon), 1.0)
                 }
-                None => parts::sign(canvas, Icon::Program, area.centered(64.0, 64.0), view.desk.ink_soft),
+                None => parts::sign(canvas, Icon::Program, area.centered(L.see_sign, L.see_sign), view.desk.ink_soft),
             }
         }
         let mut facts = vec![known.map(|app| app.name.clone()).unwrap_or_default()];
@@ -194,50 +211,44 @@ fn told(facts: &Facts) -> Vec<String> {
 
 fn paint_about(canvas: &mut Canvas, side: Rect, name: &str, facts: &[String], way: &[String], view: &View) {
     let desk = view.desk;
-    let area = Rect::new(side.x + 2.0, side.bottom() - FOOT - ABOUT, side.w - 4.0, ABOUT);
-    let line = |y: f32, h: f32| Rect { y: area.y + y, h, ..area };
-    canvas.text(name, line(NAME.0, NAME.1), set(L.name, Weight::Bold, -0.04).keeping(Keep::Ends), desk.ink);
-    let small = parts::text(L.fact);
+    let area = Rect::new(side.x + 2.0, side.bottom() - FOOT - ABOUT + L.name_above, side.w - 4.0, L.name_line);
+    let title = flat(Style { size: L.name, ..parts::strong() }).keeping(Keep::Ends);
+    let length = canvas.width(name, title).ceil() + 1.0;
+    let taken = if way.is_empty() { 0.0 } else { paint_way(canvas, area, length, way, view) };
+    canvas.text(name, Rect { w: area.w - taken, ..area }, title, desk.ink);
+    let small = flat(parts::fact(desk.theme.dark));
     let mut x = area.x;
     for fact in facts.iter().filter(|fact| !fact.is_empty()) {
         let width = canvas.width(fact, small).ceil() + 1.0;
-        let place = Rect { x, w: width.min(area.right() - x), ..line(FACT.0, FACT.1) };
-        canvas.text(fact, place, small, desk.ink_soft);
-        x += width + 17.0;
-    }
-    if !way.is_empty() {
-        paint_way(canvas, line(WAY, FACT.1), way, view);
+        let place = Rect::new(x, area.bottom(), width.min(area.right() - x), L.fact_line);
+        if place.w > 0.0 {
+            canvas.text(fact, place, small, desk.ink_soft);
+        }
+        x += width + APART;
     }
 }
 
-/// The folders that lead to a file. The first ones are left out when they do not fit.
-fn paint_way(canvas: &mut Canvas, line: Rect, way: &[String], view: &View) {
-    const GAP: f32 = 8.0;
-    const STEP: f32 = GAP + 10.0 + GAP;
-    let (small, ink) = (parts::text(L.fact), view.desk.ink_soft);
-    canvas.emblem(FOLDER, Rect::new(line.x, line.y, 18.0, line.h).centered(18.0, 18.0), 1.0);
-    let mut room = line.w - 18.0 - GAP;
-    let mut begin = way.len();
-    while begin > 0 {
-        let width = canvas.width(&way[begin - 1], small).ceil() + 1.0 + STEP;
-        // The sign for what was left out needs its place too.
-        if width > room - if begin > 1 { 16.0 + STEP } else { 0.0 } && begin < way.len() {
-            break;
+/// The folders that lead to a file, at the right end of the line with its name. The first ones are left out when
+/// they do not fit. Gives the width that is taken from the name.
+fn paint_way(canvas: &mut Canvas, line: Rect, name: f32, way: &[String], view: &View) -> f32 {
+    const SIGN: f32 = 18.0;
+    const GAP: f32 = 6.0;
+    let style = flat(parts::fact(view.desk.theme.dark)).keeping(Keep::Ends);
+    let room = (line.w - name - APART).max(line.w * 0.4) - SIGN - GAP;
+    let mut begin = 0;
+    let (words, width) = loop {
+        let left_out = if begin > 0 { "… › " } else { "" };
+        let words = format!("{left_out}{}", way[begin..].join(" › "));
+        let width = canvas.width(&words, style).ceil() + 1.0;
+        if width <= room || begin + 1 >= way.len() {
+            break (words, width.min(room));
         }
-        (room, begin) = (room - width, begin - 1);
-    }
-    let left_out = (begin > 0).then_some("…");
-    let mut x = line.x + 18.0 + GAP;
-    for (index, folder) in left_out.into_iter().chain(way[begin..].iter().map(|folder| &folder[..])).enumerate() {
-        if index > 0 {
-            let place = Rect::new(x, line.y, 10.0, line.h).centered(10.0, 10.0);
-            parts::sign(canvas, Icon::Right, place, ink);
-            x += 10.0 + GAP;
-        }
-        let width = (canvas.width(folder, small).ceil() + 1.0).min(line.right() - x);
-        canvas.text(folder, Rect { x, w: width, ..line }, small.keeping(Keep::Ends), ink);
-        x += width - 1.0 + GAP;
-    }
+        begin += 1;
+    };
+    let place = Rect::new(line.right() - width, line.y, width, line.h);
+    canvas.text(&words, place, style, view.desk.ink_soft);
+    canvas.emblem(FOLDER, Rect::new(place.x - GAP - SIGN, line.y, SIGN, line.h).centered(SIGN, SIGN), 1.0);
+    width + SIGN + GAP + APART
 }
 
 /// Fills the area. A picture that would lose too much of itself is shown whole, and a page from its upper end.
@@ -246,53 +257,59 @@ fn paint_picture(canvas: &mut Canvas, area: Rect, picture: &Arc<Picture>, page: 
     let grow = (area.w / width).max(area.h / height);
     let (w, h) = (width * grow, height * grow);
     if !page && area.w * area.h < w * h * 0.5 {
-        canvas.round(area, L.see_radius, view.desk.fill.fade(L.grounds));
         return canvas.picture(picture, area.fitted(width, height), 4.0, 1.0);
     }
-    let above = if page { 0.0 } else { (h - area.h) * 0.45 };
+    let above = if page { 0.0 } else { (h - area.h) / 2.0 };
     let place = Rect::new(area.x - (w - area.w) / 2.0, area.y - above, w, h);
     canvas.clipped_round(area, L.see_radius, |canvas| canvas.picture(picture, place, 0.0, 1.0));
+    canvas.outline(area, L.see_radius, 0.5, view.desk.ink.alpha(0.18));
 }
 
 fn paint_text(canvas: &mut Canvas, area: Rect, text: &str, code: bool, view: &View) {
-    let inside = area.inset(22.0, 18.0);
+    const LINE: f32 = 18.0;
+    let inside = Rect { y: area.y + 13.0, h: area.h - 13.0, ..area.inset(16.0, 0.0) };
     let ink = view.desk.ink;
-    canvas.clipped(inside, |canvas| {
-        if code {
-            let style = Style::new(13.0, Weight::Regular).fixed();
-            let lines = text.lines().take((inside.h / 20.0).ceil() as usize);
-            for (index, line) in lines.enumerate() {
+    if code {
+        let style = Style::new(12.0, Weight::Regular).fixed();
+        let hidden = text.lines().take(100).count() as f32 * LINE - inside.h;
+        canvas.soft_ends(inside, 0.0, hidden, |canvas| {
+            for (index, line) in text.lines().take((inside.h / LINE).ceil() as usize).enumerate() {
                 let line: String = line.replace('\t', "    ").chars().take(140).collect();
-                canvas.text(&line, Rect { y: inside.y + index as f32 * 20.0, h: 20.0, ..inside }, style, ink);
+                canvas.text(&line, Rect { y: inside.y + index as f32 * LINE, h: LINE, ..inside }, style, ink);
             }
-        } else {
-            let begin: String = text.chars().take(1200).collect();
-            canvas.paragraph(&begin, inside, parts::text(15.5), ink);
-        }
-    });
+        });
+    } else {
+        let (begin, style) = (text.chars().take(1200).collect::<String>(), flat(parts::body(view.desk.theme.dark)));
+        let hidden = canvas.paragraph_height(&begin, inside.w, style) - inside.h;
+        canvas.soft_ends(inside, 0.0, hidden, |canvas| canvas.paragraph(&begin, inside, style, ink));
+    }
 }
 
 fn paint_table(canvas: &mut Canvas, area: Rect, table: &Table, view: &View) {
-    const LINE: f32 = 32.0;
     let desk = view.desk;
     let count = table.rows.iter().take(12).map(Vec::len).max().unwrap_or(1).clamp(1, 6);
     let width = area.w / count as f32;
-    for (index, row) in table.rows.iter().take((area.h / LINE).ceil() as usize).enumerate() {
-        let y = area.y + index as f32 * LINE;
+    // Whole lines fill the area.
+    let lines = (area.h / 26.0).round().max(1.0);
+    let height = area.h / lines;
+    for (index, row) in table.rows.iter().take(lines as usize).enumerate() {
+        let line = Rect { y: area.y + index as f32 * height, h: height, ..area };
         let heading = index == 0 && table.heading;
         if heading {
-            canvas.fill(Rect::new(area.x, y, area.w, LINE), desk.band_soft);
+            canvas.fill(line, desk.band_soft);
+        } else if index > 0 {
+            canvas.fill(Rect { y: canvas.snap(line.y), h: 1.0, ..line }, desk.line);
         }
+        let style = if heading { Style { size: 12.5, ..parts::strong() } } else { parts::fact(desk.theme.dark) };
         for (column, words) in row.iter().take(count).enumerate() {
-            let cell = Rect::new(area.x + column as f32 * width + 14.0, y, width - 20.0, LINE);
-            canvas.text(words, cell, if heading { bold(14.0) } else { parts::text(14.0) }, desk.ink);
+            let cell = Rect { x: area.x + column as f32 * width + 11.0, w: width - 16.0, ..line };
+            canvas.text(words, cell, style, desk.ink);
         }
-        canvas.fill(Rect::new(area.x, y + LINE - 1.0, area.w, 1.0), desk.line);
     }
 }
 
 fn paint_folder(canvas: &mut Canvas, area: Rect, preview: Option<&Preview>, view: &View) {
-    canvas.emblem(FOLDER, area.centered(L.see_icon, L.see_icon).moved(0.0, -14.0), 1.0);
+    canvas.emblem(FOLDER, area.centered(L.see_icon, L.see_icon).moved(0.0, -12.0), 1.0);
     let Some(PreviewBody::Folder(all)) = preview.map(|preview| &preview.body) else { return };
     let (files, folders) = (rows::grouped(all.files as usize), rows::grouped(all.folders as usize));
     let size = rows::size(all.bytes);
@@ -301,14 +318,13 @@ fn paint_folder(canvas: &mut Canvas, area: Rect, preview: Option<&Preview>, view
     } else {
         format!("{files} files, {folders} folders, {size}")
     };
-    let line = Rect::new(area.x + 20.0, area.center().y + L.see_icon / 2.0 - 4.0, area.w - 40.0, 26.0);
-    canvas.text(&words, line, parts::text(15.0).aligned(Align::Center), view.desk.ink_soft);
+    let line = Rect::new(area.x + 20.0, area.center().y + L.see_icon / 2.0 - 4.0, area.w - 40.0, 22.0);
+    canvas.text(&words, line, parts::fact(view.desk.theme.dark).aligned(Align::Center), view.desk.ink_soft);
 }
 
 fn paint_large(canvas: &mut Canvas, side: Rect, icon: Icon, name: &str, about: &str, view: &View) {
     let area = see(side);
-    canvas.round(area, L.see_radius, view.desk.fill.fade(L.grounds));
-    parts::sign(canvas, icon, area.centered(72.0, 72.0), view.desk.accent);
+    parts::sign(canvas, icon, area.centered(L.see_sign, L.see_sign), view.desk.accent);
     paint_about(canvas, side, name, &[about.to_owned()], &[], view);
 }
 
@@ -323,23 +339,23 @@ fn paint_deed(canvas: &mut Canvas, side: Rect, id: u32, view: &View) {
     let area = see(side);
     canvas.clipped_round(area, L.see_radius, |canvas| {
         canvas.pane_ground(area, 0.0, desk, Ground::Solid);
-        let bar = Rect { h: 26.0, ..area };
-        canvas.fill(bar, desk.fill_strong);
-        for index in 0..4 {
-            let dot = Rect::new(area.x + 14.0 + index as f32 * 24.0, bar.y + 6.0, 14.0, 14.0);
-            canvas.round(dot, 4.0, if index == 0 { desk.accent } else { desk.ink_faint.fade(0.5) });
-        }
-        let pane = Rect::new(area.x + area.w * 0.2, area.y + 52.0, area.w * 0.6, area.h);
-        canvas.pane(pane, desk, view.state.ground);
+        let bar = Rect { h: 16.0, ..area };
+        canvas.fill(bar, desk.glass_bar);
         for index in 0..5 {
-            let row = Rect::new(pane.x + 16.0, pane.y + 18.0 + index as f32 * 42.0, pane.w - 32.0, 36.0);
+            let dot = Rect::new(bar.center().x - 37.0 + index as f32 * 16.0, bar.y + 3.5, 9.0, 9.0);
+            canvas.round(dot, 2.5, if index == 0 { desk.accent } else { desk.ink_faint.fade(0.5) });
+        }
+        let pane = Rect::new(area.x + area.w * 0.2, area.y + 34.0, area.w * 0.6, area.h);
+        canvas.pane(pane, desk, view.state.ground);
+        for index in 0..6 {
+            let row = Rect::new(pane.x + 10.0, pane.y + 11.0 + index as f32 * 26.0, pane.w - 20.0, 25.0);
             let chosen = index == 1;
             if chosen {
-                canvas.round(row, 7.0, desk.chosen);
+                canvas.round(row, 6.0, desk.chosen);
             }
-            canvas.emblem(FOLDER, Rect::new(row.x + 12.0, row.y, 22.0, row.h).centered(22.0, 22.0), 1.0);
-            let line = Rect::new(row.x + 46.0, row.y + 14.0, row.w * [0.5, 0.36, 0.44, 0.3, 0.4][index], 8.0);
-            canvas.round(line, 4.0, if chosen { desk.chosen_ink } else { desk.ink.fade(0.55) });
+            canvas.emblem(FOLDER, Rect::new(row.x + 9.0, row.y, 16.0, row.h).centered(16.0, 16.0), 1.0);
+            let line = Rect::new(row.x + 35.0, row.y + 9.5, row.w * [0.5, 0.36, 0.44, 0.3, 0.4, 0.34][index], 6.0);
+            canvas.round(line, 3.0, if chosen { desk.chosen_ink } else { desk.ink.fade(0.55) });
         }
     });
     let name = if desk.theme.dark { either("어두운 테마", "Dark theme") } else { either("밝은 테마", "Light theme") };
@@ -348,18 +364,14 @@ fn paint_deed(canvas: &mut Canvas, side: Rect, id: u32, view: &View) {
 }
 
 fn paint_note(canvas: &mut Canvas, area: Rect, text: &str, view: &View) {
-    let (desk, style) = (view.desk, set(24.0, Weight::Semibold, -0.03));
-    let width = (area.w * 0.62).min(380.0);
-    let height = canvas.paragraph_height(text, width - 56.0, style).clamp(34.0, (area.h - 90.0).max(34.0));
-    let card = area.centered(width, height + 84.0);
-    canvas.round(card, 10.0, desk.note);
-    canvas.text(
-        either("할 일", "To do"),
-        Rect::new(card.x + 28.0, card.y + 20.0, width - 56.0, 22.0),
-        bold(14.0),
-        desk.note_soft,
-    );
-    let inside = Rect::new(card.x + 28.0, card.y + 50.0, width - 56.0, height);
+    let (desk, style) = (view.desk, Style { size: 17.0, ..parts::strong() });
+    let width = (area.w * 0.62).min(290.0);
+    let height = canvas.paragraph_height(text, width - 36.0, style).clamp(24.0, (area.h - 60.0).max(24.0));
+    let card = area.centered(width, height + 54.0);
+    canvas.round(card, 8.0, desk.note);
+    let inside = Rect::new(card.x + 18.0, card.y + 36.0, width - 36.0, height);
+    let heading = Rect { y: card.y + 12.0, h: 20.0, ..inside };
+    canvas.text(either("할 일", "To do"), heading, Style { size: 12.5, ..parts::strong() }, desk.note_soft);
     canvas.clipped(inside, |canvas| canvas.paragraph(text, inside, style, desk.note_ink));
 }
 
@@ -368,18 +380,18 @@ fn paint_result(canvas: &mut Canvas, area: Rect, question: &str, result: &str, w
     let desk = view.desk;
     let room = area.w - 20.0;
     let letters = result.chars().count().max(5) as f32;
-    let style = |size: f32| Style::new(size, Weight::Bold).tracked(if whole { -0.055 } else { -0.04 });
-    let mut size = if whole { (L.result * 7.8 / letters).min(L.result) } else { L.result * 0.31 };
+    let style = |size: f32| Style::new(size, Weight::Bold).tracked(if whole { -0.03 } else { 0.0 });
+    let mut size = if whole { (L.result * 7.8 / letters).min(L.result) } else { 17.0 };
     let width = canvas.width(result, style(size));
     if width > room {
-        size = (size * room / width).max(20.0);
+        size = (size * room / width).max(17.0);
     }
-    let above = L.result * 0.32;
+    let above = 25.0;
     let height = above + size * 1.1;
     let top = area.y + ((area.h - 20.0 - height) / 2.0).max(0.0);
-    let line = |y: f32, h: f32| Rect::new(area.x + 10.0, y, room, h);
-    canvas.text(question, line(top, above), set(L.result * 0.22, Weight::Medium, -0.02).keeping(Keep::Ends), desk.ink_soft);
-    let place = Rect { x: area.x + if whole { 7.0 } else { 10.0 }, w: room + 6.0, ..line(top + above, size * 1.1) };
+    let line = |y: f32, h: f32| Rect::new(area.x + 2.0, y, room, h);
+    canvas.text(question, line(top, above), flat(parts::plain(16.0, desk.theme.dark)).keeping(Keep::Ends), desk.ink_soft);
+    let place = Rect { x: area.x + if whole { -1.0 } else { 2.0 }, w: room + 6.0, ..line(top + above, size * 1.1) };
     canvas.text(result, place, style(size).keeping(Keep::Ends), desk.ink);
 }
 
@@ -399,35 +411,35 @@ fn paint_day(canvas: &mut Canvas, area: Rect, plan: &Appointment, view: &View) {
     let busy = others.iter().any(|(span, _)| touches(*span));
 
     // The texts beside the large number go with its size.
-    let (wide, letters) = (L.day * 1.46, (L.day * 0.16).max(13.0));
+    let (wide, letters) = (L.day * 1.46, 13.5);
     let (line, below) = (letters * 1.48, letters * 1.68 + L.day * 1.02);
-    let column = |y: f32, h: f32| Rect::new(area.x + 8.0, area.y + y, wide - 10.0, h);
-    let small = set(letters, Weight::Semibold, -0.012);
+    let column = |y: f32, h: f32| Rect::new(area.x + 3.0, area.y + y, wide - 5.0, h);
+    let small = Style { size: letters, ..parts::strong() };
     canvas.text(&words::month(plan.date.month), column(4.0, line), small, desk.ink);
-    let day = Rect { x: area.x + 2.0, w: wide, ..column(letters * 1.68, L.day * 1.02) };
-    canvas.text(&plan.date.day.to_string(), day, Style::new(L.day, Weight::Bold).tracked(-0.06), desk.ink);
+    let day = Rect { x: area.x, w: wide, ..column(letters * 1.68, L.day * 1.02) };
+    canvas.text(&plan.date.day.to_string(), day, Style::new(L.day, Weight::Bold).tracked(-0.04), desk.ink);
     let weekday = words::weekday(plan.date);
     let weekday = if words::is_korean() { format!("{weekday}요일") } else { weekday.to_owned() };
     canvas.text(&weekday, column(below, line), small, desk.ink);
     let mut y = below + letters * 1.68;
     for title in whole.into_iter().take(3) {
-        canvas.text(title, column(y, line), bold(letters * 0.84), desk.ink_soft);
+        canvas.text(title, column(y, line), Style { size: 12.0, ..parts::strong() }, desk.ink_soft);
         y += letters * 1.26;
     }
     if busy {
         let words = either("겹치는 일정이 있어요", "Overlaps with another plan");
-        canvas.paragraph(words, column(y, 3.0 * line), bold(letters * 0.84), desk.warm);
+        canvas.paragraph(words, column(y, 3.0 * line), Style { size: 12.0, ..parts::strong() }, desk.warm);
     }
 
     let mut hours = Rect::new(area.x + L.day * 1.66, area.y, area.w - L.day * 1.66, area.h);
     if new.is_none() {
-        let band = Rect::new(hours.x, hours.y, hours.w, 52.0);
+        let band = Rect::new(hours.x, hours.y, hours.w, 40.0);
         paint_plan(canvas, band, rows::title(plan), words::all_day(), true, view);
-        hours = Rect { y: hours.y + 60.0, h: (hours.h - 60.0).max(0.0), ..hours };
+        hours = Rect { y: hours.y + 46.0, h: (hours.h - 46.0).max(0.0), ..hours };
     }
     let first = others.iter().map(|(span, _)| span.0.floor()).fold(9.0, f32::min);
     let begin = new.map_or(first, |new| new.0.floor() - 1.0).clamp(0.0, 18.0);
-    let place = |hour: f32| hours.y + 12.0 + (hour - begin) * L.hour;
+    let place = |hour: f32| hours.y + 8.0 + (hour - begin) * L.hour;
     canvas.clipped(hours, |canvas| {
         for hour in begin as u16..=24 {
             let y = place(f32::from(hour));
@@ -436,7 +448,11 @@ fn paint_day(canvas: &mut Canvas, area: Rect, plan: &Appointment, view: &View) {
             }
             canvas.fill(Rect::new(hours.x, canvas.snap(y), hours.w, 1.0), desk.line);
             let label = if words::is_korean() { words::clock_words(hour % 24 * 60) } else { words::hour(hour) };
-            canvas.text(&label, Rect::new(hours.x, y + 4.0, L.hour_left - 4.0, 18.0), parts::text(L.fact * 0.9), desk.ink_faint);
+            let words = Rect::new(hours.x, y + 2.0, L.hour_left - 4.0, 18.0);
+            // Half a name says nothing.
+            if words.bottom() <= hours.bottom() {
+                canvas.text(&label, words, flat(parts::small(desk.theme.dark)), desk.ink_soft);
+            }
         }
         let (left, room) = (hours.x + L.hour_left, hours.w - L.hour_left);
         let middle = left + room / 2.0;
@@ -453,7 +469,7 @@ fn paint_day(canvas: &mut Canvas, area: Rect, plan: &Appointment, view: &View) {
         }
         if let (Some(time), Some(start)) = (new, plan.begin) {
             let left = if busy { middle + 2.0 } else { left };
-            let tall = ((time.1 - time.0) * L.hour - 4.0).max(36.0);
+            let tall = ((time.1 - time.0) * L.hour - 4.0).max(28.0);
             let block = Rect::new(left, place(time.0) + 2.0, hours.right() - left, tall);
             paint_plan(canvas, block, rows::title(plan), &from_to(start, plan.length, busy), true, view);
         }
@@ -462,21 +478,17 @@ fn paint_day(canvas: &mut Canvas, area: Rect, plan: &Appointment, view: &View) {
 
 fn paint_plan(canvas: &mut Canvas, area: Rect, title: &str, time: &str, new: bool, view: &View) {
     let desk = view.desk;
-    canvas.round(area, L.row_radius - 1.0, if new { desk.band } else { desk.fill_strong.fade(L.grounds) });
-    let line = |y: f32, h: f32| Rect::new(area.x + L.row_pad, area.y + y, area.w - L.row_pad * 1.5, h);
+    canvas.round(area, 6.0, if new { desk.theme.open } else { desk.fill_strong });
+    let line = |y: f32, h: f32| Rect::new(area.x + 10.0, area.y + y, area.w - 15.0, h);
     if !new {
-        canvas.text(title, line(3.0, area.h.min(32.0) - 6.0), bold(L.row_small * 1.1), desk.ink);
+        canvas.text(title, line(0.0, area.h.min(26.0)), parts::fact(desk.theme.dark), desk.ink);
         return;
     }
-    let both = area.h >= 48.0;
-    canvas.text(
-        title,
-        if both { line(7.0, 23.0) } else { line(0.0, area.h) },
-        set(L.row_title * 1.06, Weight::Bold, -0.03),
-        desk.ink,
-    );
+    let both = area.h >= 34.0 && !time.is_empty();
+    let place = if both { line(area.h.min(40.0) / 2.0 - 18.0, 19.0) } else { line(0.0, area.h) };
+    canvas.text(title, place, parts::strong(), desk.ink);
     if both {
-        canvas.text(time, line(30.0, 20.0), parts::text(L.row_small), desk.ink_soft);
+        canvas.text(time, place.moved(0.0, 17.0), parts::small(desk.theme.dark), desk.ink_soft);
     }
 }
 
