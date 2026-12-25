@@ -110,6 +110,16 @@ impl Windows {
         });
     }
 
+    /// Returns the original path when a file browser should show it instead.
+    pub fn open_file(
+        &self,
+        path: std::path::PathBuf,
+        answer: impl FnOnce(windows::core::Result<Option<std::path::PathBuf>>) + Send + 'static,
+    ) {
+        self.acts
+            .run(move || answer(start::open_file(path, start_now)));
+    }
+
     /// The name and the icon of a program, with the side of the icon in pixels. The answer comes on a worker.
     /// A window helps when the program itself has no icon.
     pub fn look(
