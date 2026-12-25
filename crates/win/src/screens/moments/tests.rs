@@ -209,6 +209,7 @@ fn every_action_title_fits_the_actual_history_row_in_both_languages() {
 #[test]
 fn quiet_hours_allow_explicit_undo_and_view_of_a_missed_download() {
     use tsuta_shell::system::quiet::Quiet;
+    let _turn = crate::words::speak(trellis_words::Language::Korean);
     for quiet in [Quiet::Priority, Quiet::Alarms] {
         let mut d = DemoPane::new(None);
         d.state.quiet = quiet;

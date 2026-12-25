@@ -358,6 +358,7 @@ mod tests {
 
     #[test]
     fn files_far_away_are_not_asked_for() {
+        let _turn = words::speak(Language::Korean);
         assert_eq!(key_of(Path::new(r"\\server\share\photo.jpg"), 60), None);
         assert_eq!(key_of(Path::new("가나"), 60), None);
         assert!(key_of(&demo::path_of("토마토 잎.jpg"), 60).is_some());

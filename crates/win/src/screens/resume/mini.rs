@@ -874,6 +874,7 @@ mod tests {
 
     #[test]
     fn every_kind_of_window_can_be_drawn_empty() {
+        let _turn = crate::words::speak(trellis_words::Language::Korean);
         let kinds = [
             Kind::Folder,
             Kind::Explorer,

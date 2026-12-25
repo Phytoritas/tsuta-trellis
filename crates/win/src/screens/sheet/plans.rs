@@ -577,6 +577,7 @@ mod tests {
 
     #[test]
     fn the_next_appointment_is_always_among_the_shown_ones() {
+        let _turn = crate::words::speak(Language::Korean);
         let mut state = demo::state(false);
         state.now = NOW;
         assert_eq!(coming(&state, 5).first().map(|plan| &*plan.title), Some("온습도계 점검"));

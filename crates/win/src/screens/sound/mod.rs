@@ -856,6 +856,7 @@ mod tests {
 
     #[test]
     fn the_last_landscape_is_reached_in_every_way() {
+        let _turn = crate::words::speak(trellis_words::Language::Korean);
         let mut trial = Trial::new();
         let named = trial.shown.panel.names(&trial.shown.view(&trial.state));
         let alley = named.iter().find(|named| named.name == Scene::Alley.name()).expect("a name for the reader");

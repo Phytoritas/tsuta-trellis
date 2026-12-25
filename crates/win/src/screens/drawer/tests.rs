@@ -103,6 +103,7 @@ fn keys_and_named_buttons_request_the_same_actions() {
 #[test]
 fn drop_feedback_and_progress_follow_real_events() {
     use tsuta_shell::workspace::link::{Deed, Work};
+    let _turn = crate::words::speak(trellis_words::Language::Korean);
     let (mut shown, mut state, mut canvas) = open();
     for on in [true, false] {
         shown.ask(&state, &mut canvas, |p, cx| p.done(Box::new(DragOver(on)), cx));

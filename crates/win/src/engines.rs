@@ -1449,6 +1449,7 @@ mod tests {
 
     #[test]
     fn a_program_that_cannot_start_has_a_notice_even_without_a_windows_service() {
+        let _turn = crate::words::speak(trellis_words::Language::Korean);
         let (mut engines, mut state, home) = quiet();
         let refused = |reply: Reply| matches!(&reply.commands[..], [Command::Say(text)] if text == words::not_started());
         engines.carry_out(&mut state, Command::OpenHit(r"shell:AppsFolder\Missing".into()));
@@ -1606,6 +1607,7 @@ mod tests {
     #[test]
     fn failed_pack_keeps_the_drawer_and_stops_the_ring() {
         use trellis_actions::api::{ActionId, ActionKind, ActionState, ActionStatus, Failure, Reason};
+        let _turn = crate::words::speak(trellis_words::Language::Korean);
         let (mut engines, mut state, home) = quiet();
         let original = home.join("tomato.txt");
         std::fs::write(&original, "harvest").unwrap();

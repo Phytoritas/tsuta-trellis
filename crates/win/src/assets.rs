@@ -138,7 +138,7 @@ mod tests {
         let fonts = Fonts::new(&canvas.device.dwrite, &[FontFile::Plain(TEXT_FONT)]).unwrap();
         assert!(('가'..='힣').chain('ㄱ'..='ㅣ').chain(' '..='~').all(|letter| fonts.has(letter)));
         assert!(!fonts.has('漢'));
-        trellis_words::Language::Korean.select();
+        let _turn = crate::words::speak(trellis_words::Language::Korean);
         canvas.use_korean_font(&[FontFile::Plain(TEXT_FONT)]).unwrap();
         let width = |canvas: &mut Canvas, weight| canvas.width("Greenhouse 漢字", Style::new(40.0, weight));
         assert!(width(&mut canvas, Weight::Bold) > width(&mut canvas, Weight::Regular));

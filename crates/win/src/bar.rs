@@ -1228,6 +1228,7 @@ mod tests {
 
     #[test]
     fn the_dash_changes_only_when_the_ring_appears_or_goes() {
+        let _turn = words::speak(Language::Korean);
         let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
         let mut state = demo::state(false);
         let mut bar = shown(&state, 1600.0, false, &mut canvas);
