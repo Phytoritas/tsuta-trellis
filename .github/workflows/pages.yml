@@ -16,7 +16,34 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      info: ${{ steps.latest.outputs.info }}
+    steps:
+      - id: latest
+        name: Look up the current release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$RUNNER_TEMP/latest.json"
+          # Until the first combined release, leave the published page alone.
+          if jq -e '.tag_name == "v0.1.1" or .tag_name == "v0.1.0"' "$RUNNER_TEMP/latest.json"; then
+            exit 0
+          fi
+          info=$(jq -ce '
+            def size($file): first(.assets[] | select(.name == $file and .size > 0) | .size);
+            {
+              version: (.tag_name | ltrimstr("v")), date: .published_at[0:10],
+              setupBytes: size("Tsuta-Win-Setup.exe"), portableBytes: size("Tsuta-Win-Portable.zip")
+            }
+          ' "$RUNNER_TEMP/latest.json")
+          echo "info=$info" >> "$GITHUB_OUTPUT"
+
   publish:
+    needs: release
+    if: needs.release.outputs.info != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:
@@ -27,14 +54,12 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - name: Look up the current release
+      - name: Read release sizes
         env:
-          GH_TOKEN: ${{ github.token }}
+          INFO: ${{ needs.release.outputs.info }}
         run: |
-          size() { echo "([.assets[] | select(.name == \"$1\") | .size] | first)"; }
-          if gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq "{version: (.tag_name | ltrimstr(\"v\")), date: .published_at[0:10], setupBytes: $(size Tsuta-Trellis-Setup.exe), portableBytes: $(size Tsuta-Trellis-Portable.zip)}" > "$RUNNER_TEMP/release.json"; then
-            echo "RELEASE_JSON=$RUNNER_TEMP/release.json" >> "$GITHUB_ENV"
-          fi
+          echo "$INFO" > "$RUNNER_TEMP/release.json"
+          echo "RELEASE_JSON=$RUNNER_TEMP/release.json" >> "$GITHUB_ENV"
       - run: node site/build.mjs
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5

@@ -1,11 +1,13 @@
-# Collects the licenses of everything that ends up in the program. Run
-#     cargo about generate about.hbs --output-file THIRD-PARTY-LICENSES.md
+# Cargo supplies the dependencies of both binaries from this workspace.
+# about.hbs also lists the fonts in crates/win/assets and site/src/fonts.
+#     cargo about generate --workspace about.hbs --output-file THIRD-PARTY-LICENSES.md
 targets = ["x86_64-pc-windows-msvc"]
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
 private = { ignore = true }
 workarounds = ["chrono"]
 accepted = [
+    "OFL-1.1",
     "MIT",
     "Apache-2.0",
     "BSD-2-Clause",

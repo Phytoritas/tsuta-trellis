@@ -1,7 +1,7 @@
 # Writes the text of a release, the part of CHANGELOG.md about the current version and how to get the files.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
-$version = [regex]::Match((Get-Content -Raw (Join-Path $root 'Cargo.toml')), '(?m)^version = "([^"]+)"').Groups[1].Value
+$version = & (Join-Path $PSScriptRoot 'version.ps1')
 $changes = Get-Content -Raw (Join-Path $root 'CHANGELOG.md')
 $part = [regex]::Match($changes, "(?ms)^## $([regex]::Escape($version))\s*(.*?)\s*(?=^## |\z)").Groups[1].Value
 if (-not $part) { throw "CHANGELOG.md says nothing about version $version." }
@@ -13,14 +13,14 @@ $part
 
 | File | |
 | --- | --- |
-| **Tsuta-Trellis-Setup.exe** | Installs for your account, with a Start menu entry and an uninstaller. |
-| **Tsuta-Trellis-Portable.zip** | Unpack it anywhere and run it. |
+| **Tsuta-Win-Setup.exe** | Installs Tsuta Win and Tsuta Trellis for your account. Upgrades Trellis 0.1.x in place. |
+| **Tsuta-Win-Portable.zip** | Extract the folder and keep the two programs together. Start either one. |
 
-For Windows 11, 64-bit. The program isn't code signed yet, so Windows may show a warning at the first start. Choose **More info**, then **Run anyway**.
+For Windows 11 on x64. The files have no code signature yet. Windows may show a warning when you open them.
 
 SHA256SUMS.txt holds the checksums. The [GitHub CLI](https://cli.github.com) can confirm that a file was built from this repository.
 
 ~~~
-gh attestation verify Tsuta-Trellis-Setup.exe --repo Phytoritas/tsuta-trellis
+gh attestation verify Tsuta-Win-Setup.exe --repo Phytoritas/tsuta-win
 ~~~
 "@

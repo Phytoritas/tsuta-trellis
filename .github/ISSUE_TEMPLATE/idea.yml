@@ -1,11 +1,11 @@
 name: An idea
-description: Something that would make Tsuta Trellis better.
+description: An idea for Tsuta Win, Tsuta Trellis or how the two work together.
 labels: [enhancement]
 body:
   - type: textarea
     id: idea
     attributes:
       label: What would you like to do?
-      description: Tell us about the situation as well, so that we can find the best way there.
+      description: Which program or screen would you use? What takes extra steps today?
     validations:
       required: true

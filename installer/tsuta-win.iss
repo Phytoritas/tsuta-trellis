@@ -1,0 +1,357 @@
+; One per-user installation, including upgrades of Tsuta Trellis 0.1.x.
+#define Name "Tsuta Win"
+#define Program "tsuta-win.exe"
+#define Trellis "tsuta-trellis.exe"
+#define Page "https://github.com/Phytoritas/tsuta-win"
+
+[Setup]
+AppId={{5B0C2C52-3F0B-4B0E-9C5E-7D3A6E1F42B8}
+AppName={#Name}
+AppVersion={#Version}
+AppVerName={#Name} {#Version}
+AppPublisher=Phytoritas
+AppPublisherURL=https://phytoritas.github.io/tsuta-win/
+AppSupportURL={#Page}/issues
+AppUpdatesURL={#Page}/releases
+AppCopyright=Copyright (c) 2026 Phytoritas
+VersionInfoVersion={#Version}
+SetupArchitecture=x64
+MinVersion=10.0.19041
+PrivilegesRequired=lowest
+DefaultDirName={code:InstallFolder}
+UsePreviousAppDir=yes
+; The old startup and desktopicon tasks belonged to Trellis alone.
+UsePreviousTasks=no
+DisableProgramGroupPage=yes
+DisableReadyPage=yes
+CloseApplications=no
+UninstallDisplayName={#Name}
+UninstallDisplayIcon={app}\{#Program}
+SetupIconFile=..\crates\win\icon\tsuta-win.ico
+WizardStyle=modern dynamic windows11
+WizardImageFile=pictures\side-light.png
+WizardImageFileDynamicDark=pictures\side-dark.png
+WizardSmallImageFile=pictures\logo.png
+WizardSmallImageFileDynamicDark=pictures\logo.png
+ShowLanguageDialog=no
+Compression=lzma2/ultra64
+SolidCompression=yes
+OutputDir=..\dist
+OutputBaseFilename=Tsuta-Win-Setup
+
+[Languages]
+Name: "en"; MessagesFile: "compiler:Default.isl"
+Name: "ko"; MessagesFile: "compiler:Languages\Korean.isl"
+
+[CustomMessages]
+en.Trial=Run Setup outside your trial environment. Close the trial and open a new terminal first.
+ko.Trial=시험용 프로그램을 닫은 뒤 새 터미널에서 다시 시도해 주세요.
+en.Busy=Wait for file operations to finish and close Tsuta Trellis and Tsuta Win. Then try again.
+ko.Busy=파일 작업이 끝나면 Tsuta Trellis와 Tsuta Win을 닫고 다시 시도해 주세요.
+en.CannotRestore=Windows could not restore the previous settings. The programs have been kept. Repair the installation and try again.
+ko.CannotRestore=Windows 설정을 되돌릴 수 없어 두 프로그램을 남겨 두었습니다. 다시 설치한 뒤 제거해 주세요.
+en.RemoveSettings=Also delete local data for both programs, including notes, saved drawer copies, clipboard history, favorites, tags and settings?
+ko.RemoveSettings=메모, 서랍에 저장한 사본, 클립보드 기록, 즐겨찾기, 태그와 설정 등 두 프로그램에 저장된 자료도 함께 지울까요?
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
+Name: "startup"; Description: "{cm:AutoStartProgram,{#Name}}"; Flags: unchecked
+
+[InstallDelete]
+Type: files; Name: "{app}\{#Program}-*.old"
+Type: files; Name: "{app}\{#Trellis}-*.old"
+
+[Files]
+Source: "..\target\release\{#Program}"; DestDir: "{app}"; BeforeInstall: SetAside('{#Program}'); Flags: ignoreversion
+Source: "..\target\release\{#Trellis}"; DestDir: "{app}"; BeforeInstall: SetAside('{#Trellis}'); Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "..\THIRD-PARTY-LICENSES.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\crates\win\assets\*-OFL.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
+
+[Icons]
+Name: "{autoprograms}\{#Name}"; Filename: "{app}\{#Program}"
+Name: "{autoprograms}\Tsuta Trellis"; Filename: "{app}\{#Trellis}"
+Name: "{autodesktop}\{#Name}"; Filename: "{app}\{#Program}"; Tasks: desktopicon
+
+[Registry]
+; Same value and Task Manager reset as Startup::set(true). Preserve Trellis startup.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"; ValueType: none; ValueName: "{#Name}"; Flags: deletevalue; Tasks: startup
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#Name}"; ValueData: """{app}\{#Program}"""; Tasks: startup
+
+[Run]
+Filename: "{app}\{#Trellis}"; Parameters: "--tray --last-tabs"; Flags: nowait; Check: RestoreTrellis
+Filename: "{app}\{#Program}"; Parameters: "{code:BarOptions}"; Flags: nowait skipifnotsilent; Check: RestoreWin
+Filename: "{app}\{#Program}"; Parameters: "{code:BarOptions}"; Description: "{cm:LaunchProgram,{#Name}}"; Flags: nowait postinstall skipifsilent
+
+[UninstallDelete]
+Type: files; Name: "{app}\{#Program}-*.old"
+Type: files; Name: "{app}\{#Trellis}-*.old"
+Type: dirifempty; Name: "{app}"
+
+[Code]
+const
+  Current = 'Software\Microsoft\Windows\CurrentVersion\';
+  Run = Current + 'Run';
+  Approved = Current + 'Explorer\StartupApproved\Run';
+  Classes = 'Software\Classes\';
+
+var
+  HadTrellis, HadWin: Boolean;
+  Options: String;
+  OldWin, OldTrellis: String;
+
+{ The old source installer had no AppId. Recognize it only in its fixed
+  directory with its own App Paths entry. Inno upgrades remember their directory. }
+function InstallFolder(Param: String): String;
+var
+  Previous, Path: String;
+begin
+  Result := ExpandConstant('{autopf}\{#Name}');
+  Previous := ExpandConstant('{autopf}\Tsuta Trellis');
+  if RegQueryStringValue(HKCU, Current + 'App Paths\{#Trellis}', '', Path) and
+     (CompareText(Path, Previous + '\{#Trellis}') = 0) and FileExists(Path) then
+    Result := Previous;
+end;
+
+function Installed(ProgramName: String): String;
+begin
+  Result := ExpandConstant('{app}\') + ProgramName;
+end;
+
+function RestoreTrellis: Boolean;
+begin
+  Result := HadTrellis;
+end;
+
+function RestoreWin: Boolean;
+begin
+  Result := HadWin;
+end;
+
+function BarOptions(Param: String): String;
+begin
+  Result := Options;
+end;
+
+{ Only names its mutex after the data folder. Match the actual installation
+  and exclude the document, icon and taskbar helper processes. }
+procedure RememberWin;
+var
+  Locator, Service, Processes, Item: Variant;
+  I: Integer;
+  Line: String;
+begin
+  if HadWin or not FileExists(Installed('{#Program}')) then
+    Exit;
+  Locator := CreateOleObject('WbemScripting.SWbemLocator');
+  Service := Locator.ConnectServer('.', 'root\cimv2');
+  Processes := Service.ExecQuery('SELECT ExecutablePath, CommandLine FROM Win32_Process WHERE Name = ''{#Program}''');
+  for I := 0 to Processes.Count - 1 do
+  begin
+    Item := Processes.ItemIndex(I);
+    if VarIsNull(Item.ExecutablePath) or VarIsNull(Item.CommandLine) then
+      Continue;
+    if CompareText(Item.ExecutablePath, Installed('{#Program}')) = 0 then
+    begin
+      Line := ' ' + Lowercase(Item.CommandLine) + ' ';
+      if (Pos(' --trellis-page-reader-v1 ', Line) = 0) and
+         (Pos(' --tsuta-looks ', Line) = 0) and (Pos(' --watch-taskbar ', Line) = 0) then
+      begin
+        HadWin := True;
+        { Only forward fixed switches. A trial must stay a trial. }
+        if Pos(' --trial ', Line) > 0 then
+          Options := '--trial';
+        if Pos(' --no-keys ', Line) > 0 then
+          Options := Trim(Options + ' --no-keys');
+        Exit;
+      end;
+    end;
+  end;
+end;
+
+function Ask(ProgramName, Argument: String): Boolean;
+var
+  Code: Integer;
+  Path: String;
+begin
+  Path := Installed(ProgramName);
+  Result := not FileExists(Path);
+  if not Result then
+    Result := Exec(Path, Argument, ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+end;
+
+function CloseBoth: Boolean;
+begin
+  { Trellis waits for up to five seconds. Leave the bar up if a copy is busy. }
+  Result := Ask('{#Trellis}', '--quit');
+  if Result then
+    Result := Ask('{#Program}', '--quit');
+end;
+
+function InTrial: Boolean;
+begin
+  Result := (GetEnv('TSUTA_HOME') <> '') or (GetEnv('TRELLIS_HOME') <> '') or
+    (GetEnv('TRELLIS_TEST_PIPE') <> '');
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  if InTrial then
+  begin
+    Result := CustomMessage('Trial');
+    Exit;
+  end;
+  { Remember across retries, even if only one of the two closed last time. }
+  HadTrellis := HadTrellis or (FileExists(Installed('{#Trellis}')) and CheckForMutexes('Local\TsutaTrellis'));
+  try
+    RememberWin;
+  except
+    { WMI may be unavailable on a managed PC. Avoid restarting a trial as a real bar. }
+    if FindWindowByClassName('TsutaWin') <> 0 then
+    begin
+      Result := CustomMessage('Busy');
+      Exit;
+    end;
+  end;
+  if not CloseBoth then
+    Result := CustomMessage('Busy');
+end;
+
+function Released(Path: String): Boolean;
+var
+  FileHandle: TFileStream;
+begin
+  Result := True;
+  if not FileExists(Path) then
+    Exit;
+  try
+    FileHandle := TFileStream.Create(Path, fmOpenReadWrite or fmShareExclusive);
+    FileHandle.Free;
+  except
+    Result := False;
+  end;
+end;
+
+{ A reader or a taskbar helper can still hold the program after --quit releases its mutex. }
+procedure SetAside(ProgramName: String);
+var
+  Path, Backup: String;
+begin
+  Path := Installed(ProgramName);
+  if Released(Path) then
+    Exit;
+  Backup := Path + GetDateTimeString('-yyyymmddhhnnsszzz', #0, #0) + '.old';
+  if RenameFile(Path, Backup) then
+  begin
+    if ProgramName = '{#Program}' then
+      OldWin := Backup
+    else
+      OldTrellis := Backup;
+  end;
+end;
+
+procedure DeinitializeSetup;
+begin
+  { A failed installation may have rolled back the new files. }
+  if (OldWin <> '') and not FileExists(Installed('{#Program}')) then
+    RenameFile(OldWin, Installed('{#Program}'));
+  if (OldTrellis <> '') and not FileExists(Installed('{#Trellis}')) then
+    RenameFile(OldTrellis, Installed('{#Trellis}'));
+end;
+
+function AllReleased(ProgramName: String): Boolean;
+var
+  Found: TFindRec;
+begin
+  Result := Released(Installed(ProgramName));
+  if Result and FindFirst(Installed(ProgramName) + '-*.old', Found) then
+  try
+    repeat
+      Result := Released(Installed(Found.Name));
+    until not Result or not FindNext(Found);
+  finally
+    FindClose(Found);
+  end;
+end;
+
+{ At removal there is no next update to clean up a program that Windows still holds. }
+function ReadyToRemove: Boolean;
+var
+  Attempt: Integer;
+begin
+  for Attempt := 1 to 150 do
+  begin
+    Result := AllReleased('{#Program}') and AllReleased('{#Trellis}');
+    if Result then
+      Exit;
+    Sleep(100);
+  end;
+end;
+
+function StillAssigned(Key: String): Boolean;
+var
+  Command: String;
+begin
+  Result := RegQueryStringValue(HKCU, Classes + Key, '', Command) and
+    (Pos('"' + Lowercase(Installed('{#Trellis}')) + '"', Lowercase(Command)) > 0);
+end;
+
+procedure ForgetStartup(Name, ProgramName, Tail: String);
+var
+  Path, Value, Key: String;
+begin
+  { A different copy may have taken over the name. Leave its values alone. }
+  Path := Installed(ProgramName);
+  Key := Current + 'App Paths\' + ProgramName;
+  if RegQueryStringValue(HKCU, Key, '', Value) and (CompareText(Value, Path) = 0) then
+    RegDeleteValue(HKCU, Key, '');
+  { A 0.1.x key can be empty after --forget, since it predates the new ownership record. }
+  RegDeleteKeyIfEmpty(HKCU, Key);
+  if RegQueryStringValue(HKCU, Run, Name, Value) and (CompareText(Value, '"' + Path + '"' + Tail) = 0) then
+    RegDeleteValue(HKCU, Run, Name);
+  if not RegValueExists(HKCU, Run, Name) and not RegValueExists(HKCU, Key, '') then
+    RegDeleteValue(HKCU, Approved, Name);
+end;
+
+procedure StopRemoval(Message: String);
+begin
+  SuppressibleMsgBox(Message, mbError, MB_OK, IDOK);
+  Abort;
+end;
+
+procedure CurUninstallStepChanged(Step: TUninstallStep);
+var
+  WinData, TrellisData: String;
+begin
+  { After confirmation, while both programs are still available. }
+  if Step = usUninstall then
+  begin
+    if InTrial then
+      StopRemoval(CustomMessage('Trial'));
+    if not CloseBoth then
+      StopRemoval(CustomMessage('Busy'));
+    if not ReadyToRemove then
+      StopRemoval(CustomMessage('Busy'));
+    if not Ask('{#Trellis}', '--forget') then
+      StopRemoval(CustomMessage('CannotRestore'));
+    if not Ask('{#Program}', '--forget') then
+      StopRemoval(CustomMessage('CannotRestore'));
+    if StillAssigned('Directory\shell\Tsuta.Trellis\command') or
+       StillAssigned('Drive\shell\Tsuta.Trellis\command') or
+       StillAssigned('CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command') then
+      StopRemoval(CustomMessage('CannotRestore'));
+    ForgetStartup('Tsuta Trellis', '{#Trellis}', ' --tray');
+    ForgetStartup('{#Name}', '{#Program}', '');
+  end;
+  if (Step = usPostUninstall) and not UninstallSilent then
+  begin
+    WinData := ExpandConstant('{localappdata}\{#Name}');
+    TrellisData := ExpandConstant('{userappdata}\Tsuta Trellis');
+    if (DirExists(WinData) or DirExists(TrellisData)) and
+       (MsgBox(CustomMessage('RemoveSettings'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES) then
+    begin
+      DelTree(WinData, True, True, True);
+      DelTree(TrellisData, True, True, True);
+    end;
+  end;
+end;

@@ -1,62 +1,102 @@
 name: Release
 
-# A tag such as v0.1.0 builds the program, the installer and the portable archive and publishes them.
-# Started by hand, it does the same without publishing, and the run keeps the files for a look.
+# A manual run always stops after the two checks on fresh Windows machines.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
 
 permissions:
-  contents: write
-  actions: write
-  id-token: write
-  attestations: write
+  contents: read
 
 jobs:
-  publish:
-    name: Build and publish
+  build:
+    name: Build both programs and test the installer
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
+      - name: Check the workspace version and release notes
+        run: |
+          $version = ./installer/version.ps1
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and "v$version" -cne $env:GITHUB_REF_NAME) {
+            throw "The tag $env:GITHUB_REF_NAME does not belong to version $version."
+          }
+          ./installer/notes.ps1
       - name: Install Rust
         run: |
           rustup toolchain install 1.98 --profile minimal --no-self-update
           rustup default 1.98
-      - name: Compare the tag with the version
-        if: github.ref_type == 'tag'
-        run: |
-          $packages = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages
-          $version = ($packages | Where-Object name -eq 'tsuta-trellis').version
-          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "The tag $env:GITHUB_REF_NAME does not belong to version $version." }
-      - name: Build the program
-        run: cargo build --release --locked --package tsuta-trellis
-      - name: Pack the installer and the portable archive
-        run: ./installer/pack.ps1
-      - name: Try the installer
-        run: ./installer/try.ps1
-      - name: Keep the files of a trial
-        if: github.ref_type != 'tag'
-        uses: actions/upload-artifact@v7
+      - run: cargo build --release --locked -p tsuta-win -p tsuta-trellis
+      - run: ./installer/pack.ps1
+      - run: ./installer/try.ps1
+      - uses: actions/upload-artifact@v7
         with:
           name: trial
-          path: dist/*
+          path: |
+            dist/Tsuta-Win-Setup.exe
+            dist/Tsuta-Win-Portable.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
           retention-days: 3
-      - name: Sign the origin of the files
-        if: github.ref_type == 'tag'
-        uses: actions/attest-build-provenance@v4
+
+  folders:
+    name: Test folder opening with the portable build
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: trial
+          path: dist
+      - name: Check both downloads and unpack the portable archive
+        run: |
+          $zip = 'dist/Tsuta-Win-Portable.zip'
+          $sums = Get-Content -LiteralPath dist/SHA256SUMS.txt
+          foreach ($file in $zip, 'dist/Tsuta-Win-Setup.exe') {
+            $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
+            if ($sums -notcontains "$hash  $(Split-Path -Leaf $file)") { throw "Wrong checksum for $file." }
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $env:RUNNER_TEMP
+          $folder = Join-Path $env:RUNNER_TEMP 'Tsuta Win'
+          $version = ./installer/version.ps1
+          foreach ($name in 'tsuta-win.exe', 'tsuta-trellis.exe') {
+            if ((Get-Item -LiteralPath (Join-Path $folder $name)).VersionInfo.ProductVersion -cne $version) {
+              throw "Wrong version of $name."
+            }
+          }
+          ./installer/folders.ps1 -Program (Join-Path $folder 'tsuta-trellis.exe')
+
+  publish:
+    name: Attest and publish Tsuta Win
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: folders
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: trial
+          path: dist
+      - uses: actions/attest-build-provenance@v4
         with:
           subject-path: dist/*
       - name: Publish
-        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           ./installer/notes.ps1 | Set-Content -Encoding utf8NoBOM notes.md
-          gh release create $env:GITHUB_REF_NAME (Get-ChildItem dist).FullName --title "Tsuta Trellis $($env:GITHUB_REF_NAME.TrimStart('v'))" --notes-file notes.md
+          $version = ./installer/version.ps1
+          gh release create $env:GITHUB_REF_NAME --verify-tag --title "Tsuta Win $version" --notes-file notes.md dist/Tsuta-Win-Setup.exe dist/Tsuta-Win-Portable.zip dist/SHA256SUMS.txt
       - name: Bring the project page up to date
-        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run pages.yml --ref main
