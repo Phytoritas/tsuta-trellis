@@ -5,12 +5,11 @@ use crate::canvas::{Align, Keep};
 use crate::model::Tab;
 use crate::settings::Group;
 use trellis_words::words;
+use tsuta_ui::emblems::{Emblem, Tone};
 
 const CAPSULE: f32 = 30.0;
 const CRUMB: Style = Style::new(14.5, Weight::Medium);
 const CRUMB_LAST: Style = Style::new(15.0, Weight::Bold);
-/// Lattice and leaf of the sign on light and on dark glass.
-const SIGN: [(Color, Color); 2] = [(Color::rgb(0x1464B6), Color::rgb(0x007850)), (Color::rgb(0x72C9FF), Color::rgb(0xB2EF78))];
 
 impl App {
     pub(super) fn paint_header(&mut self, canvas: &mut Canvas, frame: &Frame) {
@@ -24,9 +23,7 @@ impl App {
             _ => (12.0, 22.0, 41.0, 15.5),
         };
         let sign = Rect::new(left, middle - width / 2.0, width, width);
-        let (lattice, leaf) = SIGN[usize::from(theme.dark)];
-        canvas.icon(Icon::Lattice, sign, 0.0, lattice);
-        canvas.icon(Icon::Leaf, sign, 0.0, leaf);
+        canvas.emblem(Emblem::Folder(Tone::Jade), sign, 1.0);
         let name = Rect::new(start, 0.0, side - start - 7.0, HEADER);
         let choosing = self.choosing.is_some();
         let text = self.choosing.as_ref().map_or("Tsuta Trellis", |choosing| &choosing.title);
