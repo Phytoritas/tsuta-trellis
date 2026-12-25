@@ -507,6 +507,7 @@ impl Demo {
             std::thread::sleep(Duration::from_millis(2));
         }
         let id = finder.ask(Ask { text: text.to_owned(), now: state.now, near: None, limit });
+        state.find.asked = id;
         while let Ok(event) = told.recv_timeout(end.saturating_duration_since(Instant::now())) {
             if let Event::Answer(answer) = event
                 && answer.id == id
@@ -527,8 +528,8 @@ impl Demo {
     }
 
     fn preview(&mut self, path: &Path, edge: u32) -> Option<Preview> {
-        let picture = self.photo(art_of(path)?, "jpg", Some((edge, edge * 3 / 4)))?;
-        let facts = Facts { type_name: "JPG".to_owned(), pixels: Some((2016, 1512)), ..Facts::default() };
+        let picture = self.photo(art_of(path)?, "jpg", Some((edge, edge * 2 / 3)))?;
+        let facts = Facts { type_name: "JPG".to_owned(), pixels: Some((3600, 2400)), ..Facts::default() };
         Some(Preview { path: path.to_owned(), facts, body: PreviewBody::Picture(picture) })
     }
 }

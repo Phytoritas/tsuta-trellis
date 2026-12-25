@@ -1,0 +1,183 @@
+//! The screen with the contents of the pictures and a real search, but without a window.
+
+use super::*;
+use crate::demo::{self, Demo};
+use crate::engine::Engine;
+use crate::shown::{Pressed, Shown};
+use crate::state::Part;
+use trellis_words::Language;
+use tsuta_ui::graphics::Device;
+use tsuta_ui::layers::Stage;
+
+struct Desk {
+    shown: Shown,
+    canvas: Canvas,
+    state: State,
+    demo: Demo,
+    /// Everything that was wanted beside searches and pictures.
+    done: Vec<Command>,
+    closed: bool,
+}
+
+impl Desk {
+    fn open() -> Desk {
+        let canvas = Canvas::new(Device::quick().unwrap()).unwrap();
+        let stage = Stage::without_window(&canvas.device, 1.0);
+        let screen = Rect::new(0.0, 0.0, 1600.0, 900.0);
+        let room = Room { screen, work: screen, bar: Rect::new(0.0, 0.0, 1600.0, 44.0), ..Room::default() };
+        let shown = Shown::new(None, Box::new(Find::default()), stage, room, 1.0, Part::Usual);
+        let (state, demo) = (demo::state(false), Demo::new(None));
+        let mut desk = Desk { shown, canvas, state, demo, done: Vec::new(), closed: false };
+        desk.shown.place(&desk.state, &mut desk.canvas);
+        desk.shown.layers(&desk.state, &mut desk.canvas);
+        desk.shown.ask(&desk.state, &mut desk.canvas, |panel, cx| panel.opened(cx));
+        desk.settle();
+        desk
+    }
+
+    /// Lets the engine answer until nothing is left, then paints.
+    fn settle(&mut self) {
+        loop {
+            self.closed |= self.shown.orders.close;
+            let commands = std::mem::take(&mut self.shown.orders.commands);
+            if commands.is_empty() {
+                break;
+            }
+            // Only the newest question gets an answer, as with the engine of this PC.
+            let newest = commands.iter().rposition(|command| matches!(command, Command::Find { .. }));
+            for (index, command) in commands.into_iter().enumerate() {
+                if matches!(command, Command::Find { .. }) && Some(index) != newest {
+                    continue;
+                }
+                let reply = self.demo.carry_out(&mut self.state, command.clone());
+                if !matches!(command, Command::Find { .. } | Command::Thumbnails(_) | Command::Preview(..)) {
+                    self.done.push(command);
+                }
+                for what in reply.changed {
+                    self.shown.ask(&self.state, &mut self.canvas, |panel, cx| panel.changed(what, cx));
+                }
+            }
+        }
+    }
+
+    fn letters(&mut self, letters: &str) {
+        for letter in letters.chars() {
+            self.shown.letters(&self.state, &mut self.canvas, &letter.to_string());
+        }
+    }
+
+    fn key(&mut self, key: Key, ctrl: bool) -> Pressed {
+        self.shown.key(&self.state, &mut self.canvas, key, Mods { ctrl, ..Mods::default() })
+    }
+
+    fn text(&mut self) -> String {
+        self.shown.panel.field().unwrap().text().to_owned()
+    }
+}
+
+#[test]
+fn enter_waits_for_the_answer_to_the_whole_line() {
+    let _turn = words::speak(Language::Korean);
+    let mut desk = Desk::open();
+    desk.letters("3840 / 2.4");
+    assert_eq!(desk.key(Key::Enter, false), Pressed::Done);
+    assert!(!desk.closed && desk.done.is_empty());
+    desk.settle();
+    assert!(desk.closed);
+    assert!(matches!(&desk.done[0], Command::CopyText(text) if text == "1,600"));
+}
+
+#[test]
+fn enter_in_a_syllable_finishes_it_once() {
+    let _turn = words::speak(Language::Korean);
+    // The input method gives the syllable before the key, after it, or not at all.
+    for order in 0..3 {
+        let mut desk = Desk::open();
+        desk.letters("온");
+        for part in ["ㅅ", "시", "실"] {
+            desk.shown.compose(&desk.state, &mut desk.canvas, part);
+        }
+        desk.settle();
+        assert_eq!(desk.text(), "온실");
+        if order == 0 {
+            desk.shown.commit(&desk.state, &mut desk.canvas, "실");
+        }
+        desk.key(Key::Enter, false);
+        if order == 1 {
+            desk.shown.commit(&desk.state, &mut desk.canvas, "");
+        }
+        assert_eq!(desk.text(), "온실");
+        desk.settle();
+        assert!(matches!(&desk.done[..], [Command::OpenHit(path)] if path.ends_with("온실")), "{order} {:?}", desk.done);
+        assert!(desk.closed);
+    }
+}
+
+#[test]
+fn escape_empties_the_line_before_it_closes() {
+    let _turn = words::speak(Language::Korean);
+    let mut desk = Desk::open();
+    desk.letters("온실");
+    desk.settle();
+    assert_eq!(desk.key(Key::Escape, false), Pressed::Done);
+    assert_eq!(desk.text(), "");
+    assert_eq!(desk.key(Key::Escape, false), Pressed::Leave);
+}
+
+#[test]
+fn a_file_is_opened_found_and_copied_with_keys() {
+    let _turn = words::speak(Language::Korean);
+    let mut desk = Desk::open();
+    desk.letters("지난주 온실 사진");
+    desk.settle();
+    desk.key(Key::Down, false);
+    desk.key(Key::Letter('C'), true);
+    desk.settle();
+    assert!(matches!(&desk.done[0], Command::CopyText(path) if path.ends_with("익어 가는 화방.jpg")));
+    assert!(!desk.closed);
+    desk.key(Key::Enter, true);
+    desk.settle();
+    assert!(matches!(desk.done.last(), Some(Command::OpenFolderOf(path)) if path.ends_with("익어 가는 화방.jpg")));
+    assert!(desk.closed);
+}
+
+#[test]
+fn everything_that_can_be_pressed_has_a_name() {
+    let _turn = words::speak(Language::Korean);
+    for line in ["", "지난주 온실 사진", "3840 / 2.4", "내일 오전 9시 회의", "없는 이름 파일"] {
+        let mut desk = Desk::open();
+        desk.letters(line);
+        desk.settle();
+        let area = desk.shown.inside();
+        desk.shown.paint(&desk.state, &mut desk.canvas, area);
+        let names = desk.shown.panel.names(&desk.shown.view(&desk.state));
+        assert!(names.iter().all(|named| !named.name.trim().is_empty() && !named.area.is_empty()), "{line}");
+        let mut reached = 0;
+        for named in names.iter().filter(|named| matches!(named.role, Role::Button | Role::Entry(_))) {
+            let center = named.area.center();
+            desk.shown.pointer(&desk.state, &mut desk.canvas, Pointer::Move(center), Mods::default());
+            assert_eq!(desk.shown.cursor.or(desk.shown.orders.cursor), Some(Cursor::Hand), "{} in {line}", named.name);
+            reached += 1;
+        }
+        assert!(reached >= 5, "{line}");
+    }
+}
+
+#[test]
+fn only_visible_rows_have_a_picture() {
+    let _turn = words::speak(Language::Korean);
+    let mut desk = Desk::open();
+    desk.letters("사진");
+    desk.settle();
+    let (mut find, mut orders) = (Find { sent: "사진".to_owned(), limit: MOST, ..Find::default() }, Orders::default());
+    let view = desk.shown.view(&desk.state);
+    let mut cx = Cx { view, stage: &desk.shown.stage, canvas: &mut desk.canvas, orders: &mut orders };
+    find.layers(&mut cx);
+    find.take(desk.state.find.answer.clone().unwrap(), &mut cx);
+    assert!(find.demo("many:5000", &mut cx));
+    assert_eq!(find.list.rows.len(), 5001);
+    for place in [0.0, 1000.0, 200_000.0, f32::MAX] {
+        find.scroll_to(place, Motion::AT_ONCE, &mut cx);
+        assert!((6..=9).contains(&find.layers.as_ref().unwrap().rows.len()));
+    }
+}

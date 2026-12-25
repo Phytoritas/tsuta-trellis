@@ -1,0 +1,522 @@
+//! What the chosen entry looks like, with the buttons for it.
+
+use super::*;
+use crate::settings::ThemeChoice;
+use trellis_files::api::{Facts, Picture, Preview, PreviewBody, Table};
+use tsuta_index::Appointment;
+use tsuta_shell::Rect as Pixels;
+use tsuta_shell::WindowId;
+use tsuta_ui::theme::{DESK_DARK, DESK_LIGHT};
+
+/// The buttons with the room above them.
+const FOOT: f32 = L.button + L.button_above;
+/// Name, facts and folders of a file, each with the room above it.
+const NAME: (f32, f32) = (14.0, L.name * 1.3);
+const FACT: (f32, f32) = (NAME.0 + NAME.1 + 3.0, L.fact * 1.45);
+const WAY: f32 = FACT.0 + FACT.1 + 6.0;
+const ABOUT: f32 = WAY + FACT.1;
+
+/// The area of the picture above the name.
+fn see(side: Rect) -> Rect {
+    Rect { h: (side.h - FOOT - ABOUT).max(0.0), ..side }
+}
+
+/// Lets Windows draw a window into the picture.
+pub fn living(id: WindowId, side: Rect, cx: &Cx) -> Option<Thumbnail> {
+    let area = see(side).inset(14.0, 14.0);
+    let pixel = |length: f32| (length * cx.scale).round() as i32;
+    let place = Pixels::new(pixel(area.x), pixel(area.y), pixel(area.w), pixel(area.h));
+    let picture = Thumbnail::new(cx.window, id).ok()?;
+    let size = picture.size().ok()?;
+    picture.place(Thumbnail::fitted(size, place), 1.0).ok()?;
+    Some(picture)
+}
+
+impl Find {
+    pub(super) fn paint_side(&mut self, canvas: &mut Canvas, places: &Places, view: &View) {
+        self.buttons.clear();
+        let side = places.side;
+        let above = Rect { h: (side.h - FOOT).max(0.0), ..side };
+        let reading = self.answer.as_ref().filter(|_| !self.sent.is_empty()).map(|answer| rows::meant(answer));
+        match (self.row(), reading) {
+            (Some(Row::Hit(_)), _) => self.paint_hit(canvas, side, view),
+            (Some(Row::Window { app, id }), _) => self.paint_window(canvas, side, app, *id, view),
+            (Some(Row::Deed(id)), _) => paint_deed(canvas, side, *id, view),
+            (Some(Row::Plan), Some(Reading::When(plan))) => paint_day(canvas, above, plan, view),
+            (Some(Row::Todo(text)), _) => paint_note(canvas, above, text, view),
+            (Some(Row::Words { name, icon, .. }), _) => paint_large(canvas, side, *icon, name, "", view),
+            (Some(Row::Web(text)), _) => {
+                paint_large(canvas, side, Icon::Share, text, either("Google에서 찾아요", "Searches with Google"), view);
+            }
+            (_, Some(Reading::Sum(sum))) => {
+                let (result, whole) = match (sum.value, sum.waiting) {
+                    (Some(value), _) => (value.grouped(), true),
+                    (None, true) => (either("이어서 적어 주세요", "Go on writing").to_owned(), false),
+                    (None, false) => (either("0으로 나눌 수 없어요", "Nothing can be divided by 0").to_owned(), false),
+                };
+                paint_result(canvas, above, &rows::asked(&self.answered), &result, whole, view);
+            }
+            (_, Some(Reading::Units(units))) => {
+                let question = format!("{} {}", units.from.grouped(), units.from_unit);
+                paint_result(canvas, above, &question, &format!("{} {}", units.to.grouped(), units.to_unit), true, view);
+            }
+            (_, Some(Reading::Day(counted))) => {
+                paint_result(canvas, above, &words::day_long(counted.date), &rows::days(counted.days), true, view);
+            }
+            _ => {}
+        }
+        self.paint_buttons(canvas, side, view);
+    }
+
+    fn paint_buttons(&mut self, canvas: &mut Canvas, side: Rect, view: &View) {
+        let desk = view.desk;
+        let mut x = side.x;
+        for (index, (act, name, key)) in self.acts().into_iter().enumerate() {
+            let first = index == 0;
+            let (text, keys) =
+                (bold(L.button_text), Style::new(L.button_text * if first { 0.87 } else { 0.83 }, Weight::Semibold));
+            let (length, plate) = (canvas.width(name, text).ceil(), (canvas.width(key, keys).ceil() + 12.0).max(26.0));
+            let (pad, end) = (L.button * 0.36, L.button * 0.2);
+            let area = Rect::new(x, side.bottom() - L.button, pad + length + 12.0 + plate + end, L.button);
+            x = area.right() + 9.0;
+            let over = self.over == Some(Spot::Act(act));
+            let ground = match (first, over) {
+                (true, false) => desk.chosen,
+                (true, true) => desk.chosen.mix(desk.chosen_ink, 0.1),
+                (false, false) => desk.fill_strong.fade(L.grounds),
+                (false, true) => desk.band,
+            };
+            let (ink, soft) = if first { (desk.chosen_ink, desk.chosen_ink) } else { (desk.ink, desk.ink_soft) };
+            canvas.round(area, L.button_radius, ground);
+            canvas.text(name, Rect::new(area.x + pad, area.y, length + 2.0, area.h), text, ink);
+            let plate = Rect::new(area.right() - end - plate, area.y, plate, area.h).centered(plate, L.button * 0.55);
+            canvas.round(plate, 6.0, if first { desk.chosen_ink.fade(0.18) } else { desk.fill_strong });
+            canvas.text(key, plate, keys.aligned(Align::Center), soft);
+            self.paint_focus(canvas, Spot::Act(act), area, L.button_radius, view);
+            self.buttons.push((act, area));
+        }
+    }
+
+    fn paint_hit(&self, canvas: &mut Canvas, side: Rect, view: &View) {
+        let Some(hit) = self.hit() else { return };
+        let (desk, area) = (view.desk, see(side));
+        let preview = view.state.preview.as_deref().filter(|preview| preview.path == hit.path && hit.kind != Kind::App);
+        if !self.paint_content(canvas, area, hit, preview, view) {
+            canvas.round(area, L.see_radius, desk.fill.fade(L.grounds));
+            if hit.kind == Kind::Folder {
+                paint_folder(canvas, area, preview, view);
+            } else if let Some(icon) = self.icons.of(hit, view.state) {
+                canvas.picture(&icon, area.centered(L.see_icon, L.see_icon), 0.0, 1.0);
+            } else {
+                parts::sign(canvas, rows::line_icon(hit.kind), area.centered(64.0, 64.0), desk.ink_soft);
+            }
+        }
+        let mut facts = vec![rows::about(hit, view.state.now)];
+        if !matches!(hit.kind, Kind::App | Kind::Folder) {
+            facts.push(rows::size(hit.size));
+        }
+        facts.extend(preview.into_iter().flat_map(|preview| told(&preview.facts)));
+        let way = if hit.path.is_absolute() { rows::way(&hit.path) } else { Vec::new() };
+        paint_about(canvas, side, &rows::name(hit), &facts, &way, view);
+    }
+
+    /// The content of the file. Returns false when there is none to be shown.
+    fn paint_content(&self, canvas: &mut Canvas, area: Rect, hit: &Hit, preview: Option<&Preview>, view: &View) -> bool {
+        let desk = view.desk;
+        let body = preview.map(|preview| &preview.body);
+        let small = view.state.thumbnails.get(&rows::photo_key(hit, view.scale)).cloned().flatten();
+        match (body, small) {
+            (Some(PreviewBody::Picture(picture)), _) => paint_picture(canvas, area, picture, is_page(hit.kind), view),
+            (Some(PreviewBody::Text { text, .. }), _) => {
+                canvas.round(area, L.see_radius, desk.sheet);
+                paint_text(canvas, area, text, hit.kind == Kind::Code, view);
+            }
+            (Some(PreviewBody::Tables(tables)), _) if !tables.is_empty() => {
+                canvas.round(area, L.see_radius, desk.sheet);
+                canvas.clipped_round(area, L.see_radius, |canvas| paint_table(canvas, area, &tables[0], view));
+            }
+            // The small picture is there at once and the sharp one takes its place.
+            (None | Some(PreviewBody::Loading | PreviewBody::Pages(_)), Some(small)) => {
+                paint_picture(canvas, area, &small, is_page(hit.kind), view);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn paint_window(&self, canvas: &mut Canvas, side: Rect, app: &str, id: WindowId, view: &View) {
+        let (state, area) = (view.state, see(side));
+        let known = state.app(app);
+        canvas.round(area, L.see_radius, view.desk.fill.fade(L.grounds));
+        if self.live.is_none() {
+            match known.and_then(|app| app.icon.as_ref().filter(|_| !app.is_trellis())) {
+                Some(icon) => canvas.picture(icon, area.centered(L.see_icon, L.see_icon), 0.0, 1.0),
+                None if known.is_some_and(|app| app.is_trellis()) => {
+                    canvas.emblem(FOLDER, area.centered(L.see_icon, L.see_icon), 1.0)
+                }
+                None => parts::sign(canvas, Icon::Program, area.centered(64.0, 64.0), view.desk.ink_soft),
+            }
+        }
+        let mut facts = vec![known.map(|app| app.name.clone()).unwrap_or_default()];
+        if known.and_then(|app| app.windows.iter().find(|open| open.id == id)).is_some_and(|open| open.minimized) {
+            facts.push(either("작업 표시줄로 내려가 있어요", "Minimized").to_owned());
+        }
+        paint_about(canvas, side, state.title(id), &facts, &[], view);
+    }
+}
+
+/// Kinds that begin at the upper end of their first page.
+fn is_page(kind: Kind) -> bool {
+    matches!(kind, Kind::Word | Kind::Pdf | Kind::Hangul | Kind::Text | Kind::Code)
+}
+
+/// 3600 × 2400, 12쪽, 3:05.
+fn told(facts: &Facts) -> Vec<String> {
+    let mut told = Vec::new();
+    if let Some((width, height)) = facts.pixels {
+        told.push(format!("{width} × {height}"));
+    }
+    if let Some(pages) = facts.pages {
+        told.push(match (words::is_korean(), pages) {
+            (true, _) => format!("{pages}쪽"),
+            (false, 1) => "1 page".to_owned(),
+            (false, _) => format!("{pages} pages"),
+        });
+    }
+    if let Some(length) = facts.duration {
+        let seconds = length.as_secs();
+        let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+        let whole = if hours > 0 { format!("{hours}:{minutes:02}:{seconds:02}") } else { format!("{minutes}:{seconds:02}") };
+        told.push(whole);
+    }
+    told
+}
+
+fn paint_about(canvas: &mut Canvas, side: Rect, name: &str, facts: &[String], way: &[String], view: &View) {
+    let desk = view.desk;
+    let area = Rect::new(side.x + 2.0, side.bottom() - FOOT - ABOUT, side.w - 4.0, ABOUT);
+    let line = |y: f32, h: f32| Rect { y: area.y + y, h, ..area };
+    canvas.text(name, line(NAME.0, NAME.1), set(L.name, Weight::Bold, -0.04).keeping(Keep::Ends), desk.ink);
+    let small = parts::text(L.fact);
+    let mut x = area.x;
+    for fact in facts.iter().filter(|fact| !fact.is_empty()) {
+        let width = canvas.width(fact, small).ceil() + 1.0;
+        let place = Rect { x, w: width.min(area.right() - x), ..line(FACT.0, FACT.1) };
+        canvas.text(fact, place, small, desk.ink_soft);
+        x += width + 17.0;
+    }
+    if !way.is_empty() {
+        paint_way(canvas, line(WAY, FACT.1), way, view);
+    }
+}
+
+/// The folders that lead to a file. The first ones are left out when they do not fit.
+fn paint_way(canvas: &mut Canvas, line: Rect, way: &[String], view: &View) {
+    const GAP: f32 = 8.0;
+    const STEP: f32 = GAP + 10.0 + GAP;
+    let (small, ink) = (parts::text(L.fact), view.desk.ink_soft);
+    canvas.emblem(FOLDER, Rect::new(line.x, line.y, 18.0, line.h).centered(18.0, 18.0), 1.0);
+    let mut room = line.w - 18.0 - GAP;
+    let mut begin = way.len();
+    while begin > 0 {
+        let width = canvas.width(&way[begin - 1], small).ceil() + 1.0 + STEP;
+        // The sign for what was left out needs its place too.
+        if width > room - if begin > 1 { 16.0 + STEP } else { 0.0 } && begin < way.len() {
+            break;
+        }
+        (room, begin) = (room - width, begin - 1);
+    }
+    let left_out = (begin > 0).then_some("…");
+    let mut x = line.x + 18.0 + GAP;
+    for (index, folder) in left_out.into_iter().chain(way[begin..].iter().map(|folder| &folder[..])).enumerate() {
+        if index > 0 {
+            let place = Rect::new(x, line.y, 10.0, line.h).centered(10.0, 10.0);
+            parts::sign(canvas, Icon::Right, place, ink);
+            x += 10.0 + GAP;
+        }
+        let width = (canvas.width(folder, small).ceil() + 1.0).min(line.right() - x);
+        canvas.text(folder, Rect { x, w: width, ..line }, small.keeping(Keep::Ends), ink);
+        x += width - 1.0 + GAP;
+    }
+}
+
+/// Fills the area. A picture that would lose too much of itself is shown whole, and a page from its upper end.
+fn paint_picture(canvas: &mut Canvas, area: Rect, picture: &Arc<Picture>, page: bool, view: &View) {
+    let (width, height) = (picture.width.max(1) as f32, picture.height.max(1) as f32);
+    let grow = (area.w / width).max(area.h / height);
+    let (w, h) = (width * grow, height * grow);
+    if !page && area.w * area.h < w * h * 0.5 {
+        canvas.round(area, L.see_radius, view.desk.fill.fade(L.grounds));
+        return canvas.picture(picture, area.fitted(width, height), 4.0, 1.0);
+    }
+    let above = if page { 0.0 } else { (h - area.h) * 0.45 };
+    let place = Rect::new(area.x - (w - area.w) / 2.0, area.y - above, w, h);
+    canvas.clipped_round(area, L.see_radius, |canvas| canvas.picture(picture, place, 0.0, 1.0));
+}
+
+fn paint_text(canvas: &mut Canvas, area: Rect, text: &str, code: bool, view: &View) {
+    let inside = area.inset(22.0, 18.0);
+    let ink = view.desk.ink;
+    canvas.clipped(inside, |canvas| {
+        if code {
+            let style = Style::new(13.0, Weight::Regular).fixed();
+            let lines = text.lines().take((inside.h / 20.0).ceil() as usize);
+            for (index, line) in lines.enumerate() {
+                let line: String = line.replace('\t', "    ").chars().take(140).collect();
+                canvas.text(&line, Rect { y: inside.y + index as f32 * 20.0, h: 20.0, ..inside }, style, ink);
+            }
+        } else {
+            let begin: String = text.chars().take(1200).collect();
+            canvas.paragraph(&begin, inside, parts::text(15.5), ink);
+        }
+    });
+}
+
+fn paint_table(canvas: &mut Canvas, area: Rect, table: &Table, view: &View) {
+    const LINE: f32 = 32.0;
+    let desk = view.desk;
+    let count = table.rows.iter().take(12).map(Vec::len).max().unwrap_or(1).clamp(1, 6);
+    let width = area.w / count as f32;
+    for (index, row) in table.rows.iter().take((area.h / LINE).ceil() as usize).enumerate() {
+        let y = area.y + index as f32 * LINE;
+        let heading = index == 0 && table.heading;
+        if heading {
+            canvas.fill(Rect::new(area.x, y, area.w, LINE), desk.band_soft);
+        }
+        for (column, words) in row.iter().take(count).enumerate() {
+            let cell = Rect::new(area.x + column as f32 * width + 14.0, y, width - 20.0, LINE);
+            canvas.text(words, cell, if heading { bold(14.0) } else { parts::text(14.0) }, desk.ink);
+        }
+        canvas.fill(Rect::new(area.x, y + LINE - 1.0, area.w, 1.0), desk.line);
+    }
+}
+
+fn paint_folder(canvas: &mut Canvas, area: Rect, preview: Option<&Preview>, view: &View) {
+    canvas.emblem(FOLDER, area.centered(L.see_icon, L.see_icon).moved(0.0, -14.0), 1.0);
+    let Some(PreviewBody::Folder(all)) = preview.map(|preview| &preview.body) else { return };
+    let (files, folders) = (rows::grouped(all.files as usize), rows::grouped(all.folders as usize));
+    let size = rows::size(all.bytes);
+    let words = if words::is_korean() {
+        format!("파일 {files}개, 폴더 {folders}개, {size}")
+    } else {
+        format!("{files} files, {folders} folders, {size}")
+    };
+    let line = Rect::new(area.x + 20.0, area.center().y + L.see_icon / 2.0 - 4.0, area.w - 40.0, 26.0);
+    canvas.text(&words, line, parts::text(15.0).aligned(Align::Center), view.desk.ink_soft);
+}
+
+fn paint_large(canvas: &mut Canvas, side: Rect, icon: Icon, name: &str, about: &str, view: &View) {
+    let area = see(side);
+    canvas.round(area, L.see_radius, view.desk.fill.fade(L.grounds));
+    parts::sign(canvas, icon, area.centered(72.0, 72.0), view.desk.accent);
+    paint_about(canvas, side, name, &[about.to_owned()], &[], view);
+}
+
+fn paint_deed(canvas: &mut Canvas, side: Rect, id: u32, view: &View) {
+    let Some(deed) = deeds::deed(id) else { return };
+    let desk = match &deed.command {
+        Command::Theme(ThemeChoice::Light) => &DESK_LIGHT,
+        Command::Theme(ThemeChoice::Dark) => &DESK_DARK,
+        command => return paint_large(canvas, side, deed.icon, deed.name(), &rows::deed_about(command), view),
+    };
+    // A small screen in the other colours.
+    let area = see(side);
+    canvas.clipped_round(area, L.see_radius, |canvas| {
+        canvas.fill(area, desk.ground);
+        desk.washes.iter().rev().for_each(|wash| canvas.wash(area, 0.0, wash));
+        let bar = Rect { h: 26.0, ..area };
+        canvas.fill(bar, desk.fill_strong);
+        for index in 0..4 {
+            let dot = Rect::new(area.x + 14.0 + index as f32 * 24.0, bar.y + 6.0, 14.0, 14.0);
+            canvas.round(dot, 4.0, if index == 0 { desk.accent } else { desk.ink_faint.fade(0.5) });
+        }
+        let pane = Rect::new(area.x + area.w * 0.2, area.y + 52.0, area.w * 0.6, area.h);
+        canvas.pane(pane, desk, view.state.ground);
+        for index in 0..5 {
+            let row = Rect::new(pane.x + 16.0, pane.y + 18.0 + index as f32 * 42.0, pane.w - 32.0, 36.0);
+            let chosen = index == 1;
+            if chosen {
+                canvas.round(row, 7.0, desk.chosen);
+            }
+            canvas.emblem(FOLDER, Rect::new(row.x + 12.0, row.y, 22.0, row.h).centered(22.0, 22.0), 1.0);
+            let line = Rect::new(row.x + 46.0, row.y + 14.0, row.w * [0.5, 0.36, 0.44, 0.3, 0.4][index], 8.0);
+            canvas.round(line, 4.0, if chosen { desk.chosen_ink } else { desk.ink.fade(0.55) });
+        }
+    });
+    let name = if desk.theme.dark { either("어두운 테마", "Dark theme") } else { either("밝은 테마", "Light theme") };
+    let about = either("배경 그림과 창 색이 함께 바뀌어요", "The background and the windows change together");
+    paint_about(canvas, side, name, &[about.to_owned()], &[], view);
+}
+
+fn paint_note(canvas: &mut Canvas, area: Rect, text: &str, view: &View) {
+    let (desk, style) = (view.desk, set(24.0, Weight::Semibold, -0.03));
+    let width = (area.w * 0.62).min(380.0);
+    let height = canvas.paragraph_height(text, width - 56.0, style).clamp(34.0, (area.h - 90.0).max(34.0));
+    let card = area.centered(width, height + 84.0);
+    canvas.round(card, 10.0, desk.note);
+    canvas.text(
+        either("할 일", "To do"),
+        Rect::new(card.x + 28.0, card.y + 20.0, width - 56.0, 22.0),
+        bold(14.0),
+        desk.note_soft,
+    );
+    let inside = Rect::new(card.x + 28.0, card.y + 50.0, width - 56.0, height);
+    canvas.clipped(inside, |canvas| canvas.paragraph(text, inside, style, desk.note_ink));
+}
+
+/// A question with its answer, which is as large as there is room for.
+fn paint_result(canvas: &mut Canvas, area: Rect, question: &str, result: &str, whole: bool, view: &View) {
+    let desk = view.desk;
+    let room = area.w - 20.0;
+    let letters = result.chars().count().max(5) as f32;
+    let style = |size: f32| Style::new(size, Weight::Bold).tracked(if whole { -0.055 } else { -0.04 });
+    let mut size = if whole { (L.result * 7.8 / letters).min(L.result) } else { L.result * 0.31 };
+    let width = canvas.width(result, style(size));
+    if width > room {
+        size = (size * room / width).max(20.0);
+    }
+    let above = L.result * 0.32;
+    let height = above + size * 1.1;
+    let top = area.y + ((area.h - 20.0 - height) / 2.0).max(0.0);
+    let line = |y: f32, h: f32| Rect::new(area.x + 10.0, y, room, h);
+    canvas.text(question, line(top, above), set(L.result * 0.22, Weight::Medium, -0.02).keeping(Keep::Ends), desk.ink_soft);
+    let place = Rect { x: area.x + if whole { 7.0 } else { 10.0 }, w: room + 6.0, ..line(top + above, size * 1.1) };
+    canvas.text(result, place, style(size).keeping(Keep::Ends), desk.ink);
+}
+
+/// The day of an appointment with what is in it already.
+fn paint_day(canvas: &mut Canvas, area: Rect, plan: &Appointment, view: &View) {
+    let desk = view.desk;
+    let span = |begin: u16, length: u16| (f32::from(begin) / 60.0, f32::from(begin) / 60.0 + f32::from(length.max(20)) / 60.0);
+    let new = plan.begin.map(|begin| span(begin, plan.length));
+    let touches = |(from, to): (f32, f32)| new.is_some_and(|new| from < new.1 && to > new.0);
+    let (mut others, mut whole) = (Vec::new(), Vec::new());
+    for known in view.state.notes.plans_of(plan.date) {
+        match known.begin {
+            Some(begin) => others.push((span(begin, known.length), &known.title[..])),
+            None => whole.push(&known.title[..]),
+        }
+    }
+    let busy = others.iter().any(|(span, _)| touches(*span));
+
+    // The texts beside the large number go with its size.
+    let (wide, letters) = (L.day * 1.46, (L.day * 0.16).max(13.0));
+    let (line, below) = (letters * 1.48, letters * 1.68 + L.day * 1.02);
+    let column = |y: f32, h: f32| Rect::new(area.x + 8.0, area.y + y, wide - 10.0, h);
+    let small = set(letters, Weight::Semibold, -0.012);
+    canvas.text(&words::month(plan.date.month), column(4.0, line), small, desk.ink);
+    let day = Rect { x: area.x + 2.0, w: wide, ..column(letters * 1.68, L.day * 1.02) };
+    canvas.text(&plan.date.day.to_string(), day, Style::new(L.day, Weight::Bold).tracked(-0.06), desk.ink);
+    let weekday = words::weekday(plan.date);
+    let weekday = if words::is_korean() { format!("{weekday}요일") } else { weekday.to_owned() };
+    canvas.text(&weekday, column(below, line), small, desk.ink);
+    let mut y = below + letters * 1.68;
+    for title in whole.into_iter().take(3) {
+        canvas.text(title, column(y, line), bold(letters * 0.84), desk.ink_soft);
+        y += letters * 1.26;
+    }
+    if busy {
+        let words = either("겹치는 일정이 있어요", "Overlaps with another plan");
+        canvas.paragraph(words, column(y, 3.0 * line), bold(letters * 0.84), desk.warm);
+    }
+
+    let mut hours = Rect::new(area.x + L.day * 1.66, area.y, area.w - L.day * 1.66, area.h);
+    if new.is_none() {
+        let band = Rect::new(hours.x, hours.y, hours.w, 52.0);
+        paint_plan(canvas, band, rows::title(plan), words::all_day(), true, view);
+        hours = Rect { y: hours.y + 60.0, h: (hours.h - 60.0).max(0.0), ..hours };
+    }
+    let first = others.iter().map(|(span, _)| span.0.floor()).fold(9.0, f32::min);
+    let begin = new.map_or(first, |new| new.0.floor() - 1.0).clamp(0.0, 18.0);
+    let place = |hour: f32| hours.y + 12.0 + (hour - begin) * L.hour;
+    canvas.clipped(hours, |canvas| {
+        for hour in begin as u16..=24 {
+            let y = place(f32::from(hour));
+            if y > hours.bottom() {
+                break;
+            }
+            canvas.fill(Rect::new(hours.x, canvas.snap(y), hours.w, 1.0), desk.line);
+            let label = if words::is_korean() { words::clock_words(hour % 24 * 60) } else { words::hour(hour) };
+            canvas.text(&label, Rect::new(hours.x, y + 4.0, L.hour_left - 4.0, 18.0), parts::text(L.fact * 0.9), desk.ink_faint);
+        }
+        let (left, room) = (hours.x + L.hour_left, hours.w - L.hour_left);
+        let middle = left + room / 2.0;
+        for (index, (time, title)) in others.iter().enumerate() {
+            // Plans at the same time stand side by side.
+            let meets = |other: &((f32, f32), &str)| other.0.0 < time.1 && other.0.1 > time.0;
+            let before = others[..index].iter().filter(|other| meets(other)).count() as f32;
+            let all = others.iter().filter(|other| meets(other)).count().max(1) as f32;
+            let room = if touches(*time) { room / 2.0 - 2.0 } else { room };
+            let width = room / all;
+            let tall = (time.1 - time.0) * L.hour - 4.0;
+            let block = Rect::new(left + before * width, place(time.0) + 2.0, width - if all > 1.0 { 4.0 } else { 0.0 }, tall);
+            paint_plan(canvas, block, title, "", false, view);
+        }
+        if let (Some(time), Some(start)) = (new, plan.begin) {
+            let left = if busy { middle + 2.0 } else { left };
+            let tall = ((time.1 - time.0) * L.hour - 4.0).max(36.0);
+            let block = Rect::new(left, place(time.0) + 2.0, hours.right() - left, tall);
+            paint_plan(canvas, block, rows::title(plan), &from_to(start, plan.length, busy), true, view);
+        }
+    });
+}
+
+fn paint_plan(canvas: &mut Canvas, area: Rect, title: &str, time: &str, new: bool, view: &View) {
+    let desk = view.desk;
+    canvas.round(area, L.row_radius - 1.0, if new { desk.band } else { desk.fill_strong.fade(L.grounds) });
+    let line = |y: f32, h: f32| Rect::new(area.x + L.row_pad, area.y + y, area.w - L.row_pad * 1.5, h);
+    if !new {
+        canvas.text(title, line(3.0, area.h.min(32.0) - 6.0), bold(L.row_small * 1.1), desk.ink);
+        return;
+    }
+    let both = area.h >= 48.0;
+    canvas.text(
+        title,
+        if both { line(7.0, 23.0) } else { line(0.0, area.h) },
+        set(L.row_title * 1.06, Weight::Bold, -0.03),
+        desk.ink,
+    );
+    if both {
+        canvas.text(time, line(30.0, 20.0), parts::text(L.row_small), desk.ink_soft);
+    }
+}
+
+/// 오전 9:00부터 10:00까지, or the begin alone where there is little room.
+fn from_to(begin: u16, length: u16, short: bool) -> String {
+    let end = begin + length;
+    let (from, mut to) = (words::clock(begin), words::clock(end));
+    match (words::is_korean(), short) {
+        (true, true) => format!("{from}부터"),
+        (false, true) => format!("from {from}"),
+        (true, false) => {
+            if begin / 720 == end / 720
+                && let Some((_, time)) = to.split_once(' ')
+            {
+                to = time.to_owned();
+            }
+            format!("{from}부터 {to}까지")
+        }
+        (false, false) => format!("{from} to {to}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use trellis_words::Language;
+
+    #[test]
+    fn times_name_the_half_of_the_day_once() {
+        let _turn = words::speak(Language::Korean);
+        assert_eq!(from_to(540, 60, false), "오전 9:00부터 10:00까지");
+        assert_eq!(from_to(690, 60, false), "오전 11:30부터 오후 12:30까지");
+        assert_eq!(from_to(690, 60, true), "오전 11:30부터");
+    }
+
+    #[test]
+    fn facts_are_short() {
+        let _turn = words::speak(Language::Korean);
+        let facts = Facts { pixels: Some((3600, 2400)), duration: Some(Duration::from_secs(185)), ..Facts::default() };
+        assert_eq!(told(&facts), ["3600 × 2400", "3:05"]);
+    }
+}

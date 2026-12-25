@@ -1503,8 +1503,33 @@ impl Canvas {
         None
     }
 
+    /// Digits beside Korean letters are shaped with these, and there the font does not widen them. Tells the place of
+    /// each and the room it lacks to be as wide as the others.
+    fn narrow_digits(&mut self, text: &str, style: Style) -> Vec<(u32, f32)> {
+        let is_korean = |letter: char| matches!(letter, '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}' | '가'..='힣');
+        if !style.tabular || text.is_ascii() {
+            return Vec::new();
+        }
+        // Signs and digits belong to the letters in front of them, at the start to the ones behind.
+        let mut beside = text.chars().find(|letter| letter.is_alphabetic()).is_some_and(is_korean);
+        let (mut place, mut narrow) = (0, Vec::new());
+        for letter in text.chars() {
+            if letter.is_alphabetic() {
+                beside = is_korean(letter);
+            } else if beside && letter.is_ascii_digit() {
+                let lacks = self.advance(letter, style) - self.advance(letter, Style { tabular: false, ..style });
+                if lacks.abs() > 0.01 {
+                    narrow.push((place, lacks));
+                }
+            }
+            place += letter.len_utf16() as u32;
+        }
+        narrow
+    }
+
     fn build_layout(&mut self, text: &str, style: Style, width: f32, wrap: bool) -> Result<Layout> {
         let format = self.format(style)?;
+        let narrow = self.narrow_digits(&composed(text), style);
         let letters: Vec<u16> = composed(text).encode_utf16().collect();
         unsafe {
             let inner = self.device.dwrite.CreateTextLayout(&letters, &format.format, width.max(1.0), UNLIMITED)?;
@@ -1519,6 +1544,11 @@ impl Canvas {
             }
             if style.tracking != 0.0 {
                 inner.cast::<IDWriteTextLayout1>()?.SetCharacterSpacing(0.0, style.tracking * style.size, 0.0, whole)?;
+            }
+            for (digit, lacks) in narrow {
+                let place = DWRITE_TEXT_RANGE { startPosition: digit, length: 1 };
+                let behind = style.tracking * style.size + lacks / 2.0;
+                inner.cast::<IDWriteTextLayout1>()?.SetCharacterSpacing(lacks / 2.0, behind, 0.0, place)?;
             }
             if wrap {
                 inner.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
@@ -1747,6 +1777,14 @@ mod tests {
                 assert!(layer.place.is_some() || (bounds.left >= 0.0 && bounds.right <= emblems::SIDE));
             }
         }
+    }
+
+    #[test]
+    fn digits_beside_korean_letters_are_as_wide_as_each_other() {
+        let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
+        let style = Style::new(14.0, Weight::Regular).tracked(-0.012).tabular();
+        let [ones, eights] = ["1월 11일 1:11", "8월 88일 8:88"].map(|text| canvas.width(text, style));
+        assert!((ones - eights).abs() < 0.1, "{ones} {eights}");
     }
 
     #[test]

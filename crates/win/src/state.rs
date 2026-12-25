@@ -146,6 +146,8 @@ pub struct Clip {
 pub struct Find {
     /// The answer to the newest question that has one.
     pub answer: Option<Arc<Answer>>,
+    /// The number of the newest question, which its answer will have.
+    pub asked: u64,
     /// Entries that are known.
     pub known: usize,
     /// Folders are still being read, so something may be missing.
