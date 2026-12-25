@@ -25,7 +25,7 @@ use tsuta_shell::system::sound::{SoundState, SoundWish};
 use tsuta_shell::tidy::{Order, TidyChange};
 use tsuta_shell::windows::{Action, Look as Seen, Pin, Pins, Program, Start, Target, WindowChange};
 use tsuta_shell::workspace::day;
-use tsuta_shell::workspace::desks::DeskChange;
+use tsuta_shell::workspace::desks::{DeskChange, Outcome};
 use tsuta_shell::{Event, Mailbox, Options, Rect as Pixels, Service, Shell, WindowId};
 use tsuta_ui::icons::Icon;
 use windows::Win32::Foundation::{FILETIME, HWND, LPARAM, WPARAM};
@@ -119,6 +119,8 @@ pub struct Engines {
     files: Option<Files>,
     preview: Option<PreviewId>,
     bars: Vec<BarChange>,
+    /// Windows of the desk being laid out that did not come back.
+    missed: usize,
     forecast: Option<Forecast>,
     weather_asked: Option<Instant>,
     /// The user has just chosen a city and wants to know when that fails.
@@ -176,6 +178,7 @@ impl Engines {
             files: None,
             preview: None,
             bars: Vec::new(),
+            missed: 0,
             forecast: weather::kept(home),
             weather_asked: None,
             weather_wanted: false,
@@ -520,8 +523,11 @@ impl Engines {
                     },
                     DeskChange::NotSaved(_) => reply.say(words::not_saved()),
                     DeskChange::All(desks) => state.desks = desks,
-                    DeskChange::Window { .. } => return,
-                    DeskChange::LaidOut { .. } => reply.say(words::laid_out()),
+                    DeskChange::Window { outcome, .. } => {
+                        self.missed += usize::from(outcome != Outcome::Placed);
+                        return;
+                    }
+                    DeskChange::LaidOut { .. } => reply.say(&words::laid_out_but(std::mem::take(&mut self.missed))),
                 }
                 reply.change(What::Desks);
             }

@@ -194,6 +194,16 @@ pub fn windows(count: usize) -> String {
     if is_korean() { format!("창 {count}개") } else { format!("{count} windows") }
 }
 
+/// After a desk was laid out, with the number of windows that did not come back.
+pub fn laid_out_but(missed: usize) -> String {
+    match (missed, is_korean()) {
+        (0, _) => laid_out().to_owned(),
+        (missed, true) => format!("책상을 다시 펼쳤지만 창 {missed}개는 찾지 못했어요"),
+        (1, false) => format!("{}, but one window could not be found", laid_out()),
+        (missed, false) => format!("{}, but {missed} windows could not be found", laid_out()),
+    }
+}
+
 /// 5개 남음.
 pub fn left(count: usize) -> String {
     if is_korean() { format!("{count}개 남음") } else { format!("{count} left") }

@@ -85,7 +85,11 @@ pub fn state_of(screen: Option<Screen>, part: Part, dark: bool) -> State {
     let mut state = state(dark);
     match (screen, part) {
         (Some(Screen::Resume), Part::Day) => run(&mut state, &[TRELLIS, "word", "excel", "ppt", "code"]),
-        (Some(Screen::Resume), _) => state.now.minute = 542,
+        (Some(Screen::Resume), _) => {
+            state.now.minute = 542;
+            // Three windows are open in this picture.
+            state.apps.iter_mut().filter(|app| app.key == "edge").for_each(|app| app.windows.truncate(1));
+        }
         (Some(Screen::Sound), _) => {
             state.scenery.playing = true;
             state.scenery.sleeps_at = Some((state.now.minute + 60) % 1440);
@@ -280,33 +284,40 @@ fn notes() -> Notes {
     notes
 }
 
+/// On a screen like that of the pictures.
+fn place((left, top, width, height): (i32, i32, i32, i32)) -> Place {
+    let area = Pixels::new(0, 0, 1600, 900);
+    let monitor = Monitor { handle: 1, name: "demo".to_owned(), area, work: area, dpi: 96, primary: true };
+    Place { frame: Pixels::new(left, top, width, height), stand: Stand::Usual, monitor }
+}
+
+fn desk_window(app: &str, title: &str, frame: (i32, i32, i32, i32)) -> DeskWindow {
+    let what = match app {
+        TRELLIS => Opened::Folder(Path::new(FOLDER).join(title.trim_end_matches(" 폴더"))),
+        _ if title.rsplit_once('.').is_some_and(|(_, ending)| ending.is_ascii()) => Opened::Document(path_of(title)),
+        _ => Opened::Program,
+    };
+    let certainty = if app != "notes" && what == Opened::Program { Certainty::ProgramOnly } else { Certainty::Exact };
+    DeskWindow { what, certainty, title: title.to_owned(), path: Some(PathBuf::from(app)), app_id: None, place: place(frame) }
+}
+
+/// Puts away what is open, one window a little below the other.
+fn put_away(state: &State, name: String, note: String) -> Desk {
+    let open = state.apps.iter().flat_map(|app| app.windows.iter().map(move |window| (&*app.key, &*window.title)));
+    let windows =
+        open.zip([(620, 150, 910, 560), (70, 90, 760, 770), (300, 330, 700, 480), (980, 420, 560, 420)].into_iter().cycle());
+    let windows = windows.map(|((app, title), frame)| desk_window(app, title, frame)).collect();
+    // Several can be put away within a minute.
+    Desk { id: when::seconds(state.now) as u64 * 1000 + state.desks.len() as u64, name, note, windows }
+}
+
 fn desks() -> Vec<Desk> {
-    let monitor = Monitor {
-        handle: 1,
-        name: "demo".to_owned(),
-        area: Pixels::new(0, 0, 1600, 900),
-        work: Pixels::new(0, 0, 1600, 900),
-        dpi: 96,
-        primary: true,
-    };
-    let place = Place { frame: Pixels::new(100, 100, 900, 640), stand: Stand::Usual, monitor };
-    let window = |(app, title): &(&str, &str)| DeskWindow {
-        what: match *app {
-            TRELLIS => Opened::Folder(Path::new(FOLDER).join(title.trim_end_matches(" 폴더"))),
-            "edge" | "notes" => Opened::Program,
-            _ => Opened::Document(path_of(title)),
-        },
-        certainty: if *app == "edge" { Certainty::ProgramOnly } else { Certainty::Exact },
-        title: (*title).to_owned(),
-        path: Some(PathBuf::from(app)),
-        app_id: None,
-        place: place.clone(),
-    };
-    let desk = |day: i64, minute, name: &str, note: &str, windows: &[(&str, &str)]| Desk {
+    type Window<'a> = (&'a str, &'a str, (i32, i32, i32, i32));
+    let desk = |day: i64, minute, name: &str, note: &str, windows: &[Window]| Desk {
         id: when::seconds(Moment { date: DAY.plus(day as _), minute }) as u64 * 1000,
         name: name.to_owned(),
         note: note.to_owned(),
-        windows: windows.iter().map(window).collect(),
+        windows: windows.iter().map(|(app, title, frame)| desk_window(app, title, *frame)).collect(),
     };
     vec![
         desk(
@@ -315,10 +326,10 @@ fn desks() -> Vec<Desk> {
             "토마토 안내서",
             "표지에 쓸 사진 다시 고르기.\n익어 가는 쪽으로.",
             &[
-                ("word", "토마토 안내서.docx"),
-                (TRELLIS, "관찰 기록 폴더"),
-                ("photo", "익어 가는 화방.jpg"),
-                ("notes", "할 일 두 개"),
+                ("notes", "메모, 할 일 두 개", (500, 664, 300, 176)),
+                ("photo", "익어 가는 화방.jpg", (80, 560, 470, 300)),
+                ("word", "토마토 안내서.docx", (716, 120, 800, 744)),
+                (TRELLIS, "관찰 기록 폴더", (56, 84, 1010, 520)),
             ],
         ),
         desk(
@@ -326,21 +337,25 @@ fn desks() -> Vec<Desk> {
             972,
             "온실 기록 정리",
             "20일 밤 기온이 비어 있음.\n센서 파일에서 다시 찾기.",
-            &[("excel", "12월 온실 기록.xlsx"), ("code", "plot_day.py"), ("photo", "오후의 온실.jpg")],
+            &[
+                ("photo", "오후의 온실.jpg", (1010, 470, 470, 380)),
+                ("code", "plot_day.py", (860, 120, 670, 380)),
+                ("excel", "12월 온실 기록.xlsx", (70, 86, 900, 660)),
+            ],
         ),
         desk(
             -3,
             690,
             "세미나 발표",
             "두 번째 장 글을 더 짧게.\n사진을 먼저 보여 주기.",
-            &[("ppt", "12월 세미나.pptx"), ("edge", "겨울 온실에 빛을 들이는 법")],
+            &[("ppt", "12월 세미나.pptx", (60, 120, 1080, 680)), ("edge", "겨울 온실에 빛을 들이는 법", (1010, 100, 540, 740))],
         ),
         desk(
             -4,
             1265,
             "영수증 정리",
             "택배비 한 건이 빠졌음.\n끝나면 연구실에 보내기.",
-            &[("excel", "12월 지출.xlsx"), ("edge", "주문 내역")],
+            &[("excel", "12월 지출.xlsx", (600, 150, 940, 620)), ("edge", "주문 내역", (60, 90, 620, 760))],
         ),
     ]
 }
@@ -365,7 +380,7 @@ fn day() -> DayView {
             TRELLIS,
             "사진",
             "표지에 쓸 사진을 고르던 때",
-            &[("관찰 기록 폴더", 31), ("수확한 열매.jpg", 10), ("토마토 잎.jpg", 7)],
+            &[("관찰 기록 폴더", 31), ("익어 가는 화방.jpg", 0), ("수확한 열매.jpg", 10), ("토마토 잎.jpg", 7)],
         ),
         (
             2,
@@ -374,7 +389,7 @@ fn day() -> DayView {
             "ppt",
             "둘째 장",
             "두 번째 장 글을 줄이던 때",
-            &[("12월 세미나.pptx", 44), ("겨울 온실에 빛을 들이는 법", 10)],
+            &[("12월 세미나.pptx", 44), ("겨울 온실에 빛을 들이는 법", 10), ("익어 가는 화방.jpg", 0), ("오후의 온실.jpg", 0)],
         ),
         (
             0,
@@ -383,10 +398,32 @@ fn day() -> DayView {
             "word",
             "그림 7 설명",
             "그림 7 아래 설명을 쓰던 때",
-            &[("토마토 안내서.docx", 73), ("관찰 기록 폴더", 14), ("익어 가는 화방.jpg", 9)],
+            &[
+                ("토마토 안내서.docx", 73),
+                ("관찰 기록 폴더", 14),
+                ("익어 가는 화방.jpg", 9),
+                ("수확한 열매.jpg", 0),
+                ("어린 모종.jpg", 0),
+            ],
         ),
-        (1, 15.4, 16.25, "code", "그래프", "기온 그래프를 그리던 때", &[("plot_day.py", 38), ("12월 온실 기록.xlsx", 13)]),
-        (2, 16.25, 17.1, "ppt", "읽을 말", "발표할 때 읽을 말을 적던 때", &[("12월 세미나.pptx", 51)]),
+        (
+            1,
+            15.4,
+            16.25,
+            "code",
+            "그래프",
+            "기온 그래프를 그리던 때",
+            &[("plot_day.py", 38), ("12월 온실 기록.xlsx", 13), ("오후의 온실.jpg", 0)],
+        ),
+        (
+            2,
+            16.25,
+            17.1,
+            "ppt",
+            "읽을 말",
+            "발표할 때 읽을 말을 적던 때",
+            &[("12월 세미나.pptx", 51), ("어린 모종.jpg", 0), ("토마토 잎.jpg", 0)],
+        ),
         (
             0,
             17.1,
@@ -394,7 +431,7 @@ fn day() -> DayView {
             "word",
             "3장 끝 문단",
             "3장 끝 문단을 다듬던 때",
-            &[("토마토 안내서.docx", 61), ("익어 가는 화방.jpg", 17)],
+            &[("토마토 안내서.docx", 61), ("수확한 열매.jpg", 0), ("익어 가는 화방.jpg", 17)],
         ),
     ];
     let used = |(name, minutes): &(&str, u32)| Used {
@@ -592,6 +629,22 @@ impl Engine for Demo {
                     open.active = open.id == window;
                 }
                 reply.change(What::Windows);
+            }
+            Command::PutAway { name, note } => {
+                state.desks.insert(0, put_away(state, name, note));
+                reply.change(What::Desks);
+            }
+            Command::ShowDay(date) => {
+                // The day before was a shorter one, and there is nothing about all others.
+                let mut view = if state.day.days.contains(&date) { day() } else { DayView::default() };
+                view.works.truncate(if date == DAY { 8 } else { 4 });
+                (state.day.date, state.day.view) = (Some(date), Arc::new(view));
+                reply.change(What::Day);
+            }
+            Command::ForgetDay(date) => {
+                state.day.days.retain(|known| *known != date);
+                state.day.view = Arc::default();
+                reply.change(What::Day);
             }
             _ => {}
         }
