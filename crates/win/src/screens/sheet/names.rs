@@ -55,6 +55,7 @@ impl Sheet {
                 Some((todo.text.clone(), Role::Switch(todo.done)))
             }
             Spot::RemoveTodo(id) => remove(&todo(id)?.text),
+            Spot::WriteMemo => button(either("새 메모 쓰기", "Write a new memo")),
             Spot::WriteTodo => button(notes::write_words()),
             Spot::Month(step) => {
                 button(if *step < 0 { either("지난달", "Previous month") } else { either("다음 달", "Next month") })
@@ -74,6 +75,10 @@ impl Sheet {
                 let on = Role::Entry(self.chosen() == Some(*key));
                 let name = match self.section {
                     Section::Clips => clip(key)?.title.clone(),
+                    Section::Notes if self.memos() => {
+                        let memo = state.notes.memos.iter().find(|memo| memo.id == *key)?;
+                        if memo.title.is_empty() { memo.text.clone() } else { memo.title.clone() }
+                    }
                     Section::Notes => todo(key)?.text.clone(),
                     Section::Plans => plan(key)?.title.clone(),
                     Section::Sky => {
@@ -90,6 +95,9 @@ impl Sheet {
                     Line::NewTodo => (notes::write_words(), &self.new_todo),
                     Line::NewPlan => (either("일정 적기", "Write an appointment"), &self.new_plan),
                     Line::Todo => (either("할 일 고치기", "Change the task"), &self.todo),
+                    Line::Date => (either("날짜", "Date"), &self.date),
+                    Line::Minute => (either("시간", "Time"), &self.minute),
+                    Line::Memo => (either("메모 내용", "Memo text"), &self.memo),
                     Line::Title => (either("제목", "Title"), &self.title),
                     Line::When => (either("때", "When"), &self.when),
                 };

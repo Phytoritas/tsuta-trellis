@@ -348,7 +348,14 @@ fn a_copied_piece_is_copied_again_kept_and_removed() {
     table.press_name(&clip.title);
     assert!(!table.sent.iter().any(|command| matches!(command, Command::CopyAgain(_))));
     table.keys(&[Key::Enter]);
+    assert!(table.sent.iter().any(|command| matches!(command, Command::PasteClip(id) if *id == clip.id)));
+    assert!(!table.sent.iter().any(|command| matches!(command, Command::CopyAgain(_))));
+    table.press_name("다시 복사");
     assert!(table.sent.iter().any(|command| matches!(command, Command::CopyAgain(id) if *id == clip.id)));
+    let ctrl = Mods { ctrl: true, ..Mods::default() };
+    assert_eq!(table.shown.key(&table.state, &mut table.canvas, Key::Letter('D'), ctrl), Pressed::Done);
+    table.settle();
+    assert!(table.sent.iter().any(|command| matches!(command, Command::AddClip(id) if *id == clip.id)));
     table.press_name("고정하기");
     assert!(table.state.clips.iter().any(|known| known.id == clip.id && known.pinned));
     table.press_name("삭제");
@@ -390,4 +397,108 @@ fn the_buttons_do_what_they_say() {
             cx.orders.commands.clear();
         });
     });
+}
+
+#[test]
+fn task_time_parts_are_independent_and_checked_before_saving() {
+    let _turn = words::speak(Language::Korean);
+    let mut table = Table::new(Part::Notes, 1280.0, 720.0);
+    table.write("잎 사진 고르기");
+    table.keys(&[Key::Enter, Key::Down, Key::Enter, Key::Tab]);
+    let task = |table: &Table| table.state.notes.todos.last().unwrap().clone();
+    let original = task(&table);
+    table.press_name("저장");
+    table.press_name("고치기");
+    table.keys(&[Key::Tab]);
+    assert_eq!(original.created, Some(crate::when::seconds(table.state.now)));
+    table.write("2026-02-29");
+    table.keys(&[Key::Enter]);
+    assert_eq!(task(&table), original);
+    table.paint();
+    let day = table.find("날짜");
+    assert_eq!(table.shown.caret().unwrap().center().y, day.y);
+    let replace = |table: &mut Table, text: &str| {
+        let ctrl = Mods { ctrl: true, ..Mods::default() };
+        table.shown.key(&table.state, &mut table.canvas, Key::Letter('A'), ctrl);
+        if text.is_empty() {
+            table.keys(&[Key::Delete]);
+        } else {
+            table.write(text);
+        }
+    };
+    replace(&mut table, "2028-02-29");
+    table.keys(&[Key::Tab]);
+    table.write("24:00");
+    table.keys(&[Key::Enter]);
+    assert_eq!(task(&table), original);
+    table.paint();
+    assert_eq!(table.shown.caret().unwrap().center().y, table.find("시간").y);
+    replace(&mut table, "00:00");
+    table.keys(&[Key::Enter]);
+    assert_eq!((task(&table).date, task(&table).minute), (Date::new(2028, 2, 29), Some(0)));
+    table.keys(&[Key::Enter, Key::Tab, Key::Tab, Key::Delete, Key::Enter]);
+    assert_eq!((task(&table).date, task(&table).minute), (Date::new(2028, 2, 29), None));
+    table.keys(&[Key::Enter, Key::Tab, Key::Delete, Key::Tab]);
+    table.write("23:59");
+    table.keys(&[Key::Enter]);
+    assert_eq!((task(&table).date, task(&table).minute, task(&table).created), (None, Some(1439), original.created));
+}
+
+#[test]
+fn memos_have_a_title_and_text_and_never_tick_a_task() {
+    let _turn = words::speak(Language::Korean);
+    for (w, h) in [(1600.0, 900.0), (800.0, 480.0)] {
+        let mut table = Table::new(Part::Notes, w, h);
+        let tasks = table.state.notes.todos.clone();
+        let count = table.state.notes.memos.len();
+        table.press_name("짧은 메모");
+        table.press_name("새 메모 쓰기");
+        table.write("그만두기");
+        table.press_name(&table.state.notes.memos[0].title.clone());
+        assert!(table.shown.caret().is_none());
+        assert_eq!(table.state.notes.memos.len(), count);
+        table.press_name("새 메모 쓰기");
+        table.write("사진");
+        table.keys(&[Key::Tab]);
+        table.paint();
+        let body = table.find("메모 내용");
+        let before = table.shown.caret().unwrap();
+        assert_eq!(before.center().y, body.y);
+        assert!(table.shown.compose(&table.state, &mut table.canvas, "온"));
+        table.paint();
+        assert!(table.shown.caret().unwrap().x > before.x);
+        assert!(table.shown.commit(&table.state, &mut table.canvas, "온실"));
+        table.keys(&[Key::Enter]);
+        let id = table.state.notes.memos[0].id;
+        assert_eq!(table.state.notes.memos.len(), count + 1);
+        assert!(table.chosen().contains(&"사진".to_owned()));
+        table.keys(&[Key::Space, Key::Enter, Key::Tab, Key::End]);
+        table.write(" 사진");
+        table.press_name("저장");
+        let memo = &table.state.notes.memos[0];
+        assert_eq!((memo.id, memo.text.as_str()), (id, "온실 사진"));
+        table.keys(&[Key::Enter]);
+        table.write("바꾸지 않음");
+        table.keys(&[Key::Escape, Key::Delete]);
+        assert_eq!(table.state.notes.memos.len(), count);
+        assert!(table.state.notes.memos.iter().all(|m| m.id != id));
+        assert_eq!(table.state.notes.todos, tasks);
+    }
+}
+
+#[test]
+fn memo_only_appointment_changes_preserve_time_and_identity() {
+    let _turn = words::speak(Language::Korean);
+    let mut table = Table::new(Part::Calendar, 1600.0, 900.0);
+    let old = table.state.notes.plans.iter().find(|p| !p.memo.is_empty()).unwrap().clone();
+    table.press_name(&old.title);
+    table.keys(&[Key::Enter, Key::Tab, Key::Tab]);
+    table.paint();
+    let area = table.find("메모 내용");
+    assert_eq!(table.shown.caret().unwrap().center().y, area.y);
+    table.write("온실 사진 2장");
+    table.keys(&[Key::Enter]);
+    let changed = table.state.notes.plans.iter().find(|plan| plan.id == old.id).unwrap();
+    assert_eq!(changed, &crate::notes::Plan { memo: "온실 사진 2장".into(), ..old });
+    assert!(!table.sent.iter().any(|command| matches!(command, Command::RemovePlan(_))));
 }

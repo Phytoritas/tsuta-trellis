@@ -150,8 +150,8 @@ impl Sheet {
                 _ => 0.0,
             };
             let words = Rect::new(row.x + 41.0, middle - 18.0, row.w - 41.0 - taken, 19.0);
-            canvas.text(&clip.title, words, pen::body(view), look.ink);
-            canvas.text(super::clips::from(clip), words.moved(0.0, 17.0), pen::small(view), look.soft);
+            pen::label(canvas, &clip.title, words, pen::body(view), look.ink);
+            pen::label(canvas, super::clips::from(clip), words.moved(0.0, 17.0), pen::small(view), look.soft);
             if here {
                 self.paint_small_button(canvas, view, Spot::RemoveClip(clip.id), Icon::Close, false);
                 self.paint_small_button(
@@ -187,7 +187,7 @@ impl Sheet {
             let here = self.is_in_row(&Spot::Todo(todo.id));
             pen::tick(canvas, view, Point { x: row.x + 8.5, y: row.center().y }, false, look);
             let words = Rect::new(row.x + 28.0, row.y, row.w - 28.0 - if here { SMALL } else { 0.0 }, row.h);
-            canvas.text(&todo.text, words, pen::body(view), look.ink);
+            pen::label(canvas, &todo.text, words, pen::body(view), look.ink);
             if here {
                 self.paint_small_button(canvas, view, Spot::RemoveTodo(todo.id), Icon::Close, false);
             }
@@ -225,7 +225,7 @@ impl Sheet {
             let (ink, soft) = if over { (desk.ink_faint, desk.ink_faint) } else { (desk.ink, desk.ink_soft) };
             pen::digits(canvas, &plans::when(plan, now.date), Rect { w: WHEN - 4.0, ..row }, pen::fact(view), soft);
             let style = if is_next { parts::strong() } else { Style { size: 13.0, ..pen::body(view) } };
-            canvas.text(&plan.title, Rect::new(row.x + WHEN, row.y, row.w - WHEN, row.h), style, ink);
+            pen::label(canvas, &plan.title, Rect::new(row.x + WHEN, row.y, row.w - WHEN, row.h), style, ink);
         }
     }
 

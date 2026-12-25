@@ -81,13 +81,17 @@ pub struct Sheet {
     new_todo: TextField,
     new_plan: TextField,
     todo: TextField,
+    date: TextField,
+    minute: TextField,
+    memo: TextField,
+    creating_memo: bool,
     title: TextField,
     when: TextField,
-    /// The task whose words are in the line beside the list.
+    /// The entry whose words are in the details.
     loaded: Option<u64>,
-    /// The chosen appointment is being changed.
+    /// The details contain editable fields.
     editing: bool,
-    /// The time that was written says nothing.
+    /// A field needs correcting before the entry can be saved.
     misread: bool,
     /// Something new was written and is chosen as soon as it is there. Its number is larger than this one.
     wanted: Option<u64>,
@@ -237,6 +241,9 @@ impl Sheet {
             Line::NewTodo => &mut self.new_todo,
             Line::NewPlan => &mut self.new_plan,
             Line::Todo => &mut self.todo,
+            Line::Date => &mut self.date,
+            Line::Minute => &mut self.minute,
+            Line::Memo => &mut self.memo,
             Line::Title => &mut self.title,
             Line::When => &mut self.when,
         }
@@ -333,6 +340,7 @@ impl Sheet {
             return;
         }
         self.keep_todo(cx);
+        let foot_marked = self.is_hot(Zone::Foot);
         let before = std::mem::replace(&mut self.section, section);
         self.drop_lines();
         self.focus = self.focus.take().filter(|spot| matches!(spot, Spot::Rail(_)));
@@ -350,7 +358,9 @@ impl Sheet {
         }
         let pane = self.frame.pane;
         let from = pane.x + self.frame.rail;
-        cx.orders.repaint_area(Rect::new(from, pane.y + 2.0, pane.right() - 2.0 - from, pane.h - 4.0));
+        // Only the glance has a different foot. Song, volume and focus changes repaint it separately.
+        let inset = if foot_marked || [before, section].contains(&Section::Glance) { 2.0 } else { FOOT_LINE + 2.0 };
+        cx.orders.repaint_area(Rect::new(from, pane.y + 2.0, pane.right() - 2.0 - from, pane.h - inset - 2.0));
         // The new words come in from the side they belong to.
         let side = if section == Section::Glance { -6.0 } else { 6.0 };
         let content = &cx.stage.content;
@@ -363,6 +373,7 @@ impl Sheet {
 
     /// Leaves the lines of the details. What stands in those for something new stays.
     fn drop_lines(&mut self) {
+        self.creating_memo = false;
         (self.editing, self.misread, self.loaded) = (false, false, None);
     }
 
@@ -380,6 +391,17 @@ impl Sheet {
     }
 }
 
+fn section_for(part: Part) -> Section {
+    match part {
+        Part::Clips => Section::Clips,
+        Part::Notes => Section::Notes,
+        Part::Calendar => Section::Plans,
+        Part::Weather => Section::Sky,
+        Part::Desks | Part::Day => Section::Desks,
+        _ => Section::Glance,
+    }
+}
+
 impl Panel for Sheet {
     fn place(&mut self, room: &Room, _: &State, _: &mut Canvas) -> Rect {
         let free = room.free();
@@ -394,24 +416,33 @@ impl Panel for Sheet {
 
     fn layers(&mut self, cx: &mut Cx) {
         self.frame = Frame::of(parts::inner(cx.view.area), cx.view.scale);
-        self.vine.make(cx, self.frame);
-        self.arrange(cx, true);
-        self.repaint(Zone::Rail, cx);
+        let opening = !self.was_open && !cx.state.is_open(crate::screens::Screen::Sheet);
+        if opening {
+            self.section = section_for(cx.view.part);
+        }
+        let mut vine = Vine::default();
+        vine.make(cx, self.frame, |canvas, view, half| {
+            if half == 0 {
+                self.paint_rail_rows(canvas, view);
+            } else {
+                self.paint_rail_sky(canvas, view);
+            }
+        });
+        self.vine = vine;
+        // A new window arranges its columns in opened, before its first picture.
+        if !opening {
+            self.arrange(cx, true);
+        }
     }
 
     fn opened(&mut self, cx: &mut Cx) {
+        let new = !self.was_open;
         if !self.vine.is_for(&Frame::of(parts::inner(cx.view.area), cx.view.scale)) {
             self.layers(cx);
         }
         let hidden = !self.was_open || cx.stage.all.opacity(layers::now()) < 0.001;
-        let section = match cx.view.part {
-            Part::Clips => Section::Clips,
-            Part::Notes => Section::Notes,
-            Part::Calendar => Section::Plans,
-            Part::Weather => Section::Sky,
-            Part::Desks | Part::Day => Section::Desks,
-            _ => Section::Glance,
-        };
+        let section = section_for(cx.view.part);
+        let fresh_rail = new && self.section == section;
         parts::appear(cx.stage);
         if hidden {
             (self.branch, self.entry, self.shown_month, self.picked) = Default::default();
@@ -435,7 +466,9 @@ impl Panel for Sheet {
         cx.send(Command::AskWeather);
         self.wait_for_weather(cx);
         self.keep_time(cx);
-        self.repaint(Zone::Rail, cx);
+        if hidden && !fresh_rail {
+            self.repaint(Zone::Rail, cx);
+        }
         cx.orders.repaint();
     }
 
@@ -483,7 +516,7 @@ impl Panel for Sheet {
                 self.fetch(cx);
             }
             What::Notes => {
-                if self.writing() != Some(Line::Todo) {
+                if !self.editing {
                     self.loaded = None;
                 }
                 self.renew(&[Zone::Rail, Zone::Notes, Zone::Month, Zone::Plans, Zone::Foot], cx);

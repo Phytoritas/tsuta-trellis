@@ -14,13 +14,26 @@ const GLANCE: [Zone; 7] = [Zone::Rail, Zone::Song, Zone::Voices, Zone::Clips, Zo
 impl Sheet {
     pub(super) fn answer(&mut self, key: Key, mods: Mods, cx: &mut Cx) -> bool {
         if mods.ctrl && !mods.alt {
+            if key == Key::Letter('D') && !mods.shift {
+                let clip = match self.focus.as_ref().map(Spot::row) {
+                    Some(Spot::Clip(id)) => Some(id),
+                    _ if self.section == Section::Clips => self.chosen(),
+                    _ => None,
+                };
+                if let Some(id) = clip {
+                    cx.send(crate::state::Command::AddClip(id));
+                    return true;
+                }
+            }
             let section = match key {
                 Key::Letter(digit @ '1'..='7') => Section::ALL[digit as usize - '1' as usize],
                 _ => return false,
             };
-            self.open(section, cx);
-            self.focus = None;
-            self.by_keys = false;
+            if section != self.section {
+                self.open(section, cx);
+                self.focus = None;
+                self.by_keys = false;
+            }
             return true;
         }
         if mods.alt {
@@ -42,7 +55,7 @@ impl Sheet {
             }
             Key::Enter => self.enter(cx),
             Key::Space => match self.focus.clone() {
-                Some(Spot::Entry(id)) if self.section == Section::Notes => self.press(&Spot::Tick(id), cx),
+                Some(Spot::Entry(id)) if self.section == Section::Notes && !self.memos() => self.press(&Spot::Tick(id), cx),
                 Some(Spot::Rail(_) | Spot::Branch(_) | Spot::Entry(_)) | None => {}
                 Some(spot) => self.press(&spot, cx),
             },
@@ -75,11 +88,8 @@ impl Sheet {
             Key::Enter => match line {
                 Line::NewTodo => self.add_todo(cx),
                 Line::NewPlan => self.add_plan(cx),
-                Line::Todo => {
-                    self.keep_todo(cx);
-                    self.go_to_choice(cx);
-                }
-                Line::Title | Line::When => {
+                _ if self.section == Section::Notes => self.save_note(cx),
+                _ => {
                     if let Some(id) = self.chosen() {
                         self.keep_plan(id, cx);
                     }
@@ -90,25 +100,27 @@ impl Sheet {
                     *self.line(line) = TextField::default();
                     self.repaint(Zone::List, cx);
                 }
-                // What was changed is as before.
-                _ => {
-                    self.loaded = None;
+                _ => self.go_to_choice(cx),
+            },
+            Key::Tab | Key::Up | Key::Down if self.fields().contains(&line) => {
+                let fields = self.fields();
+                let back = key == Key::Up || key == Key::Tab && mods.shift;
+                let next = fields
+                    .iter()
+                    .position(|known| *known == line)
+                    .and_then(|index| index.checked_add_signed(if back { -1 } else { 1 }))
+                    .and_then(|index| fields.get(index));
+                if let Some(next) = next {
+                    self.write_in(*next, cx);
+                } else if key == Key::Tab {
+                    self.tab(back, cx);
+                } else if back {
+                    self.keep_todo(cx);
                     self.go_to_choice(cx);
                 }
-            },
-            Key::Tab if matches!(line, Line::Title | Line::When) => {
-                let other = if line == Line::Title { Line::When } else { Line::Title };
-                let leaves = (line == Line::When) != mods.shift;
-                if leaves { self.tab(mods.shift, cx) } else { self.write_in(other, cx) }
             }
             Key::Tab => self.tab(mods.shift, cx),
-            Key::Up if line == Line::When => self.write_in(Line::Title, cx),
-            Key::Down if line == Line::Title => self.write_in(Line::When, cx),
             Key::Down if matches!(line, Line::NewTodo | Line::NewPlan) => self.go_to_choice(cx),
-            Key::Up if line == Line::Todo => {
-                self.keep_todo(cx);
-                self.go_to_choice(cx);
-            }
             _ => return false,
         }
         true
@@ -125,7 +137,7 @@ impl Sheet {
             return self.write_in(line, cx);
         }
         let before = self.zone();
-        if self.writing() == Some(Line::Todo) {
+        if self.writing().is_some() {
             self.keep_todo(cx);
         }
         let was_writing = self.writing().is_some();
@@ -148,8 +160,10 @@ impl Sheet {
 
     /// Goes to the chosen entry, or to what there is instead.
     pub(super) fn go_to_choice(&mut self, cx: &mut Cx) {
-        if std::mem::take(&mut self.editing) {
-            (self.misread, self.focus) = (false, None);
+        if self.editing {
+            self.drop_lines();
+            self.focus = None;
+            self.load_lines(&cx.view);
             self.lay(cx.canvas, &cx.view);
         }
         self.repaint(Zone::Details, cx);
@@ -165,14 +179,20 @@ impl Sheet {
     /// Begins writing in a line.
     pub(super) fn write_in(&mut self, line: Line, cx: &mut Cx) {
         let before = self.zone();
-        if line != Line::Todo && self.writing() == Some(Line::Todo) {
-            self.keep_todo(cx);
-        }
         (self.focus, self.by_keys) = (Some(Spot::Line(line)), false);
         if line == Line::Todo {
+            self.editing = true;
             self.load_lines(&cx.view);
         }
         self.lay(cx.canvas, &cx.view);
+        // Shown::pointer places the caret before the next paint.
+        if self.fields().contains(&line)
+            && let Some(area) = self.area_of(&Spot::Line(line))
+        {
+            let field = self.line(line);
+            field.area = area.inset(11.0, 0.0);
+            field.stops = cx.canvas.stops_of(field.text(), super::pen::body(&cx.view));
+        }
         for zone in [before, self.zone(), Some(Zone::Details)].into_iter().flatten() {
             self.repaint(zone, cx);
         }
@@ -393,12 +413,15 @@ impl Sheet {
 
     /// Removes the row the keys are at, and goes on with its neighbour.
     fn remove(&mut self, cx: &mut Cx) -> bool {
+        if self.editing {
+            return false;
+        }
         let row = match self.focus.as_ref().map(Spot::row) {
             None | Some(Spot::Entry(_)) => {
                 let Some(id) = self.chosen() else { return false };
                 let button = match self.section {
                     Section::Clips => Spot::RemoveClip(id),
-                    Section::Notes => Spot::RemoveTodo(id),
+                    Section::Notes => Spot::Deed(super::places::Deed::Remove),
                     Section::Plans => Spot::Deed(super::places::Deed::Remove),
                     _ => return false,
                 };

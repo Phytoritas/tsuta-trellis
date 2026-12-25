@@ -263,7 +263,8 @@ impl Sheet {
         let Some(clip) = view.state.clips.iter().find(|clip| Some(clip.id) == self.chosen()) else { return Vec::new() };
         let pin = if clip.pinned { words::unpin() } else { either("고정하기", "Pin") };
         vec![
-            (Deed::Copy, Button::main(either("다시 복사", "Copy again"))),
+            (Deed::Paste, Button::main(either("붙여넣기", "Paste"))),
+            (Deed::Copy, Button::new(either("다시 복사", "Copy again"))),
             (Deed::Pin, Button::new(pin)),
             (Deed::Remove, Button::new(either("삭제", "Remove"))),
         ]

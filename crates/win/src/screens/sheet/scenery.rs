@@ -1,4 +1,4 @@
-//! 풍경 소리. The four landscapes and how loud each of their sounds is. The picture in full has a screen of its own.
+//! 풍경 소리. The five landscapes and how loud each of their sounds is. The picture in full has a screen of its own.
 
 use super::Sheet;
 use super::columns::{Branch, Card, Top};

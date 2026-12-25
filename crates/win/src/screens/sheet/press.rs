@@ -56,9 +56,7 @@ impl Sheet {
     /// The keys leave where they are, because something else was pressed.
     fn leave_focus(&mut self, next: Option<&Spot>, cx: &mut Cx) {
         let before = self.focus.take();
-        if let Some(Spot::Line(Line::Todo)) = before
-            && !matches!(next, Some(Spot::Line(Line::Todo) | Spot::Deed(_)))
-        {
+        if self.editing && !matches!(next, Some(Spot::Line(Line::Todo | Line::Date | Line::Minute) | Spot::Deed(_))) {
             self.keep_todo(cx);
         }
         let zone = before.as_ref().and_then(|spot| self.place_of(spot)).map(|place| place.zone);
@@ -101,7 +99,7 @@ impl Sheet {
                 }
             }
 
-            Spot::Clip(id) => self.copy_again(*id, cx),
+            Spot::Clip(id) => cx.send(Command::PasteClip(*id)),
             Spot::PinClip(id) => {
                 let pinned = state.clips.iter().any(|clip| clip.id == *id && clip.pinned);
                 cx.send(Command::PinClip(*id, !pinned));
@@ -114,8 +112,10 @@ impl Sheet {
                 cx.send(Command::TickTodo(*id, !done));
             }
             Spot::RemoveTodo(id) => cx.send(Command::RemoveTodo(*id)),
+            Spot::WriteMemo => self.edit_memo(None, cx),
             Spot::WriteTodo => {
                 self.open(Section::Notes, cx);
+                self.open_branch(0, cx);
                 self.write_in(Line::NewTodo, cx);
             }
 
@@ -160,15 +160,16 @@ impl Sheet {
         let state = cx.view.state;
         let chosen = self.chosen();
         match (self.section, deed, chosen) {
+            (Section::Clips, Deed::Paste, Some(id)) => cx.send(Command::PasteClip(id)),
             (Section::Clips, Deed::Copy, Some(id)) => self.copy_again(id, cx),
             (Section::Clips, Deed::Pin, Some(id)) => self.press(&Spot::PinClip(id), cx),
             (Section::Clips, Deed::Remove, Some(id)) => cx.send(Command::RemoveClip(id)),
 
+            (Section::Notes, Deed::Edit, Some(id)) if self.memos() => self.edit_memo(Some(id), cx),
             (Section::Notes, Deed::Edit, Some(_)) => self.write_in(Line::Todo, cx),
-            (Section::Notes, Deed::Save, _) => {
-                self.keep_todo(cx);
-                self.go_to_choice(cx);
-            }
+            (Section::Notes, Deed::Save, _) => self.save_note(cx),
+            (Section::Notes, Deed::Cancel, _) => self.go_to_choice(cx),
+            (Section::Notes, Deed::Remove, Some(id)) if self.memos() => cx.send(Command::RemoveMemo(id)),
             (Section::Notes, Deed::Done, Some(id)) => {
                 self.keep_todo(cx);
                 self.press(&Spot::Tick(id), cx);
@@ -214,10 +215,15 @@ impl Sheet {
         if let Some(slider) = self.hover.clone().filter(turns) {
             return self.nudge(&slider, notches, cx);
         }
-        let lists =
-            if self.section == Section::Glance { vec![&mut self.voices] } else { vec![&mut self.branch_scroll, &mut self.list] };
-        if let Some(list) = lists.into_iter().find(|list| list.most > 0.0 && list.room.contains(at)) {
-            if list.by(-notches * NOTCH) {
+        let length = -notches * NOTCH;
+        let pitch = self.row_high();
+        let list = if self.section == Section::Glance { &mut self.voices } else { &mut self.branch_scroll };
+        if list.most > 0.0 && list.room.contains(at) {
+            if list.by(length) {
+                cx.wake_in(Duration::ZERO);
+            }
+        } else if self.section != Section::Glance && self.list.most > 0.0 && self.list.room.contains(at) {
+            if self.list.by_rows(length, pitch) {
                 cx.wake_in(Duration::ZERO);
             }
         } else if self.near == Some(Zone::Month) || self.section == Section::Plans && self.near == Some(Zone::Branches) {
