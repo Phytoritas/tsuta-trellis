@@ -88,7 +88,6 @@ pub fn state_of(screen: Option<Screen>, part: Part, dark: bool) -> State {
         (Some(Screen::Resume), _) => state.now.minute = 542,
         (Some(Screen::Sound), _) => {
             state.scenery.playing = true;
-            state.scenery.sleeps_at = Some((state.now.minute + 60) % 1440);
             state.song.iter_mut().for_each(|song| song.playing = false);
             if dark {
                 state.scenery.scene = Scene::Greenhouse;
@@ -96,6 +95,7 @@ pub fn state_of(screen: Option<Screen>, part: Part, dark: bool) -> State {
             } else {
                 afternoon(&mut state);
             }
+            state.scenery.sleeps_at = Some((state.now.minute + 60) % 1440);
         }
         (Some(Screen::Sheet | Screen::Tidy | Screen::Landing), _) if dark => state.weather = Some(rainy()),
         (Some(Screen::Sheet | Screen::Tidy | Screen::Landing), _) => afternoon(&mut state),

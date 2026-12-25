@@ -22,11 +22,11 @@ pub(super) fn settled(wanted: Rect, granted: Rect) -> Rect {
     }
 }
 
-/// Whether a window fills the monitor, so that the bar should step back. The desktop fills it as well.
+/// Whether a window fills the monitor, so that the bar should step back. The desktop and our own views fill it as well.
 pub(super) fn covers(window: Rect, class: &str, monitor: Rect) -> bool {
     !matches!(
         class,
-        "Progman" | "WorkerW" | "XamlExplorerHostIslandWindow" | "ForegroundStaging"
+        "Progman" | "WorkerW" | "XamlExplorerHostIslandWindow" | "ForegroundStaging" | "TsutaWin"
     ) && window.contains(&monitor)
 }
 
