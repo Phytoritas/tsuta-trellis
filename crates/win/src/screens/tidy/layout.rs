@@ -8,7 +8,7 @@ use tsuta_ui::geometry::Rect;
 pub const WIDTH: f32 = 860.0;
 pub const HEIGHT: f32 = 156.0;
 pub const BESIDE: f32 = 16.0;
-pub const BAR_SPACE: f32 = 8.0;
+pub const BAR_SPACE: f32 = tsuta_ui::desk::BELOW_BAR;
 /// From the edge of the pane to the layouts and to the switches.
 pub const PADDING: f32 = 14.0;
 /// The ring around what was chosen with the keys.

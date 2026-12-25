@@ -23,7 +23,7 @@ fn the_tray_and_other_screens_keep_their_space() {
     state.moments.show(Moment::Work(Id::Trellis(1)));
     r.anchor = Some(Rect::new(640., 5., 24., 24.));
     let pane = |r: &Room, state: &State| layout::dock(r, state, 368., 192.).0;
-    assert_eq!(pane(&r, &state).y, 48.);
+    assert_eq!(pane(&r, &state).y, 40. + tsuta_ui::desk::BELOW_BAR);
     state.open = vec![Screen::Sheet];
     assert!(pane(&r, &state).y > 498.);
     state.open.push(Screen::Drawer);

@@ -164,7 +164,7 @@ fn bar(canvas: &mut Canvas, width: f32, order: &Order, desk: &Desk) {
     let middle = BAR_HEIGHT / 2.0;
     let square = |x: f32, side: f32| Rect::new(x, middle - side / 2.0, side, side);
     let line = |x: f32, width: f32| Rect::new(x, 0.0, width + 3.0, BAR_HEIGHT);
-    canvas.bar_ground(Rect::new(0.0, 0.0, width, BAR_HEIGHT), desk, Ground::Glass, true);
+    canvas.bar_ground(Rect::new(0.0, 0.0, width, BAR_HEIGHT), desk, Ground::Glass);
     let mut x = 24.0;
     if let Some((icon, degrees, name)) = &about.weather {
         sign(canvas, *icon, square(x, 18.0), desk.ink);

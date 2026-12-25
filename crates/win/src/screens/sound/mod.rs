@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 use title::Title;
 use trellis_files::api::Picture;
 use tsuta_ui::canvas::{Canvas, Shade};
+use tsuta_ui::desk::{BAR_RADIUS, bar_in};
 use tsuta_ui::geometry::{Color, Point, Rect};
 use tsuta_ui::layers::{Layer, Motion};
 use tsuta_ui::motion::Curve;
@@ -506,7 +507,7 @@ impl Panel for Sound {
     fn backdrop(&self, view: &View) -> Backdrop {
         // The landscape hides it, except while it comes and goes.
         let window = map::window(&view.room);
-        Backdrop::Rounds(vec![(view.room.bar.moved(-window.x, -window.y), 0.0)])
+        Backdrop::Rounds(vec![(bar_in(view.room.bar).moved(-window.x, -window.y), BAR_RADIUS)])
     }
 
     fn layers(&mut self, cx: &mut Cx) {
@@ -578,14 +579,10 @@ impl Panel for Sound {
 
     fn paint(&mut self, canvas: &mut Canvas, _: Rect, view: &View) {
         let bar = self.map.bar;
-        let shade = Shade { down: 6.0, blur: 24.0, grow: 0.0, color: Color::rgb(0x041812).alpha(0.16) };
-        canvas.shade(bar, 0.0, shade);
+        let shade = Shade { down: 4.0, blur: 18.0, grow: 0.0, color: Color::rgb(0x041812).alpha(0.16) };
+        canvas.shade(bar_in(bar), BAR_RADIUS, shade);
         // The words of the bar have the colours of the theme, so its ground has them too.
-        canvas.bar_ground(bar, view.desk, view.state.ground, !view.room.at_bottom);
-        if view.room.at_bottom {
-            let height = 1.0f32.max(1.0 / canvas.scale());
-            canvas.fill(Rect::new(bar.x, bar.y, bar.w, height), view.desk.line);
-        }
+        canvas.bar_ground(bar, view.desk, view.state.ground);
     }
 
     fn pointer(&mut self, pointer: Pointer, _: Mods, cx: &mut Cx) {

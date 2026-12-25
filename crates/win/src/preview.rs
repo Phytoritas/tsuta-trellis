@@ -8,7 +8,7 @@ use std::time::Duration;
 use tsuta_shell::Rect as Pixels;
 use tsuta_shell::windows::Thumbnail;
 use tsuta_ui::canvas::{Align, Canvas, Style, Weight};
-use tsuta_ui::desk::ROW_RADIUS;
+use tsuta_ui::desk::{BELOW_BAR, ROW_RADIUS};
 use tsuta_ui::geometry::{Point, Rect};
 use tsuta_ui::icons::Icon;
 use tsuta_ui::layers::Motion;
@@ -101,7 +101,7 @@ impl Panel for Preview {
             0 => (canvas.width(&self.words, fact(state.dark)).min(320.0) + 24.0, 32.0),
             count => (TILE * count as f32 + EDGE * 2.0, TITLE + PICTURE + 8.0 + EDGE * 2.0),
         };
-        parts::around(room.beside_bar(width, height, 6.0))
+        parts::around(room.beside_bar(width, height, BELOW_BAR))
     }
 
     fn manners(&self) -> Manners {

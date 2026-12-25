@@ -9,7 +9,11 @@ use crate::theme::Desk;
 pub const PANE_RADIUS: f32 = 8.0;
 pub const ROW_RADIUS: f32 = 8.0;
 pub const BUTTON_RADIUS: f32 = 8.0;
-pub const BAR_HEIGHT: f32 = 36.0;
+/// The strip at the edge of the screen that belongs to the bar. The bar itself floats in it.
+pub const BAR_HEIGHT: f32 = 38.0;
+pub const BAR_RADIUS: f32 = 9.0;
+/// Between this strip and what opens from it.
+pub const BELOW_BAR: f32 = 4.0;
 /// Rows with one line, and those with two.
 pub const ROW_HEIGHT: f32 = 31.0;
 pub const TALL_ROW_HEIGHT: f32 = 40.0;
@@ -24,6 +28,11 @@ pub enum Ground {
     Glass,
     /// Nothing does, because Windows shows no transparency.
     Solid,
+}
+
+/// The bar within its strip.
+pub fn bar_in(strip: Rect) -> Rect {
+    strip.inset(5.0, 2.0)
 }
 
 impl Canvas {
@@ -58,13 +67,11 @@ impl Canvas {
         }
     }
 
-    /// The bar along an edge of the screen. The line at its lower edge is left out where a sheet lies under it, and in
-    /// the dark, where it would be the brightest thing around.
-    pub fn bar_ground(&self, area: Rect, desk: &Desk, ground: Ground, line: bool) {
-        self.tinted(area, 0.0, None, desk.glass_bar, desk, ground);
-        if line && !desk.theme.dark {
-            self.fill(Rect::new(area.x, area.bottom() - 1.0, area.w, 1.0), desk.theme.rim.fade(0.85));
-        }
+    /// The bar in the strip along an edge of the screen.
+    pub fn bar_ground(&self, strip: Rect, desk: &Desk, ground: Ground) {
+        let bar = bar_in(strip);
+        self.tinted(bar, BAR_RADIUS, None, desk.glass_bar, desk, ground);
+        self.outline(bar, BAR_RADIUS, 1.0, desk.theme.rim.fade(if desk.theme.dark { 0.34 } else { 0.7 }));
     }
 
     /// The tint of the glass with the light of sky and sun in it.

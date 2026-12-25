@@ -71,7 +71,7 @@ fn start_mark(desk: &Desk) -> Emblem {
 
 fn bar(canvas: &mut Canvas, desk: &Desk) {
     let area = Rect::new(0.0, 0.0, SIZE.0, BAR_HEIGHT);
-    canvas.bar_ground(area, desk, Ground::Glass, true);
+    canvas.bar_ground(area, desk, Ground::Glass);
     let text = Style::new(13.0, Weight::Semibold).tracked(-0.012).tabular();
     let soft = Style { weight: Weight::Regular, ..text };
     canvas.icon(Icon::Sun, Rect::new(22.0, 13.0, 18.0, 18.0), 1.5, desk.ink);

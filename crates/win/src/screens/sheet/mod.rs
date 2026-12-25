@@ -38,6 +38,7 @@ use std::time::{Duration, Instant};
 use trellis_files::api::{Picture, ThumbnailKey};
 use tsuta_index::Date;
 use tsuta_ui::canvas::Canvas;
+use tsuta_ui::desk::BELOW_BAR;
 use tsuta_ui::geometry::{Point, Rect};
 use tsuta_ui::layers::{self, Motion};
 use tsuta_ui::motion::Curve;

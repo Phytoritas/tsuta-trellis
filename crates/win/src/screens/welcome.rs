@@ -8,7 +8,7 @@ use crate::state::{Command, State};
 use crate::words::{self, either};
 use std::time::Duration;
 use tsuta_ui::canvas::{Align, Canvas};
-use tsuta_ui::desk::{BUTTON_HEIGHT, BUTTON_RADIUS, ROW_RADIUS};
+use tsuta_ui::desk::{BELOW_BAR, BUTTON_HEIGHT, BUTTON_RADIUS, ROW_RADIUS};
 use tsuta_ui::emblems::Emblem;
 use tsuta_ui::geometry::Rect;
 use tsuta_ui::icons::Icon;
@@ -130,7 +130,7 @@ impl Panel for Welcome {
         let width = WIDTH.min(room.free().w - 16.0);
         let story = canvas.paragraph_height(story(), width - SIDE * 2.0, plain(13.0, state.dark));
         let height = TOP + MARK + 10.0 + story + 12.0 + ROW * rows as f32 + 12.0 + BUTTON_HEIGHT + 18.0;
-        let area = parts::around(Room { anchor: None, ..*room }.beside_bar(width, height, 10.0));
+        let area = parts::around(Room { anchor: None, ..*room }.beside_bar(width, height, BELOW_BAR));
         self.arrange(parts::inner(Rect { x: 0.0, y: 0.0, ..area }), story, rows);
         if !self.placed {
             // The installer may have asked already.

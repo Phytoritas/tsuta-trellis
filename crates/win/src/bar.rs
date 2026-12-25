@@ -18,7 +18,7 @@ use tsuta_shell::system::network::{Reach, Way};
 use tsuta_shell::system::quiet::Quiet;
 use tsuta_shell::system::tray::TrayWish;
 use tsuta_ui::canvas::{Align, Canvas, Style, Weight};
-use tsuta_ui::desk::BAR_HEIGHT;
+use tsuta_ui::desk::{BAR_HEIGHT, BAR_RADIUS, bar_in};
 use tsuta_ui::emblems::{Emblem, Tone};
 use tsuta_ui::figures::{Figures, Number};
 use tsuta_ui::geometry::{Color, Point, Rect};
@@ -68,10 +68,10 @@ struct Spot {
 }
 
 /// Before the first part and behind the last one.
-const EDGE: f32 = 12.0;
+const EDGE: f32 = 16.0;
 const MIDDLE: f32 = BAR_HEIGHT / 2.0;
 /// The plate under the pointer.
-const PLATE: f32 = 30.0;
+const PLATE: f32 = 28.0;
 const PLATE_RADIUS: f32 = 7.0;
 /// Between two groups on the left, and between those on the right.
 const APART: f32 = 12.0;
@@ -81,7 +81,7 @@ const SIGN: f32 = 15.5;
 const PITCH: f32 = 29.0;
 /// Programs. The steps between them shrink before one is left out.
 const APP: f32 = 22.0;
-const APP_TOP: f32 = 5.0;
+const APP_TOP: f32 = 6.0;
 const START_PITCH: f32 = 36.0;
 const APP_PITCH: (f32, f32) = (28.0, 34.0);
 /// They keep this far from both sides.
@@ -89,8 +89,8 @@ const FREE: f32 = 16.0;
 /// Parts give way before fewer programs than this are seen.
 const SEEN: usize = 8;
 /// The line both rows of small text stand on.
-const UPPER: f32 = 15.5;
-const LOWER: f32 = 28.5;
+const UPPER: f32 = 16.5;
+const LOWER: f32 = 29.5;
 /// The most that weather and song may take for their words.
 const WEATHER: f32 = 64.0;
 const TITLE: f32 = 108.0;
@@ -681,7 +681,7 @@ impl Bar {
                 if !app.windows.is_empty() && !self.progress.iter().any(|(piece, _)| *piece == spot.piece) {
                     let calls = app.wants_attention();
                     let width = if calls || app.is_active() { 12.0 } else { 5.0 };
-                    let mark = Rect::new(body.center().x - width / 2.0, 30.0, width, 2.5);
+                    let mark = Rect::new(body.center().x - width / 2.0, 31.0, width, 2.5);
                     canvas.round(mark, 1.25, if calls { desk.warm } else { desk.accent });
                 }
             }
@@ -780,7 +780,10 @@ impl Panel for Bar {
     }
 
     fn backdrop(&self, view: &View) -> Backdrop {
-        if view.state.melts(view.room.monitor) { Backdrop::None } else { Backdrop::Whole }
+        if view.state.melts(view.room.monitor) {
+            return Backdrop::None;
+        }
+        Backdrop::Rounds(vec![(bar_in(view.area), BAR_RADIUS)])
     }
 
     fn layers(&mut self, cx: &mut Cx) {
@@ -835,11 +838,7 @@ impl Panel for Bar {
 
     fn paint(&mut self, canvas: &mut Canvas, area: Rect, view: &View) {
         if !view.state.melts(view.room.monitor) {
-            canvas.bar_ground(view.area, view.desk, view.state.ground, !view.room.at_bottom);
-            if view.room.at_bottom {
-                let height = 1.0f32.max(1.0 / canvas.scale());
-                canvas.fill(Rect::new(view.area.x, view.area.y, view.area.w, height), view.desk.line);
-            }
+            canvas.bar_ground(view.area, view.desk, view.state.ground);
         }
         if self.spots.is_empty() {
             (self.spots, self.rest) = self.lay_out(canvas, view);

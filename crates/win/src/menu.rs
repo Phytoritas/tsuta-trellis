@@ -5,7 +5,7 @@ use crate::parts::{self, body, fact, strong};
 use crate::state::{Command, State};
 use std::time::Duration;
 use tsuta_ui::canvas::Canvas;
-use tsuta_ui::desk::ROW_RADIUS;
+use tsuta_ui::desk::{BELOW_BAR, ROW_RADIUS};
 use tsuta_ui::geometry::{Point, Rect};
 use tsuta_ui::icons::Icon;
 use tsuta_ui::layers::Motion;
@@ -141,7 +141,7 @@ impl Panel for Popup {
                 let x = anchor.x.min(room.work.right() - width - 8.0).max(room.work.x + 8.0);
                 Rect::new(x, y.max(free.y + 8.0), width, height)
             }
-            None => room.beside_bar(width, height, 6.0),
+            None => room.beside_bar(width, height, BELOW_BAR),
         };
         let window = parts::around(area);
         self.pane = area.moved(-window.x, -window.y);
@@ -255,7 +255,7 @@ fn the_shadow_of_a_menu_passes_clicks_to_either_bar() {
     let mut canvas = Canvas::new(tsuta_ui::graphics::Device::quick().unwrap()).unwrap();
     let screen = Rect::new(0.0, 0.0, 1600.0, 900.0);
     for at_bottom in [false, true] {
-        let bar = Rect::new(0.0, if at_bottom { 864.0 } else { 0.0 }, screen.w, 36.0);
+        let bar = Rect::new(0.0, if at_bottom { 862.0 } else { 0.0 }, screen.w, 38.0);
         let room = Room { screen, work: screen, bar, at_bottom, ..Room::default() };
         let mut menu = Popup::default();
         let window = menu.place(&room, &state, &mut canvas);

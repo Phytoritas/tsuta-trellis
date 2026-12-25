@@ -4,7 +4,6 @@
 use tsuta_ui::geometry::Rect;
 
 pub const PANE: (f32, f32) = (1080.0, 450.0);
-pub const BELOW_BAR: f32 = 8.0;
 /// Free space the pane leaves at the sides and at the other end of the screen.
 pub const BESIDE: f32 = 32.0;
 pub const BELOW: f32 = 16.0;

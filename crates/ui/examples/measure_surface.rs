@@ -56,7 +56,7 @@ fn main() -> Result<()> {
                     return paint_bar(&mut canvas, scale, bar);
                 }
                 canvas.begin(scale);
-                canvas.bar_ground(Rect::new(0.0, 0.0, across, BAR_HEIGHT), DESK, Ground::Glass, true);
+                canvas.bar_ground(Rect::new(0.0, 0.0, across, BAR_HEIGHT), DESK, Ground::Glass);
                 paint_clock(&mut canvas, across);
             })
         })
@@ -130,7 +130,7 @@ fn timed(draw: impl FnOnce() -> Result<()>) -> Result<Duration> {
 fn paint_bar(canvas: &mut Canvas, scale: f32, (width, _): (u32, u32)) {
     canvas.begin(scale);
     let width = width as f32 / scale;
-    canvas.bar_ground(Rect::new(0.0, 0.0, width, BAR_HEIGHT), DESK, Ground::Glass, true);
+    canvas.bar_ground(Rect::new(0.0, 0.0, width, BAR_HEIGHT), DESK, Ground::Glass);
     canvas.emblem(Emblem::MarkDusk, Rect::new(width / 2.0 - 160.0, 8.0, 27.0, 27.0), 1.0);
     for index in 0..10 {
         let x = width / 2.0 - 120.0 + index as f32 * 42.0;

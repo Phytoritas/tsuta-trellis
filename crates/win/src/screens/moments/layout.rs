@@ -1,6 +1,6 @@
 //! The same places serve painting, hit testing and screen readers.
 use super::*;
-use tsuta_ui::desk::BUTTON_HEIGHT;
+use tsuta_ui::desk::{BELOW_BAR, BUTTON_HEIGHT};
 
 pub(super) fn dock(room: &Room, state: &State, w: f32, h: f32) -> (Rect, f32) {
     let free = room.free();
@@ -10,7 +10,7 @@ pub(super) fn dock(room: &Room, state: &State, w: f32, h: f32) -> (Rect, f32) {
         && matches!(state.moments.front(), Some(Moment::Work(_)))
         && ![Screen::Sheet, Screen::Find, Screen::Tidy].into_iter().any(open);
     if bar {
-        let pane = room.beside_bar(w, h, 8.);
+        let pane = room.beside_bar(w, h, BELOW_BAR);
         if !drawer || pane.right() <= free.right() - 344. {
             return (pane, if room.at_bottom { 8. } else { -8. });
         }

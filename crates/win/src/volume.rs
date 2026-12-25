@@ -6,6 +6,7 @@ use crate::state::{State, What};
 use crate::words;
 use std::time::{Duration, Instant};
 use tsuta_ui::canvas::{Align, Canvas, Style, Weight};
+use tsuta_ui::desk::BELOW_BAR;
 use tsuta_ui::geometry::{Point, Rect};
 use tsuta_ui::icons::Icon;
 use tsuta_ui::layers::Motion;
@@ -28,7 +29,7 @@ impl Display {
 
 impl Panel for Display {
     fn place(&mut self, room: &Room, _: &State, _: &mut Canvas) -> Rect {
-        parts::around(room.beside_bar(220.0, 44.0, 8.0))
+        parts::around(room.beside_bar(220.0, 44.0, BELOW_BAR))
     }
 
     fn manners(&self) -> Manners {

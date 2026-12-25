@@ -9,7 +9,7 @@ use crate::scenery::Scene;
 use std::sync::Arc;
 use std::time::Instant;
 use trellis_files::api::Picture;
-use tsuta_ui::desk::PANE_RADIUS;
+use tsuta_ui::desk::{BAR_RADIUS, PANE_RADIUS, bar_in};
 use tsuta_ui::geometry::{Point, Rect};
 use tsuta_ui::glass::Light;
 use tsuta_ui::layers::{Layer, Motion};
@@ -179,22 +179,19 @@ impl Walls {
 }
 
 /// What the glass of the bar shows of the landscape. The bar has the colours of the theme.
-fn behind_bar(map: &Map, small: &Picture, cx: &Cx) -> Layer {
-    let bar = map.bar;
-    let soft = softened(small, map.whole, bar, cx.desk.light);
-    let (wide, high) = (soft.width as f32 * CELL, soft.height as f32 * CELL);
-    let light = cx.stage.photo(&soft, wide, high);
-    light.cut_to([0.0, 0.0, wide - bar.w, high - bar.h], Motion::AT_ONCE);
-    light.move_to(Point { x: bar.x, y: bar.y }, Motion::AT_ONCE);
-    light
+fn behind_bar(map: &Map, small: &Picture, cx: &mut Cx) -> Layer {
+    behind(map, small, bar_in(map.bar), BAR_RADIUS, cx.desk.light, cx)
 }
 
 /// The same for the panel, counted from its corner.
 fn behind_pane(map: &Map, small: &Picture, desk: &Desk, cx: &mut Cx) -> Layer {
-    let place = pane::place(map, cx.scale);
-    let soft = softened(small, map.whole, place, desk.light);
+    behind(map, small, pane::place(map, cx.scale), PANE_RADIUS, desk.light, cx)
+}
+
+fn behind(map: &Map, small: &Picture, place: Rect, radius: f32, light: Light, cx: &mut Cx) -> Layer {
+    let soft = softened(small, map.whole, place, light);
     let glass = cx.stage.painted(cx.canvas, place.w, place.h, |canvas| {
-        canvas.picture(&soft, Rect::new(0.0, 0.0, place.w, place.h), PANE_RADIUS, 1.0);
+        canvas.picture(&soft, Rect::new(0.0, 0.0, place.w, place.h), radius, 1.0);
     });
     glass.move_to(Point { x: place.x, y: place.y }, Motion::AT_ONCE);
     glass
