@@ -1,5 +1,6 @@
 //! The window. It hands input to the state, shows the pictures and does what only a window can do.
 
+mod questions;
 mod win;
 use crate::aloud;
 use crate::app::{App, Button, Command, Mods, Progress, Request, Target};
@@ -146,12 +147,13 @@ pub fn run(wish: Wish) -> Result<()> {
     }
     let area = first_area(USUAL, None);
     let opening = Opening { class: CLASS, style: WS_OVERLAPPEDWINDOW, owner: None, area, placement, hidden };
-    live(app, opening, only).map(|_| ())
+    live(app, opening, only, None).map(|_| ())
 }
 
 /// Asks for a folder on behalf of another program. Returns None when the user calls it off. The window lives beside
 /// the usual one, so it takes part in nothing that belongs to that.
 pub fn choose(question: Question) -> Result<Option<PathBuf>> {
+    let Some(waiting) = questions::Waiting::begin()? else { return Ok(None) };
     begin()?;
     let owner = question.owner.map(|owner| HWND(owner as *mut _));
     let owner = owner.filter(|owner| unsafe { IsWindow(Some(*owner)) }.as_bool());
@@ -160,7 +162,8 @@ pub fn choose(question: Question) -> Result<Option<PathBuf>> {
     let app = App::to_choose(engine, settings, question, Instant::now());
     let style = WS_OVERLAPPEDWINDOW & !(WS_MINIMIZEBOX | WS_MAXIMIZEBOX);
     let area = first_area(CHOOSING, owner);
-    live(app, Opening { class: CHOOSER, style, owner, area, placement: None, hidden: false }, None)
+    let opening = Opening { class: CHOOSER, style, owner, area, placement: None, hidden: false };
+    live(app, opening, None, Some(waiting))
 }
 
 fn begin() -> Result<()> {
@@ -277,7 +280,7 @@ fn create(mut app: App, opening: Opening) -> Result<Rc<Window>> {
     }
 }
 
-fn live(app: App, opening: Opening, only: Option<Only>) -> Result<Option<PathBuf>> {
+fn live(app: App, opening: Opening, only: Option<Only>, waiting: Option<questions::Waiting>) -> Result<Option<PathBuf>> {
     let enabled = app.choosing.is_none() && (app.resident || settings::own_home().is_some());
     let window = create(app, opening)?;
     let question = window.state.borrow().app.choosing.is_some().then(|| window.clone());
@@ -285,7 +288,15 @@ fn live(app: App, opening: Opening, only: Option<Only>) -> Result<Option<PathBuf
     desk.call();
     unsafe {
         let mut message = MSG::default();
-        while !desk.windows.is_empty() && GetMessageW(&mut message, None, 0, 0).as_bool() {
+        while !desk.windows.is_empty() {
+            if let Some(waiting) = &waiting {
+                if !waiting.next(&mut message) {
+                    desk.windows[0].cancel_question();
+                    break;
+                }
+            } else if GetMessageW(&mut message, None, 0, 0).0 <= 0 {
+                break;
+            }
             if !desk.dispatch(&message) {
                 let _ = TranslateMessage(&message);
                 DispatchMessageW(&message);
@@ -343,14 +354,18 @@ impl Drop for Only {
 }
 
 /// Belongs to the one Trellis that runs. The others wait for it or give up.
-fn one_at_a_time() -> Result<HANDLE> {
+fn instance_name() -> String {
     let mut name = "Local\\TsutaTrellis".to_owned();
     if let Some(home) = settings::own_home() {
         let mut hasher = DefaultHasher::new();
         home.hash(&mut hasher);
         name += &format!("-{:x}", hasher.finish());
     }
-    unsafe { CreateMutexW(None, false, &HSTRING::from(name)) }
+    name
+}
+
+fn one_at_a_time() -> Result<HANDLE> {
+    unsafe { CreateMutexW(None, false, &HSTRING::from(instance_name())) }
 }
 
 /// Only one Trellis runs at a time, because all of them would write the same settings. An earlier start that
@@ -374,14 +389,24 @@ fn turn(wish: &Wish) -> Result<Turn> {
 /// Asks the Trellis that runs to end, for example before a new version takes its place. Returns whether none
 /// runs any more. While files are being copied its window asks the user, and this start does not wait for that.
 pub fn end_the_other() -> Result<bool> {
-    let only = one_at_a_time()?;
+    questions::cancel_all();
+    let mutex = one_at_a_time()?;
     let patience = Instant::now() + Duration::from_secs(5);
     let mut told = false;
-    while unsafe { WaitForSingleObject(only, 20) } == WAIT_TIMEOUT {
+    while unsafe { WaitForSingleObject(mutex, 20) } == WAIT_TIMEOUT {
         if Instant::now() > patience {
+            let _ = unsafe { CloseHandle(mutex) };
             return Ok(false);
         }
         told = told || send_over(END, "");
+    }
+    let _only = Only(mutex);
+    // Choosers do not hold the browser mutex. The installer needs both kinds to finish.
+    while questions::cancel_all() {
+        if Instant::now() > patience {
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
     Ok(true)
 }
@@ -718,7 +743,7 @@ impl Window {
             WM_COPYDATA => {
                 let data = unsafe { &*(lparam.0 as *const COPYDATASTRUCT) };
                 if data.dwData == END {
-                    self.quit();
+                    self.quit_all();
                     return Some(LRESULT(1));
                 }
                 let letters: &[u16] = match data.lpData.is_null() {
@@ -742,7 +767,12 @@ impl Window {
             }
             WM_ENDSESSION => {
                 if wparam.0 != 0 {
-                    self.save();
+                    questions::cancel_all();
+                    if self.state.try_borrow().is_ok_and(|state| state.app.choosing.is_some()) {
+                        self.cancel_question();
+                    } else {
+                        self.save();
+                    }
                 }
                 DONE
             }
@@ -1274,7 +1304,7 @@ impl Window {
                     self.tray.tell(words().startup_failed);
                 }
             }
-            Some(QUIT) => self.quit(),
+            Some(QUIT) => self.quit_all(),
             Some(id) => {
                 if let Some(place) = places.get((id - PLACES) as usize) {
                     self.with(|state| state.app.open_at(&place.path, None));
@@ -1282,6 +1312,27 @@ impl Window {
                 }
             }
             None => {}
+        }
+    }
+
+    /// Dropping a question is a cancellation even if a folder was still being read.
+    fn cancel_question(&self) {
+        if self.closing.get() {
+            return;
+        }
+        self.with(|state| {
+            if let Some(question) = &mut state.app.choosing {
+                question.answer = None;
+                question.wanted = None;
+                state.app.requests.push(Request::Close);
+            }
+        });
+    }
+
+    /// A tray or installer request is for the whole application, including any extra desk windows.
+    fn quit_all(&self) {
+        if unsafe { PostThreadMessageW(GetCurrentThreadId(), win::QUIT_ALL, WPARAM(0), LPARAM(0)) }.is_err() {
+            self.quit();
         }
     }
 

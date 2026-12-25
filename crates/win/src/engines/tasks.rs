@@ -2,16 +2,21 @@
 use super::*;
 use crate::drawer::{self, Drawer, Thing};
 use crate::moments::{Id, Moment, action_error};
+use std::sync::Weak;
 use trellis_actions::{
     Actions,
     api::{ActionEvent, ActionId, ActionKind, ActionState, ActionStatus, Answer, Choice, Deed, Request},
 };
 use tsuta_shell::workspace::link::{FromTrellis, ToTrellis, TrellisChange, Work, WorkState};
 use tsuta_ui::store::Store;
+use windows::Win32::Foundation::{CloseHandle, E_ABORT, HANDLE};
+use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex};
+use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 use windows::Win32::{System::Com::*, UI::Shell::*};
 
 #[derive(Default)]
 pub(super) struct Tasks {
+    question: Option<Question>,
     drawer: Arc<Mutex<Option<(Store, Drawer)>>>,
     actions: Option<Actions>,
     pending: HashMap<ActionId, PathBuf>,
@@ -24,12 +29,16 @@ pub(super) struct Tasks {
 pub(super) enum Update {
     Items(Vec<Thing>, bool),
     Error(&'static str),
-    Start(Request),
+    Ready(Option<Weak<String>>, Option<Request>),
     Status(Box<ActionStatus>),
     Read(Option<String>),
 }
 
 impl Tasks {
+    fn answered(&mut self, key: &Weak<String>) -> bool {
+        self.question.take_if(|q| Weak::ptr_eq(&Arc::downgrade(&q.key), key)).is_some()
+    }
+
     pub(super) fn release_pictures(&self) {
         if let Ok(mut slot) = self.drawer.try_lock()
             && let Some((_, drawer)) = slot.as_mut()
@@ -43,13 +52,54 @@ impl Tasks {
 
 const FILE: &str = "drawer.json";
 
-fn picker(title: &str, button: &str) -> windows::core::Result<PathBuf> {
+/// Only the UI thread owns this mutex. Replacing the question releases it, and even a crash
+/// wakes Trellis. The worker keeps only a weak reference so a late answer cannot start work.
+struct Question {
+    key: Arc<String>,
+    mutex: HANDLE,
+}
+
+impl Question {
+    fn ask() -> windows::core::Result<Self> {
+        let key = Arc::new(format!("Local\\TsutaWin-folder-{:?}", windows::core::GUID::new()?));
+        let mutex = unsafe { CreateMutexW(None, true, &HSTRING::from(key.as_str()))? };
+        Ok(Self { key, mutex })
+    }
+}
+
+impl Drop for Question {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = ReleaseMutex(self.mutex);
+            let _ = CloseHandle(self.mutex);
+        }
+    }
+}
+
+// Only the fallback runs a modal Windows dialog. Close it from its own apartment.
+thread_local! {
+    static PICKER: std::cell::RefCell<Option<(Weak<String>, IFileOpenDialog)>> = const { std::cell::RefCell::new(None) };
+}
+
+extern "system" fn check_picker(_: HWND, _: u32, _: usize, _: u32) {
+    let old = PICKER.with_borrow_mut(|picker| picker.take_if(|(key, _)| key.strong_count() == 0));
+    if let Some((_, dialog)) = old {
+        let _ = unsafe { dialog.Close(E_ABORT) };
+    }
+}
+
+fn picker(title: &str, button: &str, key: &Weak<String>) -> windows::core::Result<PathBuf> {
     unsafe {
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
         dialog.SetOptions(dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR)?;
         dialog.SetTitle(&HSTRING::from(title))?;
         dialog.SetOkButtonLabel(&HSTRING::from(button))?;
-        dialog.Show(None)?;
+        PICKER.set(Some((key.clone(), dialog.clone())));
+        let timer = SetTimer(None, 0, 250, Some(check_picker));
+        let shown = dialog.Show(None);
+        let _ = KillTimer(None, timer);
+        PICKER.take();
+        shown?;
         let name = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
         let result = name.to_string().map(PathBuf::from);
         CoTaskMemFree(Some(name.0.cast()));
@@ -58,10 +108,13 @@ fn picker(title: &str, button: &str) -> windows::core::Result<PathBuf> {
 }
 
 /// The button says what happens next, since nobody asks again.
-fn choose_folder(title: &str, button: &str) -> Option<PathBuf> {
+fn choose_folder(title: &str, button: &str, key: &Weak<String>) -> Option<PathBuf> {
+    let name = key.upgrade()?.as_str().to_owned();
     if let Some(path) = tsuta_shell::windows::trellis_path()
-        && let Ok(result) =
-            std::process::Command::new(path).args(["--choose-folder", "--title", title, "--button", button]).output()
+        && let Ok(result) = std::process::Command::new(path)
+            .env("TSUTA_FOLDER_QUESTION", name)
+            .args(["--choose-folder", "--title", title, "--button", button])
+            .output()
     {
         // Exit 1 means the user cancelled. Only an unavailable or failed picker needs the fallback.
         if result.status.code() == Some(1) {
@@ -72,7 +125,10 @@ fn choose_folder(title: &str, button: &str) -> Option<PathBuf> {
             return path.is_absolute().then_some(path);
         }
     }
-    picker(title, button).ok()
+    if key.strong_count() == 0 {
+        return None;
+    }
+    picker(title, button, key).ok()
 }
 
 impl Engines {
@@ -115,27 +171,41 @@ impl Engines {
         });
     }
 
-    pub(super) fn prepare_action(&self, command: Command, state: &State) {
+    pub(super) fn prepare_action(&mut self, command: Command, state: &State) {
+        let needs_folder =
+            matches!(command, Command::MoveDownload { into: None, .. } | Command::Collect(None) | Command::Pack(None));
+        let key = if needs_folder {
+            let Ok(question) = Question::ask() else {
+                return self.post.put(News::Task(Update::Error(words::move_failed())));
+            };
+            Some(Arc::downgrade(&self.tasks.question.insert(question).key))
+        } else {
+            None
+        };
         let post = self.post.clone();
         let items = state.drawer.clone();
         let date = state.now.date;
+        let prompt = key.clone();
         let run = move || {
-            let error = |message| post.put(News::Task(Update::Error(message)));
+            let choose = |title, button| choose_folder(title, button, prompt.as_ref()?);
+            let error = |message| {
+                post.put(News::Task(Update::Error(message)));
+                None
+            };
             let request = match command {
                 Command::MoveDownload { path, into } => {
-                    let choose = || choose_folder(words::move_where(), words::move_here());
-                    let Some(into) = into.or_else(choose) else { return };
+                    let into = into.or_else(|| choose(words::move_where(), words::move_here()))?;
                     if !path.is_file() || !into.is_dir() {
                         return error(words::missing_item());
                     }
                     Request::Move { sources: vec![path], into }
                 }
                 Command::Collect(ref to) | Command::Pack(ref to) => {
-                    let choose = || match command {
-                        Command::Pack(_) => choose_folder(words::pack_where(), words::pack_here()),
-                        _ => choose_folder(words::collect_where(), words::collect_here()),
+                    let ask = || match command {
+                        Command::Pack(_) => choose(words::pack_where(), words::pack_here()),
+                        _ => choose(words::collect_where(), words::collect_here()),
                     };
-                    let Some(into) = to.clone().or_else(choose) else { return };
+                    let into = to.clone().or_else(ask)?;
                     let Ok((sources, skipped)) = drawer::available(&items) else { return error(words::missing_item()) };
                     if skipped {
                         error(words::skipped_items());
@@ -148,23 +218,26 @@ impl Engines {
                         Request::Copy { sources, into }
                     }
                 }
-                _ => return,
+                _ => return None,
             };
-            post.put(News::Task(Update::Start(request)));
+            Some(request)
         };
         let post = self.post.clone();
         if std::thread::Builder::new()
             .name("choose folder".into())
             .spawn(move || {
                 let entered = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
-                run();
+                post.put(News::Task(Update::Ready(key, run())));
                 if entered {
                     unsafe { CoUninitialize() }
                 }
             })
             .is_err()
         {
-            post.put(News::Task(Update::Error(words::move_failed())))
+            if needs_folder {
+                self.tasks.question = None;
+            }
+            self.post.put(News::Task(Update::Error(words::move_failed())))
         }
     }
 
@@ -203,7 +276,13 @@ impl Engines {
                 }
             }
             Update::Error(message) => reply.say(message),
-            Update::Start(request) => {
+            Update::Ready(key, request) => {
+                if let Some(key) = key
+                    && !self.tasks.answered(&key)
+                {
+                    return;
+                }
+                let Some(request) = request else { return };
                 let download = match &request {
                     Request::Move { sources, .. } => sources.first().cloned(),
                     _ => None,
@@ -378,5 +457,33 @@ impl Engines {
             let text = result.ok().map(|lines| lines.into_iter().map(|line| line.text).collect::<Vec<_>>().join("\n"));
             post.put(News::Task(Update::Read(text)));
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject};
+
+    #[test]
+    fn a_second_question_releases_the_first_and_ignores_its_late_answer() {
+        let mut tasks = Tasks::default();
+        let first = Arc::downgrade(&tasks.question.insert(Question::ask().unwrap()).key);
+        let name = HSTRING::from(first.upgrade().unwrap().as_str());
+        let (ready, start) = channel();
+        let picker = std::thread::spawn(move || unsafe {
+            let mutex = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &name).unwrap();
+            assert_eq!(WaitForSingleObject(mutex, 0), WAIT_TIMEOUT);
+            ready.send(()).unwrap();
+            assert_eq!(WaitForSingleObject(mutex, 2000), WAIT_OBJECT_0);
+            CloseHandle(mutex).unwrap();
+        });
+        start.recv().unwrap();
+        let next = Arc::downgrade(&tasks.question.insert(Question::ask().unwrap()).key);
+        picker.join().unwrap();
+        assert!(!tasks.answered(&first));
+        assert!(tasks.answered(&next));
+        assert!(!tasks.answered(&next));
     }
 }
