@@ -78,7 +78,11 @@ impl DeskWindow {
         let program = Target::of(&self.program());
         match (&self.what, program) {
             (What::Trellis(_), _) => None,
-            (What::Folder(folder), _) => Some((Target::File(folder.clone()), String::new())),
+            // It was a window of Explorer, also when folders usually open somewhere else.
+            (What::Folder(folder), _) => Some((
+                Target::File(explorer()),
+                format!("\"{}\"", folder.display()),
+            )),
             (What::Document(file), Some(Target::File(program)))
                 if !file.to_string_lossy().contains('"') =>
             {
@@ -103,6 +107,11 @@ impl DeskWindow {
         // A program from the Store lies in a folder with its version in the name, and its name stays.
         self.program().key == program.key
     }
+}
+
+fn explorer() -> PathBuf {
+    let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    PathBuf::from(windows).join("explorer.exe")
 }
 
 pub(super) fn same_path(one: &Path, other: &Path) -> bool {
@@ -216,7 +225,7 @@ mod tests {
         let folder = window(What::Folder(r"C:\사진".into()), r"C:\Windows\explorer.exe");
         assert_eq!(
             folder.opening(),
-            Some((Target::File(r"C:\사진".into()), String::new()))
+            Some((Target::File(explorer()), "\"C:\\사진\"".into()))
         );
         assert_eq!(
             window(What::Trellis(TrellisWindow::default()), word).opening(),
