@@ -43,10 +43,12 @@ impl Tasks {
 
 const FILE: &str = "drawer.json";
 
-fn picker() -> windows::core::Result<PathBuf> {
+fn picker(title: &str, button: &str) -> windows::core::Result<PathBuf> {
     unsafe {
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
         dialog.SetOptions(dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR)?;
+        dialog.SetTitle(&HSTRING::from(title))?;
+        dialog.SetOkButtonLabel(&HSTRING::from(button))?;
         dialog.Show(None)?;
         let name = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
         let result = name.to_string().map(PathBuf::from);
@@ -55,9 +57,11 @@ fn picker() -> windows::core::Result<PathBuf> {
     }
 }
 
-fn choose_folder() -> Option<PathBuf> {
+/// The button says what happens next, since nobody asks again.
+fn choose_folder(title: &str, button: &str) -> Option<PathBuf> {
     if let Some(path) = tsuta_shell::windows::trellis_path()
-        && let Ok(result) = std::process::Command::new(path).arg("--choose-folder").output()
+        && let Ok(result) =
+            std::process::Command::new(path).args(["--choose-folder", "--title", title, "--button", button]).output()
     {
         // Exit 1 means the user cancelled. Only an unavailable or failed picker needs the fallback.
         if result.status.code() == Some(1) {
@@ -68,7 +72,7 @@ fn choose_folder() -> Option<PathBuf> {
             return path.is_absolute().then_some(path);
         }
     }
-    picker().ok()
+    picker(title, button).ok()
 }
 
 impl Engines {
@@ -119,14 +123,19 @@ impl Engines {
             let error = |message| post.put(News::Task(Update::Error(message)));
             let request = match command {
                 Command::MoveDownload { path, into } => {
-                    let Some(into) = into.or_else(choose_folder) else { return };
+                    let choose = || choose_folder(words::move_where(), words::move_here());
+                    let Some(into) = into.or_else(choose) else { return };
                     if !path.is_file() || !into.is_dir() {
                         return error(words::missing_item());
                     }
                     Request::Move { sources: vec![path], into }
                 }
                 Command::Collect(ref to) | Command::Pack(ref to) => {
-                    let Some(into) = to.clone().or_else(choose_folder) else { return };
+                    let choose = || match command {
+                        Command::Pack(_) => choose_folder(words::pack_where(), words::pack_here()),
+                        _ => choose_folder(words::collect_where(), words::collect_here()),
+                    };
+                    let Some(into) = to.clone().or_else(choose) else { return };
                     let Ok((sources, skipped)) = drawer::available(&items) else { return error(words::missing_item()) };
                     if skipped {
                         error(words::skipped_items());

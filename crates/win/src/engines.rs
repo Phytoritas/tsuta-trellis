@@ -173,6 +173,10 @@ pub struct Engines {
     /// Somebody points at the rings.
     watched: bool,
     screen_on: bool,
+    /// The screen is being shown to others, or the user asked Windows for quiet.
+    hushed: bool,
+    /// Somebody could see a prompt when news came last.
+    present: bool,
     keeps_room: bool,
 }
 
@@ -247,6 +251,8 @@ impl Engines {
             watch: None,
             watched: false,
             screen_on: true,
+            hushed: false,
+            present: true,
             keeps_room,
         };
         state.day.recording = state.settings.record_day;
@@ -870,6 +876,39 @@ impl Engines {
     }
 }
 
+impl Engines {
+    /// Shows the first prompt, or puts it away. It waits for a user who is not there. While others see the screen,
+    /// or the user wants quiet, all of them go to the recent actions.
+    fn prompt(&mut self, state: &mut State, previous: Option<crate::moments::Moment>, reply: &mut Reply) {
+        let hushed = state.tidying.sharing || state.quiet != tsuta_shell::system::quiet::Quiet::Off;
+        let present = self.screen_on && !self.away;
+        let began = hushed && !self.hushed;
+        let returned = present && !self.present;
+        (self.hushed, self.present) = (hushed, present);
+        let other = previous.as_ref() != state.moments.front();
+        let is_open = state.is_open(Screen::Moments);
+        if hushed && (began || other && !is_open) && state.moments.defer() {
+            reply.change(What::Moments);
+            if is_open {
+                reply.commands.push(Command::Close(Screen::Moments));
+            }
+            return;
+        }
+        if state.moments.front().is_none() {
+            if other {
+                reply.commands.push(Command::Close(Screen::Moments));
+            }
+        } else if !hushed
+            && present
+            && !is_open
+            && (other || returned)
+            && !reply.commands.iter().any(|c| matches!(c, Command::Open(Screen::Moments, _)))
+        {
+            reply.commands.push(Command::Open(Screen::Moments, Part::Usual));
+        }
+    }
+}
+
 impl Engine for Engines {
     fn begin(&mut self, state: &State) {
         if self.keeps_room {
@@ -1126,19 +1165,7 @@ impl Engine for Engines {
         for news in self.post.take() {
             self.other_news(state, news, &mut reply);
         }
-        if reply.changed.contains(&What::Moments) && previous.as_ref() != state.moments.front() {
-            if state.moments.front().is_none() {
-                reply.commands.push(Command::Close(Screen::Moments));
-            } else if !state.is_open(Screen::Moments)
-                && self.screen_on
-                && !self.away
-                && !state.tidying.sharing
-                && state.quiet == tsuta_shell::system::quiet::Quiet::Off
-                && !reply.commands.iter().any(|c| matches!(c, Command::Open(Screen::Moments, _)))
-            {
-                reply.commands.push(Command::Open(Screen::Moments, Part::Usual));
-            }
-        }
+        self.prompt(state, previous, &mut reply);
         if reply.changed.iter().any(|what| matches!(what, What::Windows | What::Icons)) {
             self.list_apps(state);
         }
@@ -1296,6 +1323,31 @@ mod tests {
         let home = std::env::temp_dir().join(format!("tsuta-win-engines-{}-{number}", std::process::id()));
         let (engines, state) = Engines::start(HWND::default(), 0, &home, Options::default(), false).unwrap();
         (engines, state, home)
+    }
+
+    #[test]
+    fn a_prompt_waits_for_the_user_and_goes_away_while_others_look() {
+        use crate::moments::Moment;
+        let (mut engines, mut state, home) = quiet();
+        let opens = |reply: &Reply| reply.commands.iter().any(|c| matches!(c, Command::Open(Screen::Moments, _)));
+        let ask = |engines: &mut Engines, state: &mut State, text: &str| {
+            let previous = state.moments.front().cloned();
+            state.moments.enqueue(Moment::Reading(text.into()));
+            let mut reply = Reply::default();
+            engines.prompt(state, previous, &mut reply);
+            reply
+        };
+        engines.away = true;
+        assert!(!opens(&ask(&mut engines, &mut state, "one")));
+        engines.away = false;
+        assert!(opens(&engines.take(&mut state)));
+        assert!(!opens(&engines.take(&mut state)));
+        state.tidying.sharing = true;
+        assert!(!opens(&ask(&mut engines, &mut state, "two")) && state.moments.front().is_none());
+        state.tidying.sharing = false;
+        assert!(opens(&ask(&mut engines, &mut state, "three")));
+        drop(engines);
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
