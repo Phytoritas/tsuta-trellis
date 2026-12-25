@@ -1,0 +1,783 @@
+//! The entries in packed memory.
+//!
+//! Every column is an array of its own and an entry is its number in them. Folders are known to
+//! their entries by number, and a folder always has a smaller number than what it holds, so one
+//! pass from the front carries anything from folders down to their entries.
+
+use crate::{
+    keys::{self, Coded, NEXT_NAME, Rest},
+    kind::Kind,
+    matching::{self, Name, PAD},
+};
+
+pub(crate) const NONE: u32 = u32::MAX;
+const GONE: u8 = 31;
+const KIND: u8 = 31;
+const USED: u8 = 128;
+/// Keys longer than this have their length in front of them.
+const LONG: u8 = u8::MAX;
+/// Marks a folder whose contents are not kept.
+const SHUT: u32 = 1 << 31;
+
+/// A path in the units of Windows, which may hold what Unicode does not allow.
+pub(crate) type Wide = Vec<u16>;
+
+#[derive(Default)]
+pub(crate) struct Index {
+    /// Keys of every name and what is needed to restore it, followed by the padding.
+    pub(crate) names: Vec<u8>,
+    pub(crate) begin: Vec<u32>,
+    pub(crate) length: Vec<u8>,
+    /// Kind in five bits, then how the name is restored, then whether it was used lately.
+    pub(crate) about: Vec<u8>,
+    pub(crate) parent: Vec<u32>,
+    /// Packed size. For a folder, how far it is from the places people work in.
+    pub(crate) size: Vec<u32>,
+    /// Seconds since 1970.
+    pub(crate) time: Vec<u32>,
+    pub(crate) bits: Vec<u64>,
+    /// Entries by folder and name, open addressing with a power of two.
+    pub(crate) table: Vec<u32>,
+    table_used: usize,
+    gone: usize,
+    /// Counts every change, so that a file knows whether it is still right.
+    pub(crate) altered: u64,
+    coded: Coded,
+    used: Vec<(u32, f32)>,
+    roots: Vec<(u32, Wide)>,
+}
+
+/// How much memory the index takes, in bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Memory {
+    pub names: usize,
+    pub rest: usize,
+}
+
+/// Exact below 128 MB and to eight digits above.
+pub(crate) fn pack_size(size: u64) -> u32 {
+    let shift = (64 - size.leading_zeros()).saturating_sub(27).min(31);
+    (size >> shift).min((1 << 27) - 1) as u32 | shift << 27
+}
+
+pub(crate) fn unpack_size(size: u32) -> u64 {
+    u64::from(size & ((1 << 27) - 1)) << (size >> 27)
+}
+
+fn grow<T>(column: &mut Vec<T>, more: usize) {
+    if column.capacity() - column.len() < more {
+        // Doubling would leave up to half of the memory unused.
+        column.reserve_exact(more.max(column.len() / 8 + 64));
+    }
+}
+
+fn hash(parent: u32, keys: &[u8]) -> usize {
+    const TURN: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut hash = u64::from(parent).wrapping_mul(TURN);
+    let (chunks, rest) = keys.as_chunks::<8>();
+    for &chunk in chunks {
+        let eight = u64::from_le_bytes(chunk);
+        hash = (hash.rotate_left(23) ^ eight).wrapping_mul(TURN);
+    }
+    for &key in rest {
+        hash = (hash.rotate_left(9) ^ u64::from(key)).wrapping_mul(TURN);
+    }
+    (hash ^ hash >> 29) as usize
+}
+
+impl Index {
+    pub fn new() -> Index {
+        Index {
+            names: vec![0; PAD],
+            ..Index::default()
+        }
+    }
+
+    /// Numbers in use, including those of removed entries.
+    pub fn len(&self) -> usize {
+        self.begin.len()
+    }
+
+    /// Entries that exist.
+    pub fn count(&self) -> usize {
+        self.len() - self.gone
+    }
+
+    pub fn gone(&self) -> usize {
+        self.gone
+    }
+
+    pub fn memory(&self) -> Memory {
+        let four = self.begin.capacity() + self.parent.capacity() + self.size.capacity();
+        Memory {
+            names: self.names.capacity(),
+            rest: (four + self.time.capacity() + self.table.capacity()) * 4
+                + self.length.capacity()
+                + self.about.capacity()
+                + self.bits.capacity() * 8,
+        }
+    }
+
+    #[inline]
+    pub fn exists(&self, id: u32) -> bool {
+        self.about[id as usize] & KIND != GONE
+    }
+
+    #[inline]
+    pub fn kind_number(&self, id: usize) -> u8 {
+        self.about[id] & KIND
+    }
+
+    pub fn kind(&self, id: u32) -> Kind {
+        Kind::from_number(self.about[id as usize] & KIND).unwrap_or(Kind::Other)
+    }
+
+    fn is_folder(&self, id: u32) -> bool {
+        self.kind_number(id as usize) == Kind::Folder as u8
+    }
+
+    /// Where the keys of a name are.
+    #[inline]
+    fn place(&self, id: usize) -> (usize, usize) {
+        let begin = self.begin[id] as usize;
+        match self.length[id] {
+            LONG => {
+                let length = u16::from_le_bytes([self.names[begin], self.names[begin + 1]]);
+                (begin + 2, usize::from(length))
+            }
+            length => (begin, usize::from(length)),
+        }
+    }
+
+    #[inline]
+    pub fn name(&self, id: usize) -> Name<'_> {
+        let (begin, length) = self.place(id);
+        Name::new(&self.names, begin, length, self.how(id) == Rest::Label)
+    }
+
+    fn how(&self, id: usize) -> Rest {
+        Rest::from_number(self.about[id] >> 5)
+    }
+
+    /// What follows the keys.
+    fn rest(&self, id: usize) -> &[u8] {
+        let (begin, length) = self.place(id);
+        let end = begin + length;
+        match self.how(id) {
+            Rest::Nothing => &[],
+            Rest::Capitals => {
+                let letters = self.names[begin..end]
+                    .iter()
+                    .filter(|key| key.is_ascii_lowercase())
+                    .count();
+                &self.names[end..end + letters.div_ceil(8)]
+            }
+            Rest::Name | Rest::Label => {
+                let length = u16::from_le_bytes([self.names[end], self.names[end + 1]]);
+                &self.names[end + 2..end + 2 + usize::from(length)]
+            }
+        }
+    }
+
+    /// Bytes in the packed names that belong to an entry.
+    fn extent(&self, id: usize) -> std::ops::Range<usize> {
+        let (begin, length) = self.place(id);
+        let head = if matches!(self.how(id), Rest::Name | Rest::Label) {
+            2
+        } else {
+            0
+        };
+        self.begin[id] as usize..begin + length + head + self.rest(id).len()
+    }
+
+    /// The name people see.
+    pub fn shown(&self, id: u32) -> Wide {
+        let id = id as usize;
+        let (begin, length) = self.place(id);
+        keys::restore(
+            &self.names[begin..begin + length],
+            self.rest(id),
+            self.how(id),
+        )
+    }
+
+    /// What opens an entry that has a label. For a root this is its path.
+    pub fn opens(&self, id: u32) -> Option<Wide> {
+        if self.how(id as usize) != Rest::Label {
+            return None;
+        }
+        let rest = self.rest(id as usize);
+        let gap = rest.iter().position(|&byte| byte == NEXT_NAME)?;
+        let mut path = Vec::new();
+        keys::wide(&rest[gap + 1..], &mut path);
+        Some(path)
+    }
+
+    pub fn path(&self, id: u32) -> Wide {
+        let mut line = vec![id];
+        while let Some(&last) = line.last()
+            && self.parent[last as usize] != NONE
+            && self.how(last as usize) != Rest::Label
+        {
+            line.push(self.parent[last as usize]);
+        }
+        let mut path = Vec::new();
+        for id in line.into_iter().rev() {
+            if let Some(root) = self.opens(id) {
+                path = root;
+            } else {
+                if path.last() != Some(&92) {
+                    path.push(92);
+                }
+                path.extend(self.shown(id));
+            }
+        }
+        path
+    }
+
+    /// How far a folder is from the places people work in.
+    #[inline]
+    pub fn distance(&self, folder: u32) -> u32 {
+        self.size[folder as usize] & 0xff
+    }
+
+    pub fn is_shut(&self, folder: u32) -> bool {
+        self.size[folder as usize] & SHUT != 0
+    }
+
+    pub fn shut(&mut self, folder: u32, shut: bool) {
+        if self.is_shut(folder) != shut {
+            self.size[folder as usize] ^= SHUT;
+            self.altered += 1;
+        }
+    }
+
+    pub fn roots(&self) -> &[(u32, Wide)] {
+        &self.roots
+    }
+
+    pub(crate) fn read_roots(&mut self) {
+        self.roots = (0..self.len() as u32)
+            .filter(|&id| self.parent[id as usize] == NONE && self.exists(id))
+            .filter_map(|id| Some((id, self.opens(id)?)))
+            .collect();
+    }
+
+    /// Adds a root that is found by its names and opened by its path.
+    pub fn put_root(&mut self, names: &[&str], path: &[u16], distance: u8) -> u32 {
+        if let Some(&(id, _)) = self.roots.iter().find(|(_, known)| same_path(known, path)) {
+            let size = u32::from(distance) | self.size[id as usize] & SHUT;
+            self.altered += u64::from(self.size[id as usize] != size);
+            self.size[id as usize] = size;
+            return id;
+        }
+        let id = self.put_label(NONE, names, path, Kind::Folder, u32::from(distance));
+        self.roots.push((id, path.to_vec()));
+        id
+    }
+
+    pub fn put_app(&mut self, root: u32, names: &[&str], opens: &[u16]) -> u32 {
+        self.put_label(root, names, opens, Kind::App, 0)
+    }
+
+    fn put_label(
+        &mut self,
+        parent: u32,
+        names: &[&str],
+        opens: &[u16],
+        kind: Kind,
+        size: u32,
+    ) -> u32 {
+        let mut coded = std::mem::take(&mut self.coded);
+        coded.set_label(names, opens);
+        let id = self.push(parent, &coded, kind, size, 0);
+        self.coded = coded;
+        id
+    }
+
+    /// Adds an entry or brings a known one up to date. Tells whether it is new.
+    pub fn put(
+        &mut self,
+        parent: u32,
+        name: &[u16],
+        folder: bool,
+        size: u64,
+        time: i64,
+    ) -> (u32, bool) {
+        let mut coded = std::mem::take(&mut self.coded);
+        coded.set(name);
+        let time = time.clamp(0, i64::from(u32::MAX)) as u32;
+        let mut known = self.find_coded(parent, &coded);
+        if let Some(id) = known
+            && self.is_folder(id) != folder
+        {
+            self.remove(id);
+            known = None;
+        }
+        let result = match known {
+            Some(id) => {
+                let at = id as usize;
+                let size = if folder {
+                    self.size[at]
+                } else {
+                    pack_size(size)
+                };
+                self.altered += u64::from((self.size[at], self.time[at]) != (size, time));
+                self.size[at] = size;
+                self.time[at] = time;
+                if self.capitals_differ(at, &coded) {
+                    self.rename_coded(id, &coded);
+                }
+                (id, false)
+            }
+            None => {
+                let (kind, size) = if folder {
+                    let distance = if parent == NONE {
+                        0
+                    } else {
+                        self.distance(parent) + 1
+                    };
+                    (Kind::Folder, distance.min(0xff))
+                } else {
+                    (Kind::of(&coded.keys), pack_size(size))
+                };
+                (self.push(parent, &coded, kind, size, time), true)
+            }
+        };
+        self.coded = coded;
+        result
+    }
+
+    pub fn find(&self, parent: u32, name: &[u16]) -> Option<u32> {
+        let mut coded = Coded::default();
+        coded.set(name);
+        self.find_coded(parent, &coded)
+    }
+
+    /// The entry at a path, as far as it lies below a root.
+    pub fn find_path(&self, path: &[u16]) -> Option<u32> {
+        let (root, length) = self
+            .roots
+            .iter()
+            .filter(|(_, root)| starts_with_path(path, root))
+            .map(|(id, root)| (*id, root.len()))
+            .max_by_key(|&(_, length)| length)?;
+        let mut id = root;
+        for name in path[length..]
+            .split(|&unit| unit == 92)
+            .filter(|name| !name.is_empty())
+        {
+            id = self.find(id, name)?;
+        }
+        Some(id)
+    }
+
+    /// Changes the name and keeps everything below. The place must be free.
+    pub fn rename(&mut self, id: u32, name: &[u16]) {
+        let mut coded = std::mem::take(&mut self.coded);
+        coded.set(name);
+        self.rename_coded(id, &coded);
+        self.coded = coded;
+    }
+
+    fn rename_coded(&mut self, id: u32, coded: &Coded) {
+        self.altered += 1;
+        let at = id as usize;
+        let folder = self.is_folder(id);
+        let kind = if folder {
+            Kind::Folder
+        } else {
+            Kind::of(&coded.keys)
+        };
+        let (begin, length) = self.push_name(coded);
+        self.begin[at] = begin;
+        self.length[at] = length;
+        self.bits[at] = matching::signature(&coded.keys);
+        self.about[at] = self.about[at] & USED | about(kind, coded);
+        self.enter(id, hash(self.parent[at], &coded.keys));
+    }
+
+    /// Removes one entry. What lies below a folder goes with the next [`Index::sweep`].
+    pub fn remove(&mut self, id: u32) {
+        if self.exists(id) {
+            self.about[id as usize] |= GONE;
+            self.gone += 1;
+            self.altered += 1;
+            if self.parent[id as usize] == NONE {
+                self.roots.retain(|&(root, _)| root != id);
+            }
+        }
+    }
+
+    /// Removes what lies in removed folders.
+    pub fn sweep(&mut self) {
+        for id in 0..self.len() {
+            let parent = self.parent[id];
+            if parent != NONE && self.about[parent as usize] & KIND == GONE {
+                self.remove(id as u32);
+            }
+        }
+    }
+
+    /// Whether every byte and slot belongs to an entry, so that the columns can be written as they are.
+    pub fn is_tight(&self) -> bool {
+        self.gone == 0 && self.table_used == self.len()
+    }
+
+    /// Whether so much was removed that a fresh copy is worth its while.
+    pub fn is_wasteful(&self) -> bool {
+        self.gone > 4096 && self.gone > self.len() / 6
+    }
+
+    /// A copy without gaps in the smallest memory.
+    pub fn compact(&self) -> Index {
+        let mut fresh = Index::new();
+        let count = self.count();
+        for column in [
+            &mut fresh.begin,
+            &mut fresh.parent,
+            &mut fresh.size,
+            &mut fresh.time,
+        ] {
+            column.reserve_exact(count);
+        }
+        fresh.length.reserve_exact(count);
+        fresh.about.reserve_exact(count);
+        fresh.bits.reserve_exact(count);
+        let all = (0..self.len()).filter(|&id| self.exists(id as u32));
+        let bytes: usize = all.clone().map(|id| self.extent(id).len()).sum();
+        fresh.names = Vec::with_capacity(bytes + PAD);
+        let mut numbers = vec![NONE; self.len()];
+        for id in all {
+            let parent = self.parent[id];
+            let parent = if parent == NONE {
+                NONE
+            } else {
+                numbers[parent as usize]
+            };
+            numbers[id] = fresh.begin.len() as u32;
+            fresh.begin.push(fresh.names.len() as u32);
+            fresh.names.extend(&self.names[self.extent(id)]);
+            fresh.length.push(self.length[id]);
+            fresh.about.push(self.about[id]);
+            fresh.parent.push(parent);
+            fresh.size.push(self.size[id]);
+            fresh.time.push(self.time[id]);
+            fresh.bits.push(self.bits[id]);
+        }
+        fresh.names.extend([0; PAD]);
+        fresh.used = self
+            .used
+            .iter()
+            .map(|&(id, points)| (numbers[id as usize], points))
+            .filter(|&(id, _)| id != NONE)
+            .collect();
+        fresh.altered = self.altered;
+        fresh.rebuild_table();
+        fresh.read_roots();
+        fresh
+    }
+
+    /// Marks what was used lately with the points it gets for that.
+    pub fn set_used(&mut self, mut used: Vec<(u32, f32)>) {
+        for &(id, _) in &self.used {
+            self.about[id as usize] &= !USED;
+        }
+        used.sort_by_key(|&(id, _)| id);
+        for &(id, _) in &used {
+            self.about[id as usize] |= USED;
+        }
+        self.used = used;
+    }
+
+    #[inline]
+    pub fn used(&self, id: usize) -> f32 {
+        if self.about[id] & USED == 0 {
+            return 0.0;
+        }
+        let place = self.used.binary_search_by_key(&(id as u32), |&(id, _)| id);
+        place.map_or(0.0, |place| self.used[place].1)
+    }
+
+    /// Whether an entry with a label has exactly these names.
+    pub fn is_named(&self, id: u32, names: &[String]) -> bool {
+        let keys: Vec<Vec<u8>> = names.iter().map(|name| keys::keys_of(name)).collect();
+        self.name(id as usize).keys() == keys.join(&NEXT_NAME)
+    }
+
+    fn capitals_differ(&self, at: usize, coded: &Coded) -> bool {
+        Some(self.how(at)) != coded.how || self.rest(at) != coded.rest
+    }
+
+    fn push(&mut self, parent: u32, coded: &Coded, kind: Kind, size: u32, time: u32) -> u32 {
+        self.altered += 1;
+        let id = self.len() as u32;
+        let (begin, length) = self.push_name(coded);
+        grow(&mut self.begin, 1);
+        self.begin.push(begin);
+        grow(&mut self.length, 1);
+        self.length.push(length);
+        grow(&mut self.about, 1);
+        self.about.push(about(kind, coded));
+        grow(&mut self.parent, 1);
+        self.parent.push(parent);
+        grow(&mut self.size, 1);
+        self.size.push(size);
+        grow(&mut self.time, 1);
+        self.time.push(time);
+        grow(&mut self.bits, 1);
+        self.bits.push(matching::signature(&coded.keys));
+        self.enter(id, hash(parent, &coded.keys));
+        id
+    }
+
+    fn push_name(&mut self, coded: &Coded) -> (u32, u8) {
+        self.names.truncate(self.names.len() - PAD);
+        let begin = self.names.len() as u32;
+        grow(
+            &mut self.names,
+            coded.keys.len() + coded.rest.len() + 4 + PAD,
+        );
+        let length = coded.keys.len().min(usize::from(u16::MAX));
+        let short = if length >= usize::from(LONG) {
+            self.names.extend((length as u16).to_le_bytes());
+            LONG
+        } else {
+            length as u8
+        };
+        self.names.extend(&coded.keys[..length]);
+        if matches!(coded.how, Some(Rest::Name | Rest::Label)) {
+            let rest = coded.rest.len().min(usize::from(u16::MAX));
+            self.names.extend((rest as u16).to_le_bytes());
+            self.names.extend(&coded.rest[..rest]);
+        } else {
+            self.names.extend(&coded.rest);
+        }
+        self.names.extend([0; PAD]);
+        (begin, short)
+    }
+
+    fn find_coded(&self, parent: u32, coded: &Coded) -> Option<u32> {
+        let mask = self.table.len().checked_sub(1)?;
+        let mut slot = hash(parent, &coded.keys) & mask;
+        loop {
+            let id = self.table[slot];
+            if id == NONE {
+                return None;
+            }
+            let at = id as usize;
+            if self.parent[at] == parent
+                && self.exists(id)
+                && self.name(at).keys() == coded.keys
+                && self.same_name(at, coded)
+            {
+                return Some(id);
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+
+    /// Names with the same keys are the same to Windows, unless they differ in more than capitals.
+    fn same_name(&self, at: usize, coded: &Coded) -> bool {
+        let plain = |how| matches!(how, Rest::Nothing | Rest::Capitals);
+        match (self.how(at), coded.how.unwrap_or(Rest::Nothing)) {
+            (ours, theirs) if plain(ours) && plain(theirs) => true,
+            (Rest::Name, Rest::Name) => {
+                let (ours, theirs) = (self.rest(at), &coded.rest[..]);
+                ours == theirs || lower(ours) == lower(theirs)
+            }
+            _ => false,
+        }
+    }
+
+    fn enter(&mut self, id: u32, hash: usize) {
+        if (self.table_used + 1) * 8 > self.table.len() * 7 {
+            self.rebuild_table();
+            // The new table already holds every entry that has a name.
+            return;
+        }
+        let mask = self.table.len() - 1;
+        let mut slot = hash & mask;
+        while self.table[slot] != NONE {
+            slot = (slot + 1) & mask;
+        }
+        self.table[slot] = id;
+        self.table_used += 1;
+    }
+
+    pub(crate) fn rebuild_table(&mut self) {
+        let size = ((self.count() + 1) * 5 / 4).next_power_of_two().max(64);
+        self.table = Vec::new();
+        self.table.resize(size, NONE);
+        self.table_used = 0;
+        for id in 0..self.len() {
+            if self.exists(id as u32) {
+                let slot = hash(self.parent[id], self.name(id).keys());
+                let mut slot = slot & (size - 1);
+                while self.table[slot] != NONE {
+                    slot = (slot + 1) & (size - 1);
+                }
+                self.table[slot] = id as u32;
+                self.table_used += 1;
+            }
+        }
+    }
+
+    /// Checks everything that later code relies on. For what was read from a file.
+    pub(crate) fn is_sound(&mut self) -> bool {
+        let count = self.begin.len();
+        let columns = [self.parent.len(), self.size.len(), self.time.len()];
+        if columns.iter().any(|&length| length != count)
+            || [self.length.len(), self.about.len(), self.bits.len()]
+                .iter()
+                .any(|&l| l != count)
+            || !self.table.len().is_power_of_two()
+            || self.table.len() * 7 < count * 8
+            || self.names.len() < PAD
+            || self.names[self.names.len() - PAD..] != [0; PAD]
+        {
+            return false;
+        }
+        let end = self.names.len() - PAD;
+        for id in 0..count {
+            let begin = self.begin[id] as usize;
+            let parent = self.parent[id];
+            // The padding covers the lengths that are read before they are checked.
+            if begin > end
+                || parent != NONE && parent as usize >= id
+                || Kind::from_number(self.about[id] & KIND).is_none()
+            {
+                return false;
+            }
+            let (keys, length) = self.place(id);
+            if keys + length > end {
+                return false;
+            }
+            if matches!(self.how(id), Rest::Name | Rest::Label) {
+                let after = keys + length;
+                let rest = u16::from_le_bytes([self.names[after], self.names[after + 1]]);
+                if after + 2 + usize::from(rest) > end {
+                    return false;
+                }
+            }
+            if self.extent(id).end > end {
+                return false;
+            }
+            self.about[id] &= !USED;
+        }
+        self.table_used = self.table.iter().filter(|&&id| id != NONE).count();
+        self.table_used == count
+            && self
+                .table
+                .iter()
+                .all(|&id| id == NONE || (id as usize) < count)
+    }
+}
+
+fn about(kind: Kind, coded: &Coded) -> u8 {
+    kind as u8 | (coded.how.unwrap_or(Rest::Nothing) as u8) << 5
+}
+
+fn lower(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).to_lowercase()
+}
+
+fn lower_unit(unit: u16) -> u32 {
+    let lower = char::from_u32(unit.into()).and_then(|letter| letter.to_lowercase().next());
+    lower.map_or(unit.into(), u32::from)
+}
+
+pub(crate) fn same_path(one: &[u16], other: &[u16]) -> bool {
+    one.len() == other.len()
+        && one
+            .iter()
+            .zip(other)
+            .all(|(&a, &b)| a == b || lower_unit(a) == lower_unit(b))
+}
+
+/// Whether a path is a folder or lies below it.
+pub(crate) fn starts_with_path(path: &[u16], folder: &[u16]) -> bool {
+    path.len() >= folder.len()
+        && same_path(&path[..folder.len()], folder)
+        && (path.len() == folder.len() || path[folder.len()] == 92 || folder.last() == Some(&92))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    pub(crate) fn units(text: &str) -> Wide {
+        text.encode_utf16().collect()
+    }
+
+    fn root(index: &mut Index) -> u32 {
+        index.put_root(&["Home"], &units("C:\\Home"), 0)
+    }
+
+    #[test]
+    fn sizes_keep_eight_digits() {
+        for size in [
+            0,
+            1,
+            134_217_727,
+            134_217_728,
+            5_000_000_001,
+            1 << 40,
+            u64::MAX >> 6,
+        ] {
+            let packed = unpack_size(pack_size(size));
+            assert!(size - packed <= size >> 26, "{size} {packed}");
+        }
+        assert_eq!(unpack_size(pack_size(123_456_789)), 123_456_789);
+    }
+
+    #[test]
+    fn paths_lead_to_entries_and_back() {
+        let mut index = Index::new();
+        let home = root(&mut index);
+        let (folder, new) = index.put(home, &units("온실 Notes"), true, 0, 5);
+        assert!(new);
+        let (file, _) = index.put(folder, &units("Report ㅋㅋ.DOCX"), false, 77, 9);
+        let path = units("C:\\Home\\온실 Notes\\Report ㅋㅋ.DOCX");
+        assert_eq!(index.path(file), path);
+        assert_eq!(index.find_path(&path), Some(file));
+        assert_eq!(
+            index.find_path(&units("c:\\home\\온실 notes\\report ㅋㅋ.docx")),
+            Some(file)
+        );
+        assert_eq!(index.find_path(&units("C:\\Home2")), None);
+        assert_eq!(index.kind(file), Kind::Word);
+        assert_eq!(index.distance(folder), 1);
+    }
+
+    #[test]
+    fn a_renamed_folder_keeps_what_it_holds() {
+        let mut index = Index::new();
+        let home = root(&mut index);
+        let (folder, _) = index.put(home, &units("old"), true, 0, 0);
+        let (file, _) = index.put(folder, &units("a.txt"), false, 1, 1);
+        index.rename(folder, &units("New"));
+        assert_eq!(index.path(file), units("C:\\Home\\New\\a.txt"));
+        assert_eq!(index.find_path(&units("C:\\Home\\old")), None);
+        index.remove(folder);
+        index.sweep();
+        assert_eq!(index.count(), 1);
+        assert_eq!(index.compact().count(), 1);
+    }
+
+    #[test]
+    fn capitals_can_change_and_wide_twins_stay_apart() {
+        let mut index = Index::new();
+        let home = root(&mut index);
+        let (first, _) = index.put(home, &units("abc.txt"), false, 1, 1);
+        assert_eq!(
+            index.put(home, &units("ABC.txt"), false, 1, 1),
+            (first, false)
+        );
+        assert_eq!(index.shown(first), units("ABC.txt"));
+        let (wide, new) = index.put(home, &units("ａｂｃ.txt"), false, 1, 1);
+        assert!(new && wide != first);
+        assert_eq!(index.find(home, &units("ａｂｃ.txt")), Some(wide));
+        assert_eq!(index.find(home, &units("abc.txt")), Some(first));
+    }
+}

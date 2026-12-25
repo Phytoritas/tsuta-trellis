@@ -1,0 +1,477 @@
+//! Looks through the whole index for a question and keeps the best answers.
+
+use crate::{
+    crew::Crew,
+    index::{Index, NONE, unpack_size},
+    keys,
+    kind::{Kind, Kinds},
+    matching::{self, Word},
+};
+use std::{
+    cmp::Reverse,
+    collections::BinaryHeap,
+    ffi::OsString,
+    ops::Range,
+    os::windows::ffi::OsStringExt,
+    path::PathBuf,
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+/// More words than this say nothing new.
+const WORDS: usize = 12;
+/// Entries that one thread takes at a time.
+const STEP: usize = 4096;
+/// Smaller indexes are searched faster than a helper wakes up.
+const SHARED: usize = 30_000;
+const IN_FOLDER: u16 = 1 << 14;
+const NEAR: u16 = 1 << 15;
+/// Every kind, without the number of removed entries.
+const ALL: u32 = (1 << Kind::ALL.len()) - 1;
+
+/// What to look for. Every part that is set has to hold.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Question {
+    /// Parts of names in any order. A folder on the way to an entry may hold some of them, but at
+    /// least one belongs to the entry itself.
+    pub words: Vec<String>,
+    pub kinds: Kinds,
+    /// The word the kinds were read from. Programs and folders of that name are found as well.
+    pub kind_word: Option<String>,
+    /// Seconds since 1970, by the last change.
+    pub time: Option<Range<i64>>,
+    /// The words the time was read from. Names that hold them are found at any time.
+    pub time_word: Option<String>,
+    /// Name of a folder that everything has to lie in.
+    pub folder: Option<String>,
+    pub limit: usize,
+}
+
+/// One answer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hit {
+    /// The name as it is shown.
+    pub name: OsString,
+    /// What opens it. For an app this is a shortcut or a name in the folder of apps.
+    pub path: PathBuf,
+    pub kind: Kind,
+    pub size: u64,
+    /// Last change in seconds since 1970, 0 for apps.
+    pub modified: i64,
+    pub points: u32,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Found {
+    /// Entries with their points, best first.
+    pub best: Vec<(u32, u32)>,
+    pub total: usize,
+    pub kinds: Kinds,
+}
+
+/// Shows the numbers of a range that pass a quick test. Taking every number down and moving on only
+/// when it fits needs no branch, which would be guessed wrong most of the time.
+#[inline]
+fn sift(range: Range<usize>, test: impl Fn(usize) -> bool, mut show: impl FnMut(usize)) {
+    const BLOCK: usize = 256;
+    let mut likely = [0u32; BLOCK];
+    for begin in range.clone().step_by(BLOCK) {
+        let mut count = 0;
+        for id in begin..(begin + BLOCK).min(range.end) {
+            likely[count % BLOCK] = id as u32;
+            count += usize::from(test(id));
+        }
+        likely[..count].iter().for_each(|&id| show(id as usize));
+    }
+}
+
+/// Does work alone or with the helpers.
+fn share(crew: &Option<Crew>, work: &(dyn Fn() + Sync)) {
+    match crew {
+        Some(crew) => crew.run(work),
+        None => work(),
+    }
+}
+
+/// Points, time and number. The smaller number wins when all else is equal.
+type Key = (u32, u32, Reverse<u32>);
+
+#[derive(Default)]
+struct Part {
+    best: BinaryHeap<Reverse<Key>>,
+    total: usize,
+    kinds: u32,
+}
+
+impl Part {
+    #[inline]
+    fn add(&mut self, limit: usize, key: Key, kind: u8) {
+        self.total += 1;
+        self.kinds |= 1 << kind;
+        if self.best.len() < limit {
+            self.best.push(Reverse(key));
+        } else if let Some(mut worst) = self.best.peek_mut()
+            && key > worst.0
+        {
+            *worst = Reverse(key);
+        }
+    }
+}
+
+/// A question made ready, with memory that is used again.
+#[derive(Default)]
+pub(crate) struct Search {
+    words: Vec<Word>,
+    all: u16,
+    kinds: u32,
+    /// With those that a namesake may have.
+    kinds_shown: u32,
+    kind_word: Option<Word>,
+    time: Option<Range<u32>>,
+    /// Bit of the word that the time can stand for.
+    time_bit: u16,
+    in_folder: bool,
+    limit: usize,
+    now: u32,
+    /// What each folder and those around it hold of the question.
+    carried: Vec<u16>,
+    /// Comes with the first index that is large enough to share.
+    crew: Option<Crew>,
+}
+
+impl Search {
+    /// None when it was called off.
+    pub fn run(
+        &mut self,
+        index: &Index,
+        near: Option<u32>,
+        question: &Question,
+        now: i64,
+        live: &(dyn Fn() -> bool + Sync),
+    ) -> Option<Found> {
+        if self.crew.is_none() && index.len() > SHARED {
+            let cores = std::thread::available_parallelism().map_or(1, usize::from);
+            self.crew = Some(Crew::new((cores / 2).clamp(1, 4) - 1));
+        }
+        self.prepare(question, now);
+        self.carry(index, near, question);
+        let count = index.len();
+        let crew = if count > SHARED { &self.crew } else { &None };
+        let next = AtomicUsize::new(0);
+        let looked_at = AtomicUsize::new(0);
+        let parts = Mutex::new(Vec::new());
+        share(crew, &|| {
+            let mut part = Part::default();
+            loop {
+                let begin = next.fetch_add(STEP, Ordering::Relaxed);
+                if begin >= count || !live() {
+                    break;
+                }
+                let end = (begin + STEP).min(count);
+                self.look(index, begin..end, &mut part);
+                looked_at.fetch_add(end - begin, Ordering::Relaxed);
+            }
+            parts
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(part);
+        });
+        if looked_at.into_inner() < count {
+            return None;
+        }
+        let mut found = Found::default();
+        let mut best = Vec::new();
+        for part in parts.into_inner().unwrap_or_else(PoisonError::into_inner) {
+            found.total += part.total;
+            found.kinds = found.kinds.union(Kinds::from_bits(part.kinds));
+            best.extend(part.best.into_iter().map(|Reverse(key)| key));
+        }
+        best.sort_unstable_by(|a, b| b.cmp(a));
+        best.truncate(self.limit);
+        found.best = best
+            .into_iter()
+            .map(|(points, _, Reverse(id))| (id, points))
+            .collect();
+        Some(found)
+    }
+
+    fn prepare(&mut self, question: &Question, now: i64) {
+        self.words = question.words.iter().map(|word| Word::new(word)).collect();
+        self.words.retain(|word| !word.is_empty());
+        self.words.truncate(WORDS);
+        self.time_bit = 0;
+        let seconds = |time: i64| time.clamp(0, i64::from(u32::MAX)) as u32;
+        self.time = question
+            .time
+            .as_ref()
+            .map(|time| seconds(time.start)..seconds(time.end));
+        if let Some(word) = &question.time_word
+            && self.time.is_some()
+        {
+            self.time_bit = 1 << self.words.len();
+            self.words.push(Word::new(word));
+        }
+        self.all = (1 << self.words.len()) - 1;
+        self.kinds = if question.kinds.is_empty() {
+            ALL
+        } else {
+            question.kinds.bits()
+        };
+        self.kind_word = question.kind_word.as_deref().map(Word::new);
+        let namesakes = Kinds::of(&[Kind::App, Kind::Folder]).bits();
+        self.kinds_shown = self.kinds
+            | if self.kind_word.is_some() {
+                namesakes
+            } else {
+                0
+            };
+        self.in_folder = question.folder.is_some();
+        self.limit = question.limit.max(1);
+        self.now = seconds(now);
+    }
+
+    fn carry(&mut self, index: &Index, near: Option<u32>, question: &Question) {
+        self.carried.clear();
+        if self.words.len() < 2 && !self.in_folder && near.is_none() {
+            return;
+        }
+        let folder = question.folder.as_deref().map(|folder| {
+            let keys = keys::keys_of(folder);
+            (matching::signature(&keys), keys)
+        });
+        self.carried.resize(index.len(), 0);
+        let words = &self.words;
+        let own = |id: usize| {
+            let bits = index.bits[id];
+            let mut holds = if near == Some(id as u32) { NEAR } else { 0 };
+            for (number, word) in words.iter().enumerate() {
+                if word.possible(bits) && word.score(bits, index.name(id)) > 0 {
+                    holds |= 1 << number;
+                }
+            }
+            if let Some((mask, folder)) = &folder
+                && bits & mask == *mask
+                && index.name(id).is_called(folder)
+            {
+                holds |= IN_FOLDER;
+            }
+            holds
+        };
+        let crew = if index.len() > SHARED {
+            &self.crew
+        } else {
+            &None
+        };
+        let steps = Mutex::new(self.carried.chunks_mut(STEP).enumerate());
+        share(crew, &|| {
+            loop {
+                let step = steps.lock().unwrap_or_else(PoisonError::into_inner).next();
+                let Some((number, carried)) = step else {
+                    return;
+                };
+                let first = number * STEP;
+                index.each_folder(first..first + carried.len(), |id| {
+                    carried[id - first] = own(id)
+                });
+            }
+        });
+        let carried = &mut self.carried;
+        index.each_folder(0..index.len(), |id| {
+            if let Some(&around) = carried.get(index.parent[id] as usize) {
+                carried[id] |= around;
+            }
+        });
+    }
+
+    fn look(&self, index: &Index, range: Range<usize>, part: &mut Part) {
+        let fits = |id: usize| self.kinds_shown >> index.kind_number(id) & 1 == 1;
+        let bits = &index.bits[..];
+        let judge = |id: usize| self.judge(index, id, part);
+        match &self.words[..] {
+            [] => match &self.time {
+                Some(time) => sift(range, |id| time.contains(&index.time[id]) & fits(id), judge),
+                None => sift(range, fits, judge),
+            },
+            [word] if self.time_bit == 0 => {
+                sift(range, |id| word.possible(bits[id]) & fits(id), judge);
+            }
+            // One word at least has to be in the name itself.
+            [one, other] if self.time_bit == 0 => {
+                let possible = |bits: u64| one.possible(bits) | other.possible(bits);
+                sift(range, |id| possible(bits[id]) & fits(id), judge);
+            }
+            _ => sift(range, fits, judge),
+        }
+    }
+
+    /// Looks closely at one entry and keeps it when it fits.
+    fn judge(&self, index: &Index, id: usize, part: &mut Part) {
+        let kind = index.kind_number(id);
+        let bits = index.bits[id];
+        let mut points = 0;
+        if self.kinds >> kind & 1 == 0 {
+            points = self.namesake(index, id, kind, bits);
+            if points == 0 {
+                return;
+            }
+        }
+        let in_time = self
+            .time
+            .as_ref()
+            .is_none_or(|time| time.contains(&index.time[id]));
+        if !in_time && self.time_bit == 0 {
+            return;
+        }
+        let parent = index.parent[id];
+        let holds = self.carried.get(parent as usize).map_or(0, |&holds| holds);
+        if self.in_folder && holds & IN_FOLDER == 0 {
+            return;
+        }
+        if !self.words.is_empty() {
+            let Some(fit) = self.fit(index, id, bits, holds, in_time) else {
+                return;
+            };
+            points = self.weigh(index, id, kind, parent, holds, fit);
+        }
+        part.add(
+            self.limit,
+            (points, index.time[id], Reverse(id as u32)),
+            kind,
+        );
+    }
+
+    /// Asking for "excel" alone means the program as well as its files.
+    fn namesake(&self, index: &Index, id: usize, kind: u8, bits: u64) -> u32 {
+        let least = match Kind::from_number(kind) {
+            Some(Kind::App) => 500,
+            Some(Kind::Folder) => 1000,
+            _ => return 0,
+        };
+        match &self.kind_word {
+            Some(word) if self.words.is_empty() && self.time.is_none() => {
+                let points = word.score(bits, index.name(id));
+                if points < least { 0 } else { points }
+            }
+            _ => 0,
+        }
+    }
+
+    /// Mean points of the words, or None when one is missing.
+    #[inline]
+    fn fit(&self, index: &Index, id: usize, bits: u64, holds: u16, in_time: bool) -> Option<u32> {
+        let mut possible = 0;
+        for (number, word) in self.words.iter().enumerate() {
+            if word.possible(bits) {
+                possible |= 1 << number;
+            }
+        }
+        let timely = if in_time { self.time_bit } else { 0 };
+        let given = holds | timely;
+        if (given | possible) & self.all != self.all {
+            return None;
+        }
+        let name = index.name(id);
+        let mut own = timely != 0;
+        let mut sum = 0;
+        for (number, word) in self.words.iter().enumerate() {
+            let bit = 1 << number;
+            let score = if possible & bit != 0 {
+                word.score(bits, name)
+            } else {
+                0
+            };
+            if score > 0 {
+                own = true;
+                sum += score;
+            } else if given & bit != 0 {
+                sum += 150;
+            } else {
+                return None;
+            }
+        }
+        own.then(|| sum / self.words.len() as u32)
+    }
+
+    #[inline]
+    fn weigh(&self, index: &Index, id: usize, kind: u8, parent: u32, holds: u16, fit: u32) -> u32 {
+        // In the order of the kinds.
+        const KINDS: [u32; Kind::ALL.len()] = [
+            0, 90, 350, 25, 25, 15, 45, 45, 30, 45, 45, 45, 15, 5, 15, 20, 25, 0,
+        ];
+        let time = index.time[id];
+        let fresh = match self.now.saturating_sub(time) {
+            _ if time == 0 => 0,
+            0..86_400 => 60,
+            86_400..604_800 => 45,
+            604_800..2_592_000 => 30,
+            2_592_000..31_536_000 => 10,
+            _ => 0,
+        };
+        let is_app = kind == Kind::App as u8;
+        let far = if parent == NONE || is_app {
+            0
+        } else {
+            index.distance(parent).min(12) * 12
+        };
+        let near = if holds & NEAR != 0 { 80 } else { 0 };
+        let used = (index.used(id) * 120.0).min(400.0) as u32;
+        // 200 keeps the distance from pushing a weak match below zero.
+        200 + fit + KINDS[usize::from(kind)] + fresh + near + used - far
+    }
+}
+
+impl Index {
+    /// Shows every folder of a range, those around others first.
+    fn each_folder(&self, range: Range<usize>, show: impl FnMut(usize)) {
+        sift(range, |id| self.kind_number(id) == Kind::Folder as u8, show);
+    }
+
+    /// The name of the folder that a word calls, whole or up to a gap in it.
+    pub(crate) fn folder_called(&self, word: &str) -> Option<String> {
+        let called = keys::keys_of(word);
+        if called.len() < 2 {
+            return None;
+        }
+        let mask = matching::signature(&called);
+        let mut best: Option<(bool, Reverse<u32>, u32)> = None;
+        self.each_folder(0..self.len(), |id| {
+            if self.bits[id] & mask != mask {
+                return;
+            }
+            let name = self.name(id);
+            let whole = name.is_called(&called);
+            let rest = name
+                .keys()
+                .strip_prefix(&called[..])
+                .and_then(<[u8]>::first);
+            // Half a word would jump from folder to folder while it is typed.
+            if whole || rest.is_some_and(|&key| keys::is_gap(key)) {
+                let far = Reverse(self.distance(id as u32));
+                if best.is_none_or(|(known, near, _)| (whole, far) > (known, near)) {
+                    best = Some((whole, far, id as u32));
+                }
+            }
+        });
+        best.map(|(_, _, id)| String::from_utf16_lossy(&self.shown(id)))
+    }
+
+    pub(crate) fn hit(&self, id: u32, points: u32) -> Hit {
+        let kind = self.kind(id);
+        let at = id as usize;
+        let has_size = !matches!(kind, Kind::Folder | Kind::App);
+        Hit {
+            name: OsString::from_wide(&self.shown(id)),
+            path: PathBuf::from(OsString::from_wide(&self.path(id))),
+            kind,
+            size: if has_size {
+                unpack_size(self.size[at])
+            } else {
+                0
+            },
+            modified: i64::from(self.time[at]),
+            points,
+        }
+    }
+}

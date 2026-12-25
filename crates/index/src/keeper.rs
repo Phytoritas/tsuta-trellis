@@ -1,0 +1,534 @@
+//! Applies what the sources deliver. The only one that changes the index.
+
+use crate::{
+    disk::join,
+    index::{Index, NONE, Wide, same_path},
+    kind::Kind,
+    recent::Recent,
+    saved::{self, Loaded, Place},
+    source::{App, Delivery, Details, Listing},
+};
+use std::{
+    collections::{HashMap, HashSet},
+    os::windows::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    sync::{PoisonError, RwLock, atomic::AtomicUsize, atomic::Ordering},
+};
+
+/// The index between those who read and the one who writes.
+pub(crate) struct Shelf {
+    index: RwLock<Index>,
+    /// Readers at the door. The writer lets them go first between two folders.
+    waiting: AtomicUsize,
+}
+
+impl Shelf {
+    pub fn new(index: Index) -> Shelf {
+        Shelf {
+            index: RwLock::new(index),
+            waiting: AtomicUsize::new(0),
+        }
+    }
+
+    pub fn read<R>(&self, look: impl FnOnce(&Index) -> R) -> R {
+        self.waiting.fetch_add(1, Ordering::AcqRel);
+        let index = self.index.read().unwrap_or_else(PoisonError::into_inner);
+        self.waiting.fetch_sub(1, Ordering::AcqRel);
+        look(&index)
+    }
+
+    pub fn replace(&self, index: Index) {
+        drop(self.write(|old| std::mem::replace(old, index)));
+    }
+
+    fn write<R>(&self, change: impl FnOnce(&mut Index) -> R) -> R {
+        while self.waiting.load(Ordering::Acquire) > 0 {
+            std::thread::yield_now();
+        }
+        change(&mut self.index.write().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+/// One set of numbers, a bit for each.
+#[derive(Default)]
+struct Marks(Vec<u64>);
+
+impl Marks {
+    fn set(&mut self, id: u32) {
+        let word = id as usize / 64;
+        if word >= self.0.len() {
+            self.0.resize(word + 1, 0);
+        }
+        self.0[word] |= 1 << (id % 64);
+    }
+
+    fn has(&self, id: u32) -> bool {
+        self.0
+            .get(id as usize / 64)
+            .is_some_and(|word| word >> (id % 64) & 1 == 1)
+    }
+}
+
+/// A source that is reading everything below some folders.
+#[derive(Default)]
+struct Pass {
+    folders: Marks,
+    seen: Marks,
+    /// Folders that could not be read. What they held stays.
+    kept: Marks,
+    /// Folders that were read without what lies deeper.
+    looked: Marks,
+    added: usize,
+}
+
+pub(crate) struct Keeper<'a> {
+    pub shelf: &'a Shelf,
+    pub file: PathBuf,
+    pub recent: Recent,
+    passes: HashMap<usize, Pass>,
+    /// Roots by source, until all sources have named theirs.
+    roots: HashMap<usize, Vec<Wide>>,
+    sources: usize,
+    /// Sources that have delivered everything once.
+    complete: HashSet<usize>,
+    /// What the sources want back at the next start.
+    bookmarks: Vec<(u32, Vec<u8>)>,
+    /// Where the file ends its index, and the changes the index had seen by then.
+    saved: Option<(Place, u64)>,
+    /// Whether uses or bookmarks are newer than the file.
+    tail_changed: bool,
+}
+
+fn wide(path: &Path) -> Wide {
+    path.as_os_str().encode_wide().collect()
+}
+
+fn split(path: &[u16]) -> Option<(&[u16], &[u16])> {
+    let gap = path.iter().rposition(|&unit| unit == 92)?;
+    // The root of a drive keeps its backslash, and the search ignores it elsewhere.
+    Some((&path[..gap], &path[gap + 1..]))
+}
+
+fn find_folder(index: &Index, path: &[u16]) -> Option<u32> {
+    index
+        .find_path(path)
+        .or_else(|| index.find_path(&[path, &[92]].concat()))
+}
+
+impl<'a> Keeper<'a> {
+    /// Begins with what was loaded. The index of it is on the shelf already.
+    pub fn new(shelf: &'a Shelf, file: PathBuf, sources: usize, loaded: Loaded) -> Keeper<'a> {
+        let altered = shelf.read(|index| index.altered);
+        let mut keeper = Keeper {
+            shelf,
+            file,
+            recent: loaded.recent,
+            passes: HashMap::new(),
+            roots: HashMap::new(),
+            sources,
+            complete: HashSet::new(),
+            bookmarks: loaded.bookmarks,
+            saved: loaded.place.map(|place| (place, altered)),
+            tail_changed: false,
+        };
+        keeper.mark_used();
+        keeper
+    }
+
+    pub fn bookmark(&self, source: usize) -> Option<&[u8]> {
+        let known = self
+            .bookmarks
+            .iter()
+            .find(|(number, _)| *number as usize == source)?;
+        Some(&known.1)
+    }
+
+    fn altered(&self) -> u64 {
+        self.shelf.read(|index| index.altered)
+    }
+
+    /// Changes of the index since the file was written.
+    fn unsaved(&self) -> u64 {
+        self.altered() - self.saved.as_ref().map_or(0, |(_, altered)| *altered)
+    }
+
+    /// Whether a source is reading everything.
+    pub fn is_reading(&self) -> bool {
+        !self.passes.is_empty() || self.complete.len() < self.sources
+    }
+
+    /// Applies one delivery and tells whether the state is worth showing.
+    pub fn take(&mut self, source: usize, delivery: Delivery) -> bool {
+        match delivery {
+            Delivery::Roots(roots) => {
+                self.shelf.write(|index| {
+                    for root in &roots {
+                        let names: Vec<&str> = root.names.iter().map(String::as_str).collect();
+                        index.put_root(&names, &wide(&root.path), root.distance);
+                    }
+                });
+                self.roots
+                    .insert(source, roots.iter().map(|root| wide(&root.path)).collect());
+                if self.roots.len() == self.sources {
+                    self.forget_roots();
+                }
+                true
+            }
+            Delivery::Begin(folders) => {
+                let mut pass = Pass::default();
+                self.shelf.read(|index| {
+                    for folder in folders {
+                        if let Some(id) = find_folder(index, &wide(&folder)) {
+                            pass.folders.set(id);
+                        }
+                    }
+                });
+                self.passes.insert(source, pass);
+                true
+            }
+            Delivery::Folder(path, listing) => {
+                self.folder(source, &wide(&path), &listing, false);
+                false
+            }
+            Delivery::Look(path, listing) => {
+                self.folder(source, &wide(&path), &listing, true);
+                false
+            }
+            Delivery::Unreadable(path) => {
+                if let Some(pass) = self.passes.get_mut(&source)
+                    && let Some(id) = self.shelf.read(|index| find_folder(index, &wide(&path)))
+                {
+                    pass.kept.set(id);
+                }
+                false
+            }
+            Delivery::Shut(path) => {
+                self.shelf.write(|index| {
+                    if let Some(id) = find_folder(index, &wide(&path)) {
+                        index.shut(id, true);
+                    }
+                });
+                false
+            }
+            Delivery::End => {
+                self.complete.insert(source);
+                self.end(source);
+                true
+            }
+            Delivery::Put(path, details) => {
+                self.put(&wide(&path), details);
+                false
+            }
+            Delivery::Gone(path) => {
+                self.gone(&wide(&path));
+                false
+            }
+            Delivery::Renamed(old, new) => {
+                self.renamed(&wide(&old), &wide(&new));
+                false
+            }
+            Delivery::Apps(root, apps) => {
+                self.complete.insert(source);
+                self.apps(&wide(&root), &apps);
+                true
+            }
+            Delivery::Bookmark(bookmark) => {
+                self.keep_bookmark(source as u32, bookmark);
+                false
+            }
+        }
+    }
+
+    fn keep_bookmark(&mut self, source: u32, bookmark: Vec<u8>) {
+        self.tail_changed = true;
+        match self
+            .bookmarks
+            .iter_mut()
+            .find(|(number, _)| *number == source)
+        {
+            Some(known) => known.1 = bookmark,
+            None => {
+                self.bookmarks.push((source, bookmark));
+                // From here on even a power cut leaves the next start little to read.
+                self.save_if_changed();
+            }
+        }
+    }
+
+    /// Entries below roots that no source has any more.
+    fn forget_roots(&mut self) {
+        let known: Vec<&Wide> = self.roots.values().flatten().collect();
+        self.shelf.write(|index| {
+            let gone: Vec<u32> = index
+                .roots()
+                .iter()
+                .filter(|(_, path)| !known.iter().any(|root| same_path(root, path)))
+                .map(|&(id, _)| id)
+                .collect();
+            for &id in &gone {
+                index.remove(id);
+            }
+            if !gone.is_empty() {
+                index.sweep();
+            }
+        });
+    }
+
+    fn folder(&mut self, source: usize, path: &[u16], listing: &Listing, alone: bool) {
+        let mut pass = self.passes.get_mut(&source);
+        let mut added = 0;
+        self.shelf.write(|index| {
+            let Some(folder) = find_folder(index, path) else {
+                return;
+            };
+            index.shut(folder, false);
+            if alone && let Some(pass) = &mut pass {
+                pass.looked.set(folder);
+            }
+            for (name, details) in listing.iter() {
+                let (id, new) =
+                    index.put(folder, name, details.folder, details.size, details.modified);
+                added += usize::from(new);
+                if let Some(pass) = &mut pass {
+                    pass.seen.set(id);
+                }
+            }
+        });
+        if let Some(pass) = pass {
+            pass.added += added;
+        }
+    }
+
+    /// Removes what a source has not seen again.
+    fn end(&mut self, source: usize) {
+        let Some(pass) = self.passes.remove(&source) else {
+            return;
+        };
+        #[derive(Clone, Copy, PartialEq)]
+        enum Side {
+            Outside,
+            Inside,
+            Kept,
+        }
+        let missing = self.shelf.read(|index| {
+            let mut sides = vec![Side::Outside; index.len()];
+            let mut missing = Vec::new();
+            for id in 0..index.len() as u32 {
+                let parent = index.parent[id as usize];
+                let around = if parent == NONE {
+                    Side::Outside
+                } else {
+                    sides[parent as usize]
+                };
+                let read = around == Side::Inside || parent != NONE && pass.looked.has(parent);
+                let gone = read && !pass.seen.has(id) && index.exists(id);
+                if gone {
+                    missing.push(id);
+                }
+                // A shut folder holds nothing worth keeping, so it counts as read.
+                sides[id as usize] = if around == Side::Kept || pass.kept.has(id) {
+                    Side::Kept
+                } else if around == Side::Inside || pass.folders.has(id) {
+                    Side::Inside
+                } else {
+                    Side::Outside
+                };
+            }
+            missing
+        });
+        if !missing.is_empty() {
+            self.shelf.write(|index| {
+                missing.iter().for_each(|&id| index.remove(id));
+                index.sweep();
+            });
+        }
+        let count = self.shelf.read(Index::count);
+        // The arrays grew with some room to spare.
+        if pass.added > count / 20 {
+            self.compact();
+        }
+        self.mark_used();
+        if self.saved.is_none() || self.unsaved() > count as u64 / 50 {
+            self.save_if_changed();
+        }
+    }
+
+    fn put(&mut self, path: &[u16], details: Details) {
+        let Some((folder, name)) = split(path) else {
+            return;
+        };
+        self.shelf.write(|index| {
+            // Entries of unknown folders lie in one that is left out or still to be read.
+            let folder = find_folder(index, folder).filter(|&folder| !index.is_shut(folder));
+            let Some(folder) = folder else { return };
+            let gone = index.gone();
+            index.put(folder, name, details.folder, details.size, details.modified);
+            if index.gone() > gone {
+                index.sweep();
+            }
+        });
+    }
+
+    fn gone(&mut self, path: &[u16]) {
+        let removed = self.shelf.write(|index| {
+            let id = index
+                .find_path(path)
+                .filter(|&id| index.parent[id as usize] != NONE)?;
+            let folder = index.kind(id) == Kind::Folder;
+            index.remove(id);
+            if folder {
+                index.sweep();
+            }
+            Some(())
+        });
+        if removed.is_some() {
+            self.compact_if_wasteful();
+        }
+    }
+
+    fn renamed(&mut self, old: &[u16], new: &[u16]) {
+        let (Some((old_folder, _)), Some((new_folder, name))) = (split(old), split(new)) else {
+            return;
+        };
+        // Between two folders the entry is removed and read again in its new place.
+        if !same_path(old_folder, new_folder) {
+            return;
+        }
+        let done = self.shelf.write(|index| {
+            let id = index
+                .find_path(old)
+                .filter(|&id| index.parent[id as usize] != NONE)?;
+            if let Some(other) = index.find_path(new)
+                && other != id
+            {
+                index.remove(other);
+                index.sweep();
+            }
+            index.rename(id, name);
+            Some(())
+        });
+        if done.is_some() {
+            for used in &mut self.recent.uses {
+                if same_path(&used.path, old) {
+                    used.path = join(new_folder, name);
+                }
+            }
+        }
+    }
+
+    fn apps(&mut self, root: &[u16], apps: &[App]) {
+        let wanted: Vec<(Wide, &App)> = apps
+            .iter()
+            .map(|app| (app.opens.encode_wide().collect(), app))
+            .collect();
+        let changed = self.shelf.write(|index| {
+            let Some(root) = index.roots().iter().find(|(_, path)| same_path(path, root)) else {
+                return false;
+            };
+            let root = root.0;
+            let known = app_ids(index, Some(root));
+            let same = known.len() == wanted.len()
+                && known.iter().zip(&wanted).all(|(&id, (opens, app))| {
+                    index.opens(id).as_ref() == Some(opens) && index.is_named(id, &app.names)
+                });
+            if same {
+                return false;
+            }
+            for id in known {
+                index.remove(id);
+            }
+            for (opens, app) in &wanted {
+                let names: Vec<&str> = app.names.iter().map(String::as_str).collect();
+                index.put_app(root, &names, opens);
+            }
+            true
+        });
+        if changed {
+            self.mark_used();
+        }
+    }
+
+    pub fn used(&mut self, path: &[u16], now: u32) {
+        self.recent.add(path, now);
+        self.tail_changed = true;
+        self.mark_used();
+    }
+
+    /// Finds the entries that were used lately. Their points fade from start to start.
+    fn mark_used(&mut self) {
+        let now = crate::finder::unix_now().clamp(0, i64::from(u32::MAX)) as u32;
+        let used = self.shelf.read(|index| {
+            let mut apps = Vec::new();
+            self.recent
+                .uses
+                .iter()
+                .filter_map(|known| {
+                    let id = index.find_path(&known.path).or_else(|| {
+                        if apps.is_empty() {
+                            apps = app_ids(index, None)
+                                .into_iter()
+                                .filter_map(|id| Some((id, index.opens(id)?)))
+                                .collect();
+                        }
+                        apps.iter()
+                            .find(|(_, opens)| same_path(opens, &known.path))
+                            .map(|&(id, _)| id)
+                    })?;
+                    Some((id, known.weight_at(now)))
+                })
+                .collect::<Vec<_>>()
+        });
+        if !used.is_empty() {
+            self.shelf.write(|index| index.set_used(used));
+        }
+    }
+
+    fn compact_if_wasteful(&mut self) {
+        // The numbers of a pass would lead elsewhere afterwards.
+        if self.passes.is_empty() && self.shelf.read(Index::is_wasteful) {
+            self.compact();
+        }
+    }
+
+    fn compact(&mut self) {
+        if self.passes.is_empty() {
+            // Searches go on while the copy is made.
+            let fresh = self.shelf.read(Index::compact);
+            self.shelf.replace(fresh);
+        }
+    }
+
+    /// Writes what is newer than the file. Only uses and bookmarks when the index is the same.
+    pub fn save_if_changed(&mut self) {
+        let tail = saved::tail(&self.recent, &self.bookmarks);
+        if self.unsaved() == 0
+            && let Some((place, _)) = &self.saved
+            && (!self.tail_changed || saved::save_tail(&self.file, place, &tail).is_ok())
+        {
+            self.tail_changed = false;
+            return;
+        }
+        // While everything is read for the first time, the file would claim to be complete.
+        if self.is_reading() && self.saved.is_none() {
+            return;
+        }
+        let result = self.shelf.read(|index| {
+            // The file never has gaps, and a copy for it is short-lived.
+            let copy = (!index.is_tight()).then(|| index.compact());
+            saved::save(&self.file, copy.as_ref().unwrap_or(index), &tail)
+                .map(|place| (place, index.altered))
+        });
+        // A full or missing disk costs a slower start next time, nothing else.
+        if let Ok(saved) = result {
+            self.saved = Some(saved);
+            self.tail_changed = false;
+        }
+    }
+}
+
+fn app_ids(index: &Index, root: Option<u32>) -> Vec<u32> {
+    (0..index.len() as u32)
+        .filter(|&id| index.kind(id) == Kind::App && index.exists(id))
+        .filter(|&id| root.is_none_or(|root| index.parent[id as usize] == root))
+        .collect()
+}
