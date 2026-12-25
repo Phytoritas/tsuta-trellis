@@ -17,9 +17,10 @@ pub enum Woke {
     Power,
     Quiet,
     Clipboard,
+    Tray,
 }
 
-const ALL: [Woke; 11] = [
+const ALL: [Woke; 12] = [
     Woke::Key,
     Woke::Typing,
     Woke::Hook,
@@ -31,6 +32,7 @@ const ALL: [Woke; 11] = [
     Woke::Power,
     Woke::Quiet,
     Woke::Clipboard,
+    Woke::Tray,
 ];
 
 static COUNTS: [AtomicU32; ALL.len()] = [const { AtomicU32::new(0) }; ALL.len()];

@@ -22,6 +22,8 @@ const ANSWER: Duration = Duration::from_millis(800);
 pub enum Outcome {
     /// The window is open and stands where it was.
     Placed,
+    /// It is open, but Windows did not let us move it.
+    Refused,
     /// It was started, but no window appeared that fits.
     NotSeen,
     /// The file is gone or the program does not start.

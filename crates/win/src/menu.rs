@@ -1,7 +1,7 @@
 //! A list of choices, opened with [Command::Menu] beside what was pressed.
 
 use crate::panel::*;
-use crate::parts::{self, bold, text};
+use crate::parts::{self, body, fact, strong};
 use crate::state::{Command, State};
 use std::time::Duration;
 use tsuta_ui::canvas::Canvas;
@@ -45,9 +45,10 @@ impl Item {
     }
 }
 
-const ROW: f32 = 34.0;
-const APART: f32 = 11.0;
-const EDGE: f32 = 7.0;
+const ROW: f32 = 30.0;
+const APART: f32 = 9.0;
+const EDGE: f32 = 6.0;
+const SIGN: f32 = 16.0;
 /// Rows of a long menu that are seen at once.
 const MOST: f32 = 560.0;
 
@@ -124,8 +125,8 @@ impl Panel for Popup {
     fn place(&mut self, room: &Room, state: &State, canvas: &mut Canvas) -> Rect {
         self.items = state.menu.items.clone();
         let icons = self.items.iter().any(|item| item.icon.is_some() || item.ticked);
-        let texts = self.items.iter().map(|item| canvas.width(&item.text, text(13.5)));
-        let width = texts.fold(0.0, f32::max).clamp(110.0, 320.0) + if icons { 62.0 } else { 34.0 } + EDGE * 2.0;
+        let texts = self.items.iter().map(|item| canvas.width(&item.text, if item.ticked { strong() } else { body(state.dark) }));
+        let width = texts.fold(0.0, f32::max).clamp(110.0, 320.0) + if icons { 56.0 } else { 32.0 } + EDGE * 2.0;
         let lines = self.items.iter().filter(|item| item.apart).count() as f32;
         self.whole = self.items.len() as f32 * ROW + lines * APART + EDGE * 2.0;
         let height = self.whole.min(MOST).min(room.free().h - 16.0);
@@ -179,17 +180,17 @@ impl Panel for Popup {
                 }
                 let hovered = self.at == Some(index);
                 parts::touch(canvas, row, ROW_RADIUS, hovered, hovered && self.pressed, view);
-                let sign = Rect::new(row.x + 11.0, row.y + 8.5, 17.0, 17.0);
+                let sign = Rect::new(row.x + 10.0, row.y + (ROW - SIGN) / 2.0, SIGN, SIGN);
                 match item.icon {
                     _ if item.ticked => parts::sign(canvas, Icon::Check, sign, desk.accent),
                     Some(icon) => parts::sign(canvas, icon, sign, desk.ink),
                     None => {}
                 }
-                let left = if icons { 39.0 } else { 11.0 };
+                let left = if icons { 35.0 } else { 11.0 };
                 let (style, ink) = match item.command {
-                    Some(_) if item.ticked => (bold(13.5), desk.ink),
-                    Some(_) => (text(13.5), desk.ink),
-                    None => (text(12.5), desk.ink_faint),
+                    Some(_) if item.ticked => (strong(), desk.ink),
+                    Some(_) => (body(view.state.dark), desk.ink),
+                    None => (fact(view.state.dark), desk.ink_faint),
                 };
                 canvas.text(&item.text, Rect::new(row.x + left, row.y, row.w - left - 8.0, row.h), style, ink);
             }

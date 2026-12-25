@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tsuta_index::local_now;
 use tsuta_shell::bars::BarChange;
-use tsuta_shell::{Monitor, Rect as Pixels, monitors};
+use tsuta_shell::{Monitor, Rect as Pixels, leave_out, monitors};
 use tsuta_ui::desk::BAR_HEIGHT;
 use tsuta_ui::geometry::{Point, Rect};
 use tsuta_ui::graphics::Device;
@@ -410,10 +410,13 @@ impl Host {
                 vec![site(&monitor, bar_at(&monitor, false), false, false)]
             }
             Stand::Trial { at_bottom } => {
+                leave_out(Vec::new());
                 let all = monitors();
                 let chosen = self.options.monitor.and_then(|number| all.get(number));
                 let chosen = chosen.or(all.iter().find(|monitor| monitor.primary)).or(all.first());
-                chosen.map(|monitor| site(monitor, bar_at(monitor, at_bottom), false, at_bottom)).into_iter().collect()
+                let chosen = chosen.map(|monitor| (monitor, bar_at(monitor, at_bottom)));
+                leave_out(chosen.iter().map(|(_, bar)| *bar).collect());
+                chosen.map(|(monitor, bar)| site(monitor, bar, false, at_bottom)).into_iter().collect()
             }
             Stand::Reserved => {
                 let all = monitors();

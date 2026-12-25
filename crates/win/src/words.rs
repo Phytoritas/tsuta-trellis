@@ -41,7 +41,8 @@ words! {
     sound: "풍경 소리", "Scenery sounds";
     sheet: "가득 펼침", "Full sheet";
     alerts: "알림", "Notifications";
-    sharing: "화면 공유 중", "Sharing screen";
+    sharing: "공유 중", "Sharing";
+    hidden_icons: "숨겨진 아이콘", "Hidden icons";
     tidy: "창 정리", "Tidy windows";
 
     // Menus.
@@ -194,13 +195,29 @@ pub fn windows(count: usize) -> String {
     if is_korean() { format!("창 {count}개") } else { format!("{count} windows") }
 }
 
-/// After a desk was laid out, with the number of windows that did not come back.
-pub fn laid_out_but(missed: usize) -> String {
-    match (missed, is_korean()) {
+/// After windows were arranged, with the number of those Windows did not let us move and of those that are gone.
+pub fn arranged_but(refused: usize, gone: usize) -> String {
+    if is_korean() {
+        return match (refused, gone) {
+            (refused, 0) => format!("창 {refused}개는 Windows가 옮기지 못하게 했어요"),
+            (0, gone) => format!("창 {gone}개는 찾지 못했어요"),
+            (refused, gone) => format!("창 {refused}개는 Windows가 옮기지 못하게 했고 {gone}개는 찾지 못했어요"),
+        };
+    }
+    let windows = |count: usize| if count == 1 { "one window".to_owned() } else { format!("{count} windows") };
+    match (refused, gone) {
+        (refused, 0) => format!("Windows did not let {} move", windows(refused)),
+        (0, gone) => format!("{} could not be found", windows(gone)),
+        (refused, gone) => format!("Windows did not let {} move, {} could not be found", windows(refused), windows(gone)),
+    }
+}
+
+/// After a desk was laid out, with the same numbers.
+pub fn laid_out_but(refused: usize, gone: usize) -> String {
+    match (refused + gone, is_korean()) {
         (0, _) => laid_out().to_owned(),
-        (missed, true) => format!("책상을 다시 펼쳤지만 창 {missed}개는 찾지 못했어요"),
-        (1, false) => format!("{}, but one window could not be found", laid_out()),
-        (missed, false) => format!("{}, but {missed} windows could not be found", laid_out()),
+        (_, true) => format!("책상을 다시 펼쳤지만 {}", arranged_but(refused, gone)),
+        (_, false) => format!("{}. {}", laid_out(), arranged_but(refused, gone)),
     }
 }
 

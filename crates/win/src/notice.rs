@@ -1,7 +1,7 @@
 //! A short message in the middle of the lower edge. It comes with [crate::state::Command::Say] and goes by itself.
 
 use crate::panel::*;
-use crate::parts::{self, bold};
+use crate::parts::{self, strong};
 use crate::state::State;
 use std::time::{Duration, Instant};
 use tsuta_ui::canvas::{Align, Canvas};
@@ -9,7 +9,9 @@ use tsuta_ui::geometry::{Point, Rect};
 use tsuta_ui::layers::Motion;
 use tsuta_ui::motion::Curve;
 
-const HEIGHT: f32 = 42.0;
+const HEIGHT: f32 = 36.0;
+/// Between it and the lower edge of the free room.
+const ABOVE: f32 = 16.0;
 const STAYS: Duration = Duration::from_millis(2_600);
 
 #[derive(Default)]
@@ -19,9 +21,9 @@ pub struct Notice {
 
 impl Panel for Notice {
     fn place(&mut self, room: &Room, state: &State, canvas: &mut Canvas) -> Rect {
-        let width = (canvas.width(&state.notice, bold(14.0)) + 44.0).min(room.work.w - 40.0);
+        let width = (canvas.width(&state.notice, strong()) + 36.0).min(room.work.w - 40.0);
         let free = room.free();
-        let pane = Rect::new(free.center().x - width / 2.0, free.bottom() - 36.0 - HEIGHT, width, HEIGHT);
+        let pane = Rect::new(free.center().x - width / 2.0, free.bottom() - ABOVE - HEIGHT, width, HEIGHT);
         parts::around(pane)
     }
 
@@ -58,8 +60,8 @@ impl Panel for Notice {
 
     fn paint(&mut self, canvas: &mut Canvas, _: Rect, view: &View) {
         parts::floating(canvas, view);
-        let area = parts::inner(view.area).inset(20.0, 0.0);
-        canvas.text(&view.state.notice, area, bold(14.0).aligned(Align::Center), view.desk.ink);
+        let area = parts::inner(view.area).inset(16.0, 0.0);
+        canvas.text(&view.state.notice, area, strong().aligned(Align::Center), view.desk.ink);
     }
 
     fn names(&self, view: &View) -> Vec<Named> {

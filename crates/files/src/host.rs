@@ -67,6 +67,12 @@ pub(super) enum Request {
     More,
     Draw(u32, u32),
     Close,
+    Shell {
+        path: Vec<u16>,
+        edge: u32,
+        icon: bool,
+        cached: bool,
+    },
 }
 #[derive(Serialize, Deserialize)]
 pub(super) enum Reply {
@@ -82,6 +88,7 @@ pub(super) enum Reply {
     Trouble(Trouble),
     Closed,
     Found(Option<Place>),
+    Shown(Option<Picture>),
 }
 
 #[derive(Default)]
@@ -143,6 +150,17 @@ impl State {
                 });
                 return Reply::Drawn(pic);
             }
+            Request::Shell {
+                path,
+                edge,
+                icon,
+                cached,
+            } => {
+                use std::os::windows::ffi::OsStringExt;
+                let path = std::ffi::OsString::from_wide(&path);
+                let pic = crate::images::shell_here(Path::new(&path), edge, icon, cached);
+                return Reply::Shown(pic);
+            }
             Request::Close => {
                 *self = Self::default();
                 return Reply::Closed;
@@ -203,16 +221,19 @@ struct Process {
     rx: Receiver<Reply>,
 }
 impl Process {
-    fn start() -> Option<Self> {
+    /// Alone means that the child may start no program of its own.
+    fn start(alone: bool) -> Option<Self> {
         // The child waits for its first request before opening any document.
         let job = unsafe {
             let handle = CreateJobObjectW(None, None).ok()?;
             let job = OwnedHandle::from_raw_handle(handle.0);
             let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-                | JOB_OBJECT_LIMIT_PROCESS_MEMORY
-                | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
-            limits.BasicLimitInformation.ActiveProcessLimit = 1;
+            limits.BasicLimitInformation.LimitFlags =
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+            if alone {
+                limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+                limits.BasicLimitInformation.ActiveProcessLimit = 1;
+            }
             limits.ProcessMemoryLimit = 1024 * 1024 * 1024;
             SetInformationJobObject(
                 handle,
@@ -260,6 +281,70 @@ impl Process {
         Some(Self { _job: job, tx, rx })
     }
 }
+
+/// Handlers of other programs draw the thumbnails of the shell and bring large libraries along, up to the driver of the
+/// graphics card. A program that wants to stay small has them loaded in a reader, which ends soon after the last picture.
+pub fn keep_shell_apart() {
+    APART.store(true, Ordering::Release);
+}
+static APART: AtomicBool = AtomicBool::new(false);
+/// How long a reader waits for the next picture.
+const RESTS: Duration = Duration::from_secs(4);
+/// The slowest handler that is worth waiting for.
+const SLOWEST: Duration = Duration::from_secs(6);
+/// Readers without work, and whether a thread is there that ends them.
+static READERS: Mutex<(Vec<(Process, Instant)>, bool)> = Mutex::new((Vec::new(), false));
+
+/// None when this program draws the thumbnails itself.
+pub(super) fn shell_apart(
+    path: &Path,
+    edge: u32,
+    icon: bool,
+    cached: bool,
+) -> Option<Option<Picture>> {
+    if !APART.load(Ordering::Acquire) || !ISOLATE.load(Ordering::Acquire) {
+        return None;
+    }
+    let ready = READERS.lock().unwrap().0.pop();
+    let process = match ready {
+        Some((process, _)) => process,
+        None => Process::start(false)?,
+    };
+    let request = Request::Shell {
+        path: std::os::windows::ffi::OsStrExt::encode_wide(path.as_os_str()).collect(),
+        edge,
+        icon,
+        cached,
+    };
+    // A reader that hangs or broke down is dropped, which ends it.
+    let answer = process
+        .tx
+        .send(request)
+        .is_ok()
+        .then(|| process.rx.recv_timeout(SLOWEST));
+    let Some(Ok(Reply::Shown(pic))) = answer else {
+        return Some(None);
+    };
+    let mut readers = READERS.lock().unwrap();
+    readers.0.push((process, Instant::now()));
+    if !std::mem::replace(&mut readers.1, true) {
+        crate::worker("reader-rest", end_readers);
+    }
+    Some(pic)
+}
+
+fn end_readers() {
+    loop {
+        std::thread::sleep(RESTS);
+        let mut readers = READERS.lock().unwrap();
+        readers.0.retain(|(_, used)| used.elapsed() < RESTS);
+        if readers.0.is_empty() {
+            readers.1 = false;
+            return;
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Stamp(pub std::path::PathBuf, pub u64, pub u64);
 static FAILED: LazyLock<Mutex<HashSet<Stamp>>> = LazyLock::new(Default::default);
@@ -304,7 +389,7 @@ impl Host {
             .ok();
         }
         if self.process.is_none() {
-            self.process = Some(Process::start()?);
+            self.process = Some(Process::start(true)?);
         }
         let proc = self.process.as_ref()?;
         let begin = Instant::now();
