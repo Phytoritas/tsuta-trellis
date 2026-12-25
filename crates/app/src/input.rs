@@ -416,7 +416,7 @@ impl App {
             Target::Dialog(button) => self.answer(button),
             Target::ForAll => self.toggle_for_all(),
             Target::GitHub => {
-                self.engine.actions.open(std::path::Path::new("https://github.com/Phytoritas/tsuta-trellis"));
+                self.engine.actions.open(std::path::Path::new("https://github.com/Phytoritas/tsuta-win"));
             }
             Target::Language(language) => {
                 self.settings.language = language;
