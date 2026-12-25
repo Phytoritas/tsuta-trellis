@@ -12,6 +12,7 @@ use crate::system::power::Power;
 use crate::system::quiet::QuietHours;
 use crate::system::reading::Reading;
 use crate::system::sound::Sound;
+use crate::system::tray::Tray;
 use crate::tidy::Tidy;
 use crate::windows::Windows;
 use crate::workspace::day::{Day, DayOptions};
@@ -36,6 +37,8 @@ pub enum Service {
     Input,
     Clipboard,
     Quiet,
+    /// The icons of programs without a window.
+    Tray,
     Downloads,
     /// The record of the day. The program starts it only after the user switched it on.
     Day,
@@ -44,7 +47,7 @@ pub enum Service {
 
 impl Service {
     /// Everything that listens without changing or recording anything.
-    pub const LISTENING: [Service; 10] = [
+    pub const LISTENING: [Service; 11] = [
         Service::Windows,
         Service::Media,
         Service::Sound,
@@ -53,6 +56,7 @@ impl Service {
         Service::Input,
         Service::Clipboard,
         Service::Quiet,
+        Service::Tray,
         Service::Downloads,
         Service::Trellis,
     ];
@@ -94,6 +98,7 @@ pub struct Shell {
     input: Option<Input>,
     clipboard: Option<Clipboard>,
     quiet: Option<QuietHours>,
+    tray: Option<Tray>,
     downloads: Option<Downloads>,
     day: Option<Day>,
     trellis: Option<Arc<Mutex<TrellisLink>>>,
@@ -118,6 +123,7 @@ impl Shell {
             input: None,
             clipboard: None,
             quiet: None,
+            tray: None,
             downloads: None,
             day: None,
             trellis: None,
@@ -160,6 +166,7 @@ impl Shell {
                 self.clipboard = Some(Clipboard::start(&self.home, sink, trouble)?)
             }
             Service::Quiet => self.quiet = Some(QuietHours::start(sink, trouble)?),
+            Service::Tray => self.tray = Some(Tray::start(sink, trouble)?),
             Service::Downloads => {
                 let folder = self.options.downloads.clone().or_else(usual_folder);
                 let folder =
@@ -195,6 +202,7 @@ impl Shell {
             Service::Input => self.input = None,
             Service::Clipboard => self.clipboard = None,
             Service::Quiet => self.quiet = None,
+            Service::Tray => self.tray = None,
             Service::Downloads => self.downloads = None,
             Service::Day => self.day = None,
             Service::Trellis => {
@@ -215,6 +223,7 @@ impl Shell {
             Service::Input => self.input.is_some(),
             Service::Clipboard => self.clipboard.is_some(),
             Service::Quiet => self.quiet.is_some(),
+            Service::Tray => self.tray.is_some(),
             Service::Downloads => self.downloads.is_some(),
             Service::Day => self.day.is_some(),
             Service::Trellis => self.trellis.is_some(),
@@ -231,6 +240,10 @@ impl Shell {
 
     pub fn media(&self) -> Option<&Media> {
         self.media.as_ref()
+    }
+
+    pub fn tray(&self) -> Option<&Tray> {
+        self.tray.as_ref()
     }
 
     pub fn sound(&self) -> Option<&Sound> {

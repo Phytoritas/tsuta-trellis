@@ -3,10 +3,10 @@
 
 use crate::menu::{Item as Entry, Menu};
 use crate::panel::*;
-use crate::parts::{bold, sign, text};
+use crate::parts::plain;
 use crate::screens::Screen;
 use crate::settings::ThemeChoice;
-use crate::state::{App, Command, Hint, Part, State, What};
+use crate::state::{App, Command, Hint, Look, Part, State, TrayIcon, What};
 use crate::weather::CITIES;
 use crate::words;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -15,11 +15,12 @@ use std::time::{Duration, Instant};
 use tsuta_shell::system::media::MediaWish;
 use tsuta_shell::system::network::{Reach, Way};
 use tsuta_shell::system::quiet::Quiet;
-use tsuta_ui::canvas::{Align, Canvas};
-use tsuta_ui::desk::ROW_RADIUS;
+use tsuta_shell::system::tray::TrayWish;
+use tsuta_ui::canvas::{Align, Canvas, Style, Weight};
+use tsuta_ui::desk::BAR_HEIGHT;
 use tsuta_ui::emblems::{Emblem, Tone};
 use tsuta_ui::figures::{Figures, Number};
-use tsuta_ui::geometry::{Point, Rect};
+use tsuta_ui::geometry::{Color, Point, Rect};
 use tsuta_ui::icons::Icon;
 use tsuta_ui::layers::{Layer, Motion, Ring};
 use tsuta_ui::motion::Curve;
@@ -43,7 +44,10 @@ pub enum Piece {
     Processor,
     Memory,
     Graphics,
+    /// The icons Windows hides.
     More,
+    /// An icon of a program without a window, by its name in [State::tray].
+    Tray(String),
     Typing,
     Network,
     Battery,
@@ -62,19 +66,51 @@ struct Spot {
     look: u64,
 }
 
-const ICON: f32 = 27.0;
-const GAP: f32 = 15.0;
-const NARROW: f32 = 6.0;
+/// Before the first part and behind the last one.
+const EDGE: f32 = 12.0;
+const MIDDLE: f32 = BAR_HEIGHT / 2.0;
+/// The plate under the pointer.
+const PLATE: f32 = 32.0;
+const PLATE_RADIUS: f32 = 7.0;
+/// Between two groups on the left, and between those on the right.
+const APART: f32 = 12.0;
+const NEXT: f32 = 10.0;
+/// Small signs, and from the middle of one to the next.
+const SIGN: f32 = 15.5;
+const PITCH: f32 = 26.0;
+/// Programs. The steps between them shrink before one is left out.
+const APP: f32 = 22.0;
+const APP_TOP: f32 = 7.0;
+const START_PITCH: f32 = 32.0;
+const APP_PITCH: (f32, f32) = (26.0, 30.0);
+/// They keep this far from both sides.
+const FREE: f32 = 16.0;
+/// Parts give way before fewer programs than this are seen.
+const SEEN: usize = 8;
+/// The line both rows of small text stand on.
+const UPPER: f32 = 17.5;
+const LOWER: f32 = 30.5;
+/// The most that weather and song may take for their words.
+const WEATHER: f32 = 64.0;
+const TITLE: f32 = 108.0;
+const COVER: f32 = 22.0;
+const PLAY: f32 = 24.0;
+const CLOCK: f32 = 68.0;
+/// From one gauge to the next, with room for 100 %.
+const GAUGE: f32 = 60.0;
+const RING: Ring = Ring::new(7.25, 2.5, Color::rgb(0));
+/// A gauge from here on is painted warm.
+const FULL: f32 = 0.9;
 /// The pointer rests so long before a preview comes, and is away so long before it goes.
 const LINGER: Duration = Duration::from_millis(350);
 const LEAVES: Duration = Duration::from_millis(250);
 /// A program is moved, once the pointer went so far.
 const DRAG: f32 = 6.0;
+/// How often the bar can give something up to become narrower.
+const LEAST: usize = 3;
 /// One notch of the wheel.
 const NOTCH: f32 = 0.02;
 
-/// Between the time and the day.
-const DAY_GAP: f32 = 8.0;
 const GAUGES: [Piece; 3] = [Piece::Processor, Piece::Memory, Piece::Graphics];
 
 /// What changes while nobody touches the bar. It lies above the painted picture, and Windows moves it, so that a new
@@ -88,6 +124,7 @@ struct Dials {
 
 struct Dial {
     ring: Layer,
+    warm: bool,
     number: Number,
     /// The middle and how full the ring is.
     shown: Option<(Point, f32)>,
@@ -148,119 +185,103 @@ impl Bar {
 
     fn lay_out(&self, canvas: &mut Canvas, view: &View) -> (Vec<Spot>, Vec<String>) {
         let room = view.area;
+        let apps = self.apps(view);
         // When it gets narrow, the parts that say the least go first.
-        for less in 0..5 {
-            let left = if self.slim { Vec::new() } else { self.left(canvas, view.state, less) };
+        for less in 0.. {
+            let mut parts = if self.slim { Vec::new() } else { left(canvas, view.state, less) };
             let right = self.right(canvas, view, less);
-            let begin = left.last().map_or(room.x + 14.0, |(_, area)| area.right());
-            let end = right.first().map_or(room.right() - 16.0, |(_, area)| area.x);
-            let apps = self.apps(view);
-            let fixed = usize::from(!self.slim);
-            let count = apps.len() + fixed;
-            let width = |gap: f32, count: usize| ICON * count as f32 + gap * count.saturating_sub(1) as f32;
-            let free = end - begin - 40.0;
-            let gap = if count < 2 { GAP } else { ((free - ICON * count as f32) / (count - 1) as f32).clamp(NARROW, GAP) };
-            let fits = ((free + gap) / (ICON + gap)).max(0.0) as usize;
-            if less < 4 && fits < count.min(6) {
+            let begin = parts.last().map_or(room.x, |(_, body)| body.right()) + FREE;
+            let end = right.first().map_or(room.right(), |(_, body)| body.x) - FREE;
+            let lead = if self.slim { APP } else { APP + START_PITCH };
+            let half = (room.center().x - begin).min(end - room.center().x);
+            let steps = apps.len().saturating_sub(1).max(1) as f32;
+            let pitch = ((half * 2.0 - lead) / steps).floor().clamp(APP_PITCH.0, APP_PITCH.1);
+            let fits = ((end - begin - lead) / pitch + 1.0).max(0.0) as usize;
+            if less < LEAST && fits < apps.len().min(SEEN) {
                 continue;
             }
             // One place is for the sign that opens the rest.
-            let seen = if fits >= count { apps.len() } else { fits.saturating_sub(fixed + 1) };
-            let rest = apps[seen..].iter().map(|app| app.key.clone()).collect::<Vec<_>>();
-            let shown = seen + fixed + usize::from(!rest.is_empty());
-            let whole = width(gap, shown);
-            let middle = room.x + (room.w - 2.0) / 2.0;
-            let x = (middle - whole / 2.0).min(end - 20.0 - whole).max(begin + 20.0);
-            let mut pieces = Vec::new();
-            pieces.extend((!self.slim).then_some(Piece::Start));
-            pieces.extend(apps[..seen].iter().map(|app| Piece::App(app.key.clone())));
-            pieces.extend((!rest.is_empty()).then_some(Piece::Rest));
-            let top = room.y + (room.h - ICON) / 2.0;
-            let mut spots = Vec::new();
-            for (piece, area) in left {
-                spots.push(self.spot_of(piece, area, area, view));
-            }
-            for (index, piece) in pieces.into_iter().enumerate() {
-                let body = Rect::new(x + index as f32 * (ICON + gap), top, ICON, ICON);
-                let area = Rect::new(body.x - gap / 2.0, room.y, ICON + gap, room.h);
-                spots.push(self.spot_of(piece, area, body, view));
-            }
-            for (piece, body) in right {
-                // The space between two parts belongs to both, so there is no dead place.
-                let area = Rect::new(body.x - 6.5, room.y, body.w + 13.0, room.h);
-                spots.push(self.spot_of(piece, area, body, view));
-            }
-            if let Some(last) = spots.last_mut() {
-                last.area.w = room.right() - last.area.x;
-            }
-            return (spots, rest);
+            let seen = if fits >= apps.len() { apps.len() } else { fits.saturating_sub(1) };
+            let rest: Vec<String> = apps[seen..].iter().map(|app| app.key.clone()).collect();
+            let shown = seen + usize::from(!rest.is_empty());
+            let whole = if shown == 0 { APP } else { lead + pitch * (shown - 1) as f32 };
+            let x = (room.center().x - whole / 2.0).round().min(end - whole).max(begin);
+            let body = |x: f32| Rect::new(x, APP_TOP, APP, APP);
+            parts.extend((!self.slim).then(|| (Piece::Start, body(x))));
+            let apps = apps[..seen].iter().map(|app| Piece::App(app.key.clone()));
+            let apps = apps.chain((!rest.is_empty()).then_some(Piece::Rest)).enumerate();
+            parts.extend(apps.map(|(index, piece)| (piece, body(x + lead - APP + pitch * index as f32))));
+            parts.extend(right);
+            return (self.spots_of(parts, view), rest);
         }
-        (Vec::new(), Vec::new())
+        unreachable!("the narrowest bar is always taken")
     }
 
-    fn left(&self, canvas: &mut Canvas, state: &State, less: usize) -> Vec<(Piece, Rect)> {
-        let mut sizes = Vec::new();
-        let weather = match weather_words(state) {
-            (Some(degrees), name) => canvas.width(&degrees, bold(13.0)) + 8.0 + canvas.width(&name, text(13.0)),
-            (None, name) => canvas.width(&name, text(13.0)),
+    /// Gives every part the room around it. The space between two neighbours belongs to both, and the corners of the
+    /// screen to the outer ones, so there is no dead place.
+    fn spots_of(&self, parts: Vec<(Piece, Rect)>, view: &View) -> Vec<Spot> {
+        let bodies: Vec<Rect> = parts.iter().map(|(_, body)| *body).collect();
+        let between = |one: Rect, other: Rect| ((other.x - one.right()) / 2.0).min(PLATE / 4.0);
+        let spot = |(index, (piece, body)): (usize, (Piece, Rect))| {
+            let before = index.checked_sub(1).map_or(body.x - view.area.x, |before| between(bodies[before], body));
+            let after = bodies.get(index + 1).map_or(view.area.right() - body.right(), |after| between(body, *after));
+            let area = Rect::new(body.x - before, view.area.y, before + body.w + after, view.area.h);
+            self.spot_of(piece, area, body, view)
         };
-        sizes.push((Piece::Weather, 18.0 + 8.0 + weather));
-        if let Some(song) = &state.song {
-            let title = canvas.width(&song.title, bold(13.0)).min(180.0);
-            sizes.push((Piece::Song, if less >= 3 { 24.0 } else { 24.0 + 8.0 + title }));
-            sizes.push((Piece::PlayPause, 15.0));
-        }
-        let resume = if less >= 2 { 0.0 } else { 8.0 + canvas.width(words::resume(), bold(13.0)) };
-        sizes.push((Piece::Resume, 17.0 + resume));
-        sizes.extend([Piece::Notes, Piece::Clips, Piece::Capture].map(|piece| (piece, 17.0)));
-        let mut x = 14.0;
-        let place = |(piece, width): (Piece, f32)| {
-            let area = Rect::new(x, 5.0, width + 20.0, 34.0);
-            x = area.right() + 4.0;
-            (piece, area)
-        };
-        sizes.into_iter().map(place).collect()
+        parts.into_iter().enumerate().map(spot).collect()
     }
 
+    /// From the end to the gauges, given from the left.
     fn right(&self, canvas: &mut Canvas, view: &View, less: usize) -> Vec<(Piece, Rect)> {
         let state = view.state;
-        let mut sizes = Vec::new();
-        if !self.slim {
-            if state.tidying.sharing {
-                sizes.push((Piece::Sharing, 15.0 + 7.0 + canvas.width(words::sharing(), bold(13.0)) + 22.0));
-            }
-            if state.settings.gauges && less < 1 {
-                for piece in GAUGES {
-                    if let Some(gauge) = gauge(&piece, state) {
-                        let words = canvas.width(&gauge.name, text(12.0)) + canvas.width(gauge.room(), text(12.0));
-                        sizes.push((piece, 22.0 + 7.0 + words));
-                    }
-                }
-            }
-            sizes.push((Piece::More, 13.0));
-            if let Some(typing) = typing(state) {
-                sizes.push((Piece::Typing, canvas.width(&typing, bold(13.0)).max(13.0)));
-            }
-            sizes.push((Piece::Network, 17.0));
-            if let Some(battery) = state.power.as_ref().and_then(|power| power.battery.as_ref()) {
-                let words = format!("{}%", battery.percent);
-                sizes.push((Piece::Battery, 17.0 + 5.0 + canvas.width(&words, text(12.0))));
-            }
-            sizes.push((Piece::Sound, 17.0));
+        let around = |middle: f32, width: f32| Rect::new(middle - width / 2.0, 0.0, width, BAR_HEIGHT);
+        let bell = view.area.right() - EDGE - SIGN / 2.0;
+        let clock = Rect::new(bell - APART - 4.0 - CLOCK, 0.0, CLOCK, BAR_HEIGHT);
+        let mut parts = vec![(Piece::Alerts, around(bell, SIGN)), (Piece::Clock, clock)];
+        if self.slim {
+            parts.reverse();
+            return parts;
         }
-        let clock = Clock::of(state);
-        let day = if less >= 4 { 0.0 } else { DAY_GAP + canvas.width(&clock.day, text(13.0)) };
-        sizes.push((Piece::Clock, clock.width(canvas) + day));
-        sizes.push((Piece::Alerts, 17.0));
-        let mut x = view.area.right() - 16.0;
-        let mut areas = Vec::new();
-        for (piece, width) in sizes.into_iter().rev() {
-            x -= width;
-            areas.push((piece, Rect::new(x, 0.0, width, view.area.h)));
-            x -= 13.0;
+        // The middle of the next sign.
+        let mut x = clock.x - NEXT + 2.0 - SIGN / 2.0;
+        parts.push((Piece::Sound, around(x, SIGN)));
+        x -= PITCH;
+        if let Some(battery) = state.power.as_ref().and_then(|power| power.battery.as_ref()) {
+            let words = 4.0 + canvas.width(&format!("{}%", battery.percent), plain(10.5, state.dark));
+            parts.push((Piece::Battery, Rect::new(x - SIGN / 2.0 - words, 0.0, SIGN + words, BAR_HEIGHT)));
+            x -= PITCH + words;
         }
-        areas.reverse();
-        areas
+        parts.push((Piece::Network, around(x, SIGN)));
+        x -= PITCH;
+        if let Some(typing) = typing(state) {
+            parts.push((Piece::Typing, around(x, canvas.width(&typing, bold(12.5)).max(SIGN))));
+            x -= PITCH;
+        }
+        x -= 4.0;
+        for icon in state.tray[..tray_room(view.area.w, less).min(state.tray.len())].iter().rev() {
+            parts.push((Piece::Tray(icon.id.clone()), around(x, 16.0)));
+            x -= PITCH;
+        }
+        // The group before begins a little behind the last sign.
+        x += PITCH / 2.0;
+        if state.hides_icons {
+            parts.push((Piece::More, around(x - PITCH / 2.0, 13.0)));
+            x -= PITCH;
+        }
+        x -= NEXT - 6.0;
+        if state.settings.gauges && less < 1 {
+            for piece in GAUGES.into_iter().rev().filter(|piece| gauge(piece, state).is_some()) {
+                parts.push((piece, Rect::new(x - GAUGE + 8.0, 0.0, GAUGE - 10.0, BAR_HEIGHT)));
+                x -= GAUGE;
+            }
+            x -= NEXT - 8.0;
+        }
+        if state.tidying.sharing {
+            let width = 10.0 + 14.0 + 6.0 + canvas.width(words::sharing(), bold(12.0)) + 10.0;
+            parts.push((Piece::Sharing, Rect::new(x - width, 0.0, width, BAR_HEIGHT)));
+        }
+        parts.reverse();
+        parts
     }
 
     /// The programs of this bar.
@@ -297,10 +318,11 @@ impl Bar {
                 let battery = state.power.as_ref().and_then(|power| power.battery.as_ref());
                 battery.map(|battery| (battery.percent, battery.charging)).hash(hash);
             }
+            Piece::Tray(id) => tray(state, id).map(|icon| address_of(&icon.look)).hash(hash),
             Piece::Sound => (state.sounds.muted, self.is_lit(&piece, state)).hash(hash),
             Piece::Clock => {
                 let clock = Clock::of(state);
-                (clock.before, clock.figures.len(), clock.after, clock.day).hash(hash);
+                (clock.before, clock.figures.len(), clock.after, clock.day, self.is_lit(&piece, state)).hash(hash);
             }
             Piece::Alerts => is_quiet(state).hash(hash),
             _ => self.is_lit(&piece, state).hash(hash),
@@ -309,16 +331,19 @@ impl Bar {
     }
 
     /// The ground of a part that is lit or touched.
-    fn ground(spot: &Spot, height: f32) -> Rect {
-        let body = spot.body;
-        if body.h == height {
-            // Parts on the right have no ground of their own until they are touched.
-            Rect::new(body.x - 7.0, (height - 31.0) / 2.0, body.w + 14.0, 31.0)
-        } else if matches!(spot.piece, Piece::App(_) | Piece::Start | Piece::Rest) {
-            body.inset(-4.0, -4.0)
-        } else {
-            body
-        }
+    fn plate(spot: &Spot) -> Rect {
+        let beside = match spot.piece {
+            Piece::App(_) | Piece::Start | Piece::Rest => 3.0,
+            Piece::Clock | Piece::PlayPause => 0.0,
+            Piece::Processor | Piece::Memory | Piece::Graphics => 4.0,
+            _ => 6.0,
+        };
+        Rect::new(spot.body.x - beside, MIDDLE - PLATE / 2.0, spot.body.w + beside * 2.0, PLATE)
+    }
+
+    /// Everything a part may cover.
+    fn whole(spot: &Spot) -> Rect {
+        around(spot.area, Self::plate(spot).inset(-2.0, 0.0))
     }
 
     /// Lays the touch over the part under the pointer. It is a layer, so pointing at the bar paints nothing.
@@ -326,7 +351,7 @@ impl Bar {
         let over = self.over.as_ref().filter(|piece| **piece != Piece::Sharing);
         let spot = over.and_then(|over| self.spots.iter().find(|spot| spot.piece == *over));
         let pressed = over.is_some_and(|over| self.pressed.as_ref().is_some_and(|(pressed, _)| pressed == over));
-        let wanted = spot.map(|spot| (Self::ground(spot, cx.area.h), pressed));
+        let wanted = spot.map(|spot| (Self::plate(spot), pressed));
         let Some(touch) = self.touch.as_ref().filter(|_| wanted != self.touched) else { return };
         if let Some((area, pressed)) = wanted {
             if self.touched.is_none_or(|(known, _)| known != area) {
@@ -346,6 +371,7 @@ impl Bar {
         match piece {
             Piece::Resume => state.is_open(Screen::Resume),
             Piece::Sound => state.is_open(Screen::Sound),
+            Piece::Clock => state.is_open(Screen::Sheet),
             _ => false,
         }
     }
@@ -356,14 +382,10 @@ impl Bar {
         let (spots, rest) = self.lay_out(cx.canvas, &view);
         let differs =
             |one: &Spot, others: &[Spot]| !others.iter().any(|other| other.piece == one.piece && other.look == one.look);
-        let whole = |spot: &Spot| {
-            let area = if spot.area.h < view.area.h { spot.area } else { around(spot.area, spot.body.inset(-9.0, 0.0)) };
-            Rect::new(area.x, 0.0, area.w, view.area.h)
-        };
-        for area in spots.iter().filter(|spot| differs(spot, &self.spots)).map(whole) {
+        for area in spots.iter().filter(|spot| differs(spot, &self.spots)).map(Self::whole) {
             cx.orders.repaint_area(area);
         }
-        for area in self.spots.iter().filter(|spot| differs(spot, &spots)).map(whole) {
+        for area in self.spots.iter().filter(|spot| differs(spot, &spots)).map(Self::whole) {
             cx.orders.repaint_area(area);
         }
         (self.spots, self.rest) = (spots, rest);
@@ -374,8 +396,6 @@ impl Bar {
     fn turn_dials(&mut self, cx: &mut Cx) {
         let Some(mut dials) = self.dials.take() else { return };
         let body = |piece: &Piece| self.spots.iter().find(|spot| spot.piece == *piece).map(|spot| spot.body);
-        let area = cx.area;
-        let top = |size: f32| area.y + (area.h - text(size).line_height()) / 2.0;
         // While somebody watches, the numbers come every second and the rings glide.
         let motion = if self.watching { Motion::new(400, Curve::EVEN) } else { Motion::AT_ONCE };
         for (dial, piece) in dials.gauges.iter_mut().zip(&GAUGES) {
@@ -386,7 +406,14 @@ impl Bar {
                 }
                 continue;
             };
-            let middle = Point { x: body.x + 11.0, y: area.center().y };
+            let warm = gauge.part >= FULL;
+            if warm != dial.warm {
+                cx.stage.above.remove(&dial.ring);
+                dial.ring = cx.stage.ring(Ring { color: if warm { cx.desk.warm } else { cx.desk.accent }, ..RING });
+                cx.stage.above.add(&dial.ring);
+                (dial.warm, dial.shown) = (warm, None);
+            }
+            let middle = Point { x: body.x + 8.5, y: MIDDLE };
             if dial.shown.is_none_or(|(known, _)| known != middle) {
                 dial.ring.move_to(middle, Motion::AT_ONCE);
             }
@@ -396,14 +423,15 @@ impl Bar {
                 dial.ring.fade_to(if gauge.part > 0.0 { 1.0 } else { 0.0 }, Motion::AT_ONCE);
             }
             dial.shown = Some((middle, gauge.part));
-            let x = body.x + 29.0 + cx.canvas.width(&gauge.name, text(12.0));
-            dials.small.show(cx.stage, &mut dial.number, &gauge.number, Point { x, y: top(12.0) });
+            let place = on(LOWER, body.x + 22.0, 0.0, VALUE);
+            dials.small.show(cx.stage, &mut dial.number, &gauge.number, Point { x: place.x, y: place.y });
         }
         match body(&Piece::Clock) {
             Some(body) => {
                 let clock = Clock::of(cx.state);
-                let x = body.x + cx.canvas.width(&clock.before, bold(13.0));
-                dials.large.show(cx.stage, &mut dials.clock, &clock.figures, Point { x, y: top(13.0) });
+                let x = clock.begin(cx.canvas, body) + cx.canvas.width(&clock.before, bold(12.0));
+                let place = on(UPPER, x, 0.0, bold(12.0));
+                dials.large.show(cx.stage, &mut dials.clock, &clock.figures, Point { x: place.x, y: place.y });
             }
             None => dials.clock.hide(),
         }
@@ -440,6 +468,7 @@ impl Bar {
                 let song = state.song.as_ref()?;
                 if song.artist.is_empty() { song.title.clone() } else { format!("{}  {}", song.title, song.artist) }
             }
+            Piece::More => words::hidden_icons().to_owned(),
             Piece::Network if !state.network.name.is_empty() => state.network.name.clone(),
             Piece::Sound => words::volume(state.sounds.volume, state.sounds.muted),
             Piece::Resume | Piece::Sharing | Piece::Clock | Piece::Typing | Piece::Rest => return None,
@@ -465,6 +494,8 @@ impl Bar {
                 }
             }
             (Piece::Sound, Button::Right) => Command::Mute(!cx.state.sounds.muted),
+            (Piece::Tray(id), Button::Left) => Command::Tray(TrayWish::Press(id.clone())),
+            (Piece::Tray(id), Button::Right) => Command::Tray(TrayWish::Menu(id.clone())),
             (_, Button::Right) => Command::Menu(own_menu(cx.state)),
             (_, Button::Middle) => return,
             (Piece::Weather, _) if cx.state.settings.city.is_none() => Command::Menu(city_menu(cx.state)),
@@ -478,7 +509,7 @@ impl Bar {
             (Piece::Start, _) => Command::Toggle(Screen::Find, Part::Usual),
             (Piece::Rest, _) => Command::Menu(self.rest_menu(cx.state)),
             (Piece::Sharing, _) => Command::Share(false),
-            (Piece::More, _) => Command::Menu(own_menu(cx.state)),
+            (Piece::More, _) => Command::Tray(TrayWish::Hidden),
             (Piece::Network, _) => Command::NetworkSettings,
             (Piece::Sound, _) => Command::Toggle(Screen::Sound, Part::Usual),
             (Piece::Clock, _) => sheet(Part::Usual),
@@ -516,7 +547,7 @@ impl Bar {
             Piece::Song => return state.song.as_ref().map_or(String::new(), |song| song.title.clone()),
             Piece::App(key) => return state.app(key).map_or(String::new(), |app| app.name.clone()),
             Piece::Processor | Piece::Memory | Piece::Graphics => {
-                return gauge(piece, state).map_or(String::new(), |gauge| gauge.name + &gauge.number);
+                return gauge(piece, state).map_or(String::new(), |gauge| format!("{} {}", gauge.name, gauge.number));
             }
             Piece::Clock => {
                 return format!("{} {}", words::clock(state.now.minute), words::day_short(state.now.date));
@@ -532,7 +563,9 @@ impl Bar {
             Piece::Clips => words::clipboard(),
             Piece::Capture => words::capture(),
             Piece::Start => words::start(),
-            Piece::Rest | Piece::More => words::menu(),
+            Piece::Tray(id) => return tray(state, id).map_or(String::new(), |icon| icon.name.clone()),
+            Piece::Rest => words::menu(),
+            Piece::More => words::hidden_icons(),
             Piece::Sharing => words::sharing(),
             Piece::Typing => words::typing(),
             Piece::Network => words::network(),
@@ -545,121 +578,135 @@ impl Bar {
     fn paint_spot(&self, canvas: &mut Canvas, spot: &Spot, view: &View) {
         let (state, desk, body) = (view.state, view.desk, spot.body);
         if self.is_lit(&spot.piece, state) {
-            canvas.round(Self::ground(spot, view.area.h), ROW_RADIUS, desk.band);
+            canvas.round(Self::plate(spot), PLATE_RADIUS, desk.theme.open);
         }
-        let middle = view.area.center().y;
-        let square = |x: f32, side: f32| Rect::new(x, middle - side / 2.0, side, side);
-        let line = |x: f32, width: f32| Rect::new(x, view.area.y, width + 3.0, view.area.h);
-        let inside = Rect::new(body.x + 10.0, body.y, body.w - 20.0, body.h);
+        // Words in one line that begin here and end with the part.
+        let line = |x: f32| Rect::new(x, 0.0, body.right() - x + 3.0, BAR_HEIGHT);
+        let first = body.x + SIGN / 2.0;
         match &spot.piece {
             Piece::Weather => {
                 let icon = state.weather.as_ref().map_or(Icon::Sunny, |weather| weather.now.sky.icon());
-                sign(canvas, icon, square(inside.x, 18.0), desk.ink);
+                sign(canvas, icon, body.x + 9.0, 18.0, desk.ink);
+                let x = body.x + 24.0;
                 let (degrees, name) = weather_words(state);
-                let mut x = inside.x + 26.0;
-                if let Some(degrees) = degrees {
-                    let width = canvas.width(&degrees, bold(13.0));
-                    canvas.text(&degrees, line(x, width), bold(13.0), desk.ink);
-                    x += width + 8.0;
-                }
-                canvas.text(&name, line(x, inside.right() - x), text(13.0), desk.ink_soft);
+                let Some(degrees) = degrees else {
+                    canvas.text(&name, line(x), bold(12.0), desk.ink);
+                    return;
+                };
+                let small = plain(10.0, state.dark);
+                canvas.text(&degrees, on(UPPER, x, 40.0, bold(11.5)), bold(11.5), desk.ink);
+                canvas.text(&name, on(LOWER, x, body.right() - x + 3.0, small), small, desk.ink_soft);
             }
             Piece::Song => {
                 let Some(song) = &state.song else { return };
-                let cover = square(inside.x, 24.0);
+                let cover = Rect::new(body.x, MIDDLE - COVER / 2.0, COVER, COVER);
                 match &song.cover {
                     Some(picture) => canvas.picture(picture, cover, 5.0, 1.0),
                     None => {
                         canvas.round(cover, 5.0, desk.fill_strong);
-                        sign(canvas, Icon::Note, cover.inset(4.5, 4.5), desk.ink);
+                        sign(canvas, Icon::Note, cover.center().x, 14.0, desk.ink);
                     }
                 }
-                let x = cover.right() + 8.0;
-                if inside.right() > x {
-                    canvas.text(&song.title, line(x, inside.right() - x), bold(13.0), desk.ink);
+                if body.w > COVER {
+                    canvas.text(&song.title, line(cover.right() + 6.0), bold(12.0), desk.ink);
                 }
             }
             Piece::PlayPause => {
                 let playing = state.song.as_ref().is_some_and(|song| song.playing);
-                sign(canvas, if playing { Icon::Pause } else { Icon::Play }, square(inside.x, 15.0), desk.ink);
+                sign(canvas, if playing { Icon::Pause } else { Icon::PlayFull }, body.center().x, 14.0, desk.ink);
             }
             Piece::Resume => {
-                sign(canvas, Icon::Flow, square(inside.x, 17.0), desk.ink);
-                let x = inside.x + 25.0;
-                if inside.right() > x {
-                    canvas.text(words::resume(), line(x, inside.right() - x), bold(13.0), desk.ink);
+                sign(canvas, Icon::Flow, first, SIGN, desk.ink);
+                if body.w > SIGN {
+                    canvas.text(words::resume(), line(body.x + SIGN + 5.0), bold(12.0), desk.ink);
                 }
             }
-            Piece::Notes => sign(canvas, Icon::Edit, square(inside.x, 17.0), desk.ink),
-            Piece::Clips => sign(canvas, Icon::Clipboard, square(inside.x, 17.0), desk.ink),
-            Piece::Capture => sign(canvas, Icon::Capture, square(inside.x, 17.0), desk.ink),
+            Piece::Notes => sign(canvas, Icon::Edit, first, SIGN, desk.ink),
+            Piece::Clips => sign(canvas, Icon::Clipboard, first, SIGN, desk.ink),
+            Piece::Capture => sign(canvas, Icon::Capture, first, SIGN, desk.ink),
             Piece::Start => canvas.emblem(if state.dark { Emblem::MarkDusk } else { Emblem::Mark }, body, 1.0),
             Piece::App(key) => {
                 let Some(app) = state.app(key) else { return };
                 if app.is_trellis() {
-                    canvas.emblem(Emblem::Folder(Tone::Jade), body.inset(-0.5, -0.5), 1.0);
+                    canvas.emblem(Emblem::Folder(Tone::Jade), body, 1.0);
                 } else if let Some(icon) = &app.icon {
                     canvas.picture(icon, body, 0.0, 1.0);
                 } else {
-                    canvas.round(body, 7.0, desk.fill_strong);
+                    canvas.round(body, 6.0, desk.fill_strong);
                     let first = app.name.chars().next().map(|letter| letter.to_uppercase().to_string()).unwrap_or_default();
-                    canvas.text(&first, body, bold(13.0).aligned(Align::Center), desk.ink_soft);
+                    canvas.text(&first, body, bold(12.0).aligned(Align::Center), desk.ink_soft);
                 }
                 if !app.windows.is_empty() {
-                    let width = if app.is_active() { 17.0 } else { 9.0 };
-                    let mark = Rect::new(body.center().x - width / 2.0, body.bottom() + 3.0, width, 3.0);
-                    canvas.round(mark, 1.5, if app.wants_attention() { desk.warm } else { desk.accent });
+                    let calls = app.wants_attention();
+                    let width = if calls || app.is_active() { 12.0 } else { 5.0 };
+                    let mark = Rect::new(body.center().x - width / 2.0, 32.0, width, 2.5);
+                    canvas.round(mark, 1.25, if calls { desk.warm } else { desk.accent });
                 }
             }
             Piece::Rest => {
-                sign(canvas, if view.room.at_bottom { Icon::Up } else { Icon::Down }, body.inset(6.0, 6.0), desk.ink_soft)
+                let icon = if view.room.at_bottom { Icon::Up } else { Icon::Down };
+                sign(canvas, icon, body.center().x, SIGN, desk.ink_soft);
             }
             Piece::Sharing => {
-                let chip = Rect::new(body.x, middle - 14.0, body.w, 28.0);
-                canvas.round(chip, 7.0, desk.chosen);
-                sign(canvas, Icon::Computer, square(chip.x + 11.0, 15.0), desk.chosen_ink);
-                canvas.text(words::sharing(), line(chip.x + 33.0, chip.w - 41.0), bold(13.0), desk.chosen_ink);
+                canvas.round(Rect::new(body.x, 7.0, body.w, 26.0), PLATE_RADIUS, desk.chosen);
+                sign(canvas, Icon::Computer, body.x + 17.0, 14.0, desk.chosen_ink);
+                canvas.text(words::sharing(), line(body.x + 30.0), bold(12.0), desk.chosen_ink);
             }
             Piece::Processor | Piece::Memory | Piece::Graphics => {
                 // The rest of it moves, see [Dials].
                 let Some(gauge) = gauge(&spot.piece, state) else { return };
-                canvas.gauge(Point { x: body.x + 11.0, y: middle }, 0.0, desk);
-                canvas.text(&gauge.name, line(body.x + 29.0, body.w - 29.0), text(12.0), desk.ink_soft);
+                let track = desk.ink.alpha(if state.dark { 0.17 } else { 0.13 });
+                canvas.ring(Point { x: body.x + 8.5, y: MIDDLE }, RING.radius, RING.width, 0.0, track, desk.accent);
+                let name = plain(9.0, state.dark);
+                canvas.text(gauge.name, on(UPPER - 0.9, body.x + 22.0, 34.0, name), name, desk.ink_soft);
             }
             Piece::More => {
-                sign(canvas, if view.room.at_bottom { Icon::Down } else { Icon::Up }, square(body.x, 13.0), desk.ink_soft)
+                let icon = if view.room.at_bottom { Icon::Up } else { Icon::Down };
+                sign(canvas, icon, body.center().x, 13.0, desk.ink_soft);
             }
+            Piece::Tray(id) => match tray(state, id).map(|icon| (&icon.look, icon.plain)) {
+                Some((Look::Picture(picture), plain)) => {
+                    // Exactly on the pixels, because the picture has just as many.
+                    let area = Rect::new(canvas.snap(body.x), canvas.snap(MIDDLE - 8.0), 16.0, 16.0);
+                    if plain {
+                        canvas.stencil(picture, area, desk.ink);
+                    } else {
+                        canvas.picture(picture, area, 0.0, 1.0);
+                    }
+                }
+                Some((Look::Icon(icon), _)) => sign(canvas, *icon, body.center().x, 16.0, desk.ink_soft),
+                None => {}
+            },
             Piece::Typing => {
                 let words = typing(state).unwrap_or_default();
-                canvas.text(&words, line(body.x, body.w), bold(13.0), desk.ink);
+                canvas.text(&words, body.inset(-3.0, 0.0), bold(12.5).aligned(Align::Center), desk.ink);
             }
-            Piece::Network => sign(canvas, network(state), square(body.x, 17.0), desk.ink),
+            Piece::Network => sign(canvas, network(state), first, SIGN, desk.ink),
             Piece::Battery => {
                 let Some(battery) = state.power.as_ref().and_then(|power| power.battery.as_ref()) else { return };
                 let low = battery.percent <= 15 && !battery.charging;
-                sign(canvas, Icon::Battery, square(body.x, 17.0), if low { desk.warm } else { desk.ink });
+                sign(canvas, Icon::Battery, first, SIGN, if low { desk.warm } else { desk.ink });
                 let words = format!("{}%", battery.percent);
-                canvas.text(&words, line(body.x + 22.0, body.w - 22.0), text(12.0), desk.ink_soft);
+                canvas.text(&words, line(body.x + SIGN + 4.0), plain(10.5, state.dark), desk.ink_soft);
             }
             Piece::Sound => {
                 let icon = if state.sounds.muted { Icon::SpeakerOff } else { Icon::Speaker };
-                sign(canvas, icon, square(body.x, 17.0), desk.ink);
+                sign(canvas, icon, first, SIGN, desk.ink);
             }
             Piece::Clock => {
                 let clock = Clock::of(state);
-                let width = clock.width(canvas);
-                let after = canvas.width(&clock.after, bold(13.0));
-                canvas.text(&clock.before, line(body.x, width), bold(13.0), desk.ink);
-                canvas.text(&clock.after, line(body.x + width - after, after), bold(13.0), desk.ink);
-                let x = body.x + width + DAY_GAP;
-                if body.right() > x {
-                    canvas.text(&clock.day, line(x, body.right() - x), text(13.0), desk.ink_soft);
-                }
+                let (x, large, small) = (clock.begin(canvas, body), bold(12.0), plain(10.5, state.dark));
+                let after = x + canvas.width(&clock.before, large) + canvas.width(&clock.figures, large);
+                canvas.text(&clock.before, on(UPPER, x, CLOCK, large), large, desk.ink);
+                canvas.text(&clock.after, on(UPPER, after, CLOCK, large), large, desk.ink);
+                canvas.text(
+                    &clock.day,
+                    on(LOWER, body.x, body.w, small.aligned(Align::Center)),
+                    small.aligned(Align::Center),
+                    desk.ink_soft,
+                );
             }
-            Piece::Alerts => {
-                let icon = if is_quiet(state) { Icon::BellOff } else { Icon::Bell };
-                sign(canvas, icon, square(body.x, 17.0), desk.ink);
-            }
+            Piece::Alerts => sign(canvas, if is_quiet(state) { Icon::BellOff } else { Icon::Bell }, first, SIGN, desk.ink),
         }
     }
 }
@@ -679,19 +726,19 @@ impl Panel for Bar {
 
     fn layers(&mut self, cx: &mut Cx) {
         self.spots.clear();
-        let touch = cx.stage.plate(ICON, ICON, ROW_RADIUS, cx.desk.fill_strong);
+        let touch = cx.stage.plate(PLATE, PLATE, PLATE_RADIUS, cx.desk.fill_strong);
         touch.fade_to(0.0, Motion::AT_ONCE);
         cx.stage.above.add(&touch);
         (self.touch, self.touched) = (Some(touch), None);
         let (stage, desk) = (cx.stage, cx.desk);
-        let small = Figures::new(stage, cx.canvas, text(12.0), desk.ink_soft);
-        let large = Figures::new(stage, cx.canvas, bold(13.0), desk.ink);
+        let small = Figures::new(stage, cx.canvas, VALUE, desk.ink);
+        let large = Figures::new(stage, cx.canvas, bold(12.0), desk.ink);
         let dial = |_: &Piece| {
-            let (ring, number) = (stage.ring(Ring::new(8.0, 3.0, desk.accent)), small.number(stage));
+            let (ring, number) = (stage.ring(Ring { color: desk.accent, ..RING }), small.number(stage));
             ring.fade_to(0.0, Motion::AT_ONCE);
             stage.above.add(&ring);
             stage.above.add(number.layer());
-            Dial { ring, number, shown: None }
+            Dial { ring, warm: false, number, shown: None }
         };
         let gauges = if self.slim { Vec::new() } else { GAUGES.iter().map(dial).collect() };
         let clock = large.number(stage);
@@ -717,6 +764,7 @@ impl Panel for Bar {
             | What::Power
             | What::Input
             | What::Load
+            | What::Tray
             | What::Quiet
             | What::Weather
             | What::Tidying => self.settle(cx),
@@ -735,7 +783,7 @@ impl Panel for Bar {
         if self.spots.is_empty() {
             (self.spots, self.rest) = self.lay_out(canvas, view);
         }
-        for spot in self.spots.iter().filter(|spot| !spot.area.inset(-9.0, 0.0).overlap(area).is_empty()) {
+        for spot in self.spots.iter().filter(|spot| !Self::whole(spot).overlap(area).is_empty()) {
             self.paint_spot(canvas, spot, view);
         }
     }
@@ -760,6 +808,9 @@ impl Panel for Bar {
                     pressed.filter(|(piece, first)| *first == button && !self.moved && self.over.as_ref() == Some(piece))
                 {
                     self.click(&piece, button, cx);
+                } else if button == Button::Right && self.over.is_none() {
+                    cx.orders.from(Rect::new(at.x, 0.0, 0.0, BAR_HEIGHT));
+                    cx.send(Command::Menu(own_menu(cx.state)));
                 }
             }
             Pointer::Wheel(at, notches) if matches!(self.piece_at(at), Some(Piece::Sound)) => {
@@ -824,6 +875,77 @@ fn address<T: ?Sized>(shared: &Arc<T>) -> usize {
     Arc::as_ptr(shared).cast::<()>() as usize
 }
 
+/// Something else to compare a picture by than its pixels.
+fn address_of(look: &Look) -> usize {
+    match look {
+        Look::Icon(icon) => *icon as usize,
+        Look::Picture(picture) => address(picture),
+    }
+}
+
+fn tray<'a>(state: &'a State, id: &str) -> Option<&'a TrayIcon> {
+    state.tray.iter().find(|icon| icon.id == id)
+}
+
+/// How many icons of other programs are shown. The others are reached with the sign beside them.
+fn tray_room(width: f32, less: usize) -> usize {
+    match width {
+        _ if less >= 2 => 0,
+        ..1280.0 => 0,
+        ..1600.0 => 4,
+        _ => 6,
+    }
+}
+
+/// Weather, music and the four tools. Without a song its place is free.
+fn left(canvas: &mut Canvas, state: &State, less: usize) -> Vec<(Piece, Rect)> {
+    let weather = match weather_words(state) {
+        (Some(degrees), name) => {
+            let name = canvas.width(&name, plain(10.0, state.dark)).min(WEATHER);
+            canvas.width(&degrees, bold(11.5)).max(name)
+        }
+        (None, name) => canvas.width(&name, bold(12.0)),
+    };
+    // Each with its width and the space behind it.
+    let mut sizes = vec![(Piece::Weather, 24.0 + weather, APART)];
+    if let Some(song) = &state.song {
+        let title = if less >= LEAST { 0.0 } else { 6.0 + canvas.width(&song.title, bold(12.0)).min(TITLE) };
+        // The slot of the sign has room at both sides already.
+        sizes.extend([(Piece::Song, COVER + title, 4.0), (Piece::PlayPause, PLAY, APART - 4.0)]);
+    }
+    let sign = PITCH - SIGN;
+    sizes.push(match less {
+        ..2 => (Piece::Resume, SIGN + 5.0 + canvas.width(words::resume(), bold(12.0)), APART),
+        _ => (Piece::Resume, SIGN, sign),
+    });
+    sizes.extend([Piece::Notes, Piece::Clips, Piece::Capture].map(|piece| (piece, SIGN, sign)));
+    let mut x = EDGE;
+    let place = |(piece, width, behind): (Piece, f32, f32)| {
+        let body = Rect::new(x, 0.0, width, BAR_HEIGHT);
+        x += width + behind;
+        (piece, body)
+    };
+    sizes.into_iter().map(place).collect()
+}
+
+const fn bold(size: f32) -> Style {
+    Style::new(size, Weight::Bold).tabular()
+}
+
+/// The numbers of the gauges.
+const VALUE: Style = Style::new(10.5, Weight::Semibold).tabular();
+
+/// The box of a text that stands on this line.
+fn on(line: f32, x: f32, width: f32, style: Style) -> Rect {
+    Rect::new(x, line - style.size * 1.05, width, style.line_height())
+}
+
+/// A sign in the middle of the bar. Small ones keep a line that can be seen.
+fn sign(canvas: &mut Canvas, icon: Icon, middle: f32, side: f32, color: Color) {
+    let width = if icon == Icon::Pause { side * 0.125 } else { (side * 0.078).max(1.2) };
+    canvas.icon(icon, Rect::new(middle - side / 2.0, MIDDLE - side / 2.0, side, side), width, color);
+}
+
 /// 7° and 서울 맑음, or only a word when there is no weather.
 fn weather_words(state: &State) -> (Option<String>, String) {
     match &state.weather {
@@ -855,9 +977,10 @@ impl Clock {
         }
     }
 
-    /// Without the day.
-    fn width(&self, canvas: &mut Canvas) -> f32 {
-        [&self.before, &self.figures, &self.after].map(|text| canvas.width(text, bold(13.0))).iter().sum()
+    /// Where the time begins, so that it stands in the middle.
+    fn begin(&self, canvas: &mut Canvas, body: Rect) -> f32 {
+        let width: f32 = [&self.before, &self.figures, &self.after].map(|text| canvas.width(text, bold(12.0))).iter().sum();
+        body.x + (body.w - width) / 2.0
     }
 }
 
@@ -865,16 +988,8 @@ impl Clock {
 struct Gauge {
     /// How full it is.
     part: f32,
-    /// With the space behind it.
-    name: String,
+    name: &'static str,
     number: String,
-}
-
-impl Gauge {
-    /// The widest number of this length. One figure takes the room of two, so that the parts beside it stand still.
-    fn room(&self) -> &str {
-        if self.number.chars().count() < 3 { "00" } else { &self.number }
-    }
 }
 
 fn gauge(piece: &Piece, state: &State) -> Option<Gauge> {
@@ -887,8 +1002,8 @@ fn gauge(piece: &Piece, state: &State) -> Option<Gauge> {
         _ => (words::graphics(), load.and_then(|load| load.graphics)),
     };
     let part = part.map(words::percent);
-    let number = part.map_or("–".to_owned(), |percent| percent.to_string());
-    Some(Gauge { part: part.unwrap_or(0) as f32 / 100.0, name: format!("{name} "), number })
+    let number = part.map_or("–".to_owned(), |percent| format!("{percent}%"));
+    Some(Gauge { part: part.unwrap_or(0) as f32 / 100.0, name, number })
 }
 
 /// 가 or A, and for languages without the two states their short name.
@@ -984,4 +1099,106 @@ fn city_menu(state: &State) -> Menu {
     }
     items.push(Entry::note(words::weather_source()));
     Menu { items }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::demo;
+    use crate::shown::Shown;
+    use trellis_words::Language;
+    use tsuta_shell::system::power::{Battery, PowerState};
+    use tsuta_ui::graphics::Device;
+    use tsuta_ui::layers::Stage;
+
+    /// A bar over a screen of this width, and what it wants after these steps of the pointer.
+    fn shown(state: &State, width: f32, slim: bool, canvas: &mut Canvas) -> Shown {
+        let screen = Rect::new(0.0, 0.0, width, 900.0);
+        let bar = Rect { h: BAR_HEIGHT, ..screen };
+        let room = Room { screen, work: screen, bar, monitor: 1, ..Room::default() };
+        let stage = Stage::without_window(&canvas.device, 1.0);
+        let mut shown = Shown::new(None, Box::new(Bar::new(slim)), stage, room, 1.0, Part::Usual);
+        shown.place(state, canvas);
+        shown.layers(state, canvas);
+        shown
+    }
+
+    fn laid_out(state: &State, width: f32, slim: bool, canvas: &mut Canvas) -> (Vec<Spot>, Vec<String>) {
+        let shown = shown(state, width, slim, canvas);
+        Bar::new(slim).lay_out(canvas, &shown.view(state))
+    }
+
+    #[test]
+    fn parts_never_touch_and_leave_no_dead_corner() {
+        let _turn = words::speak(Language::Korean);
+        let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
+        let mut state = demo::state(false);
+        for busy in [false, true] {
+            if busy {
+                state.tidying.sharing = true;
+                let battery = Battery { percent: 100, charging: true, left: None };
+                state.power = Some(PowerState { battery: Some(battery), plugged: true, saving: false, screen_on: true });
+            }
+            for width in [800.0, 1080.0, 1280.0, 1440.0, 1600.0, 1920.0, 2560.0, 3840.0] {
+                for slim in [false, true] {
+                    let (spots, rest) = laid_out(&state, width, slim, &mut canvas);
+                    for pair in spots.windows(2) {
+                        assert!(pair[0].body.right() < pair[1].body.x, "{width} {:?} {:?}", pair[0].piece, pair[1].piece);
+                        assert!(pair[0].area.right() <= pair[1].area.x + 0.01, "{width} {:?}", pair[0].piece);
+                    }
+                    assert_eq!((spots[0].area.x, spots.last().unwrap().area.right()), (0.0, width));
+                    let seen = spots.iter().filter(|spot| matches!(spot.piece, Piece::App(_))).count();
+                    if !slim {
+                        assert_eq!(seen + rest.len(), state.apps.len());
+                        assert!(width < 1280.0 || busy || rest.is_empty(), "{width}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_programs_stand_in_the_middle() {
+        let _turn = words::speak(Language::Korean);
+        let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
+        for width in [1600.0, 1920.0, 2560.0] {
+            let (spots, _) = laid_out(&demo::state(true), width, false, &mut canvas);
+            let place = |piece: &dyn Fn(&Piece) -> bool| {
+                let found = spots.iter().filter(|spot| piece(&spot.piece));
+                found.map(|spot| spot.body).collect::<Vec<Rect>>()
+            };
+            let start = place(&|piece| *piece == Piece::Start)[0];
+            let apps = place(&|piece| matches!(piece, Piece::App(_)));
+            assert!(((start.x + apps.last().unwrap().right()) / 2.0 - width / 2.0).abs() <= 1.0);
+            assert_eq!((apps[0].x - start.x, apps[1].x - apps[0].x), (START_PITCH, APP_PITCH.1));
+            assert_eq!(place(&|piece| matches!(piece, Piece::Tray(_))).len(), 6);
+        }
+    }
+
+    #[test]
+    fn icons_of_other_programs_are_pressed_and_an_empty_place_has_the_menu() {
+        let _turn = words::speak(Language::Korean);
+        let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
+        let mut state = demo::state(false);
+        let (spots, _) = laid_out(&state, 1920.0, false, &mut canvas);
+        let middle = |piece: Piece| spots.iter().find(|spot| spot.piece == piece).unwrap().body.center();
+        let id = state.tray[0].id.clone();
+        let mut shown = shown(&state, 1920.0, false, &mut canvas);
+        let mut press = |at: Point, button| {
+            shown.pointer(&state, &mut canvas, Pointer::Down(at, button, 1), Mods::default());
+            shown.pointer(&state, &mut canvas, Pointer::Up(at, button), Mods::default());
+            let commands = std::mem::take(&mut shown.orders.commands).into_iter();
+            commands.filter(|command| !matches!(command, Command::Hint(_) | Command::WatchLoad(_))).collect::<Vec<_>>()
+        };
+        let at = middle(Piece::Tray(id.clone()));
+        assert!(matches!(&press(at, Button::Left)[..], [Command::Tray(TrayWish::Press(pressed))] if *pressed == id));
+        assert!(matches!(&press(at, Button::Right)[..], [Command::Tray(TrayWish::Menu(pressed))] if *pressed == id));
+        let arrow = middle(Piece::More);
+        assert!(matches!(&press(arrow, Button::Left)[..], [Command::Tray(TrayWish::Hidden)]));
+        assert!(matches!(&press(Point { x: 600.0, y: 20.0 }, Button::Right)[..], [Command::Menu(_)]));
+        assert!(press(Point { x: 600.0, y: 20.0 }, Button::Left).is_empty());
+        state.hides_icons = false;
+        let (spots, _) = laid_out(&state, 1920.0, false, &mut canvas);
+        assert!(spots.iter().all(|spot| spot.piece != Piece::More));
+    }
 }

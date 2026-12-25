@@ -1,7 +1,9 @@
 //! The monitors as they are now, in their own pixels.
 
 use crate::Rect;
+use crate::pump::lock;
 use serde::{Deserialize, Serialize};
+use std::sync::Mutex;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::HiDpi::*;
@@ -43,6 +45,26 @@ impl Drop for TruePixels {
     }
 }
 
+/// Strips at the upper or lower edge that a bar of our own takes without telling Windows.
+static OWN_STRIPS: Mutex<Vec<Rect>> = Mutex::new(Vec::new());
+
+/// From now on [monitors] leaves these strips out of the free area, so that no window is laid under a bar that Windows
+/// reserves nothing for.
+pub fn leave_out(strips: Vec<Rect>) {
+    *lock(&OWN_STRIPS) = strips;
+}
+
+fn without(work: Rect, strips: &[Rect]) -> Rect {
+    strips.iter().fold(work, |mut work, strip| {
+        if work.contains(strip) && strip.top == work.top {
+            work.top = strip.bottom;
+        } else if work.contains(strip) && strip.bottom == work.bottom {
+            work.bottom = strip.top;
+        }
+        work
+    })
+}
+
 /// All monitors, the primary one first and the others from left to right.
 pub fn monitors() -> Vec<Monitor> {
     let _pixels = TruePixels::new();
@@ -52,6 +74,10 @@ pub fn monitors() -> Vec<Monitor> {
         let _ = EnumDisplayMonitors(None, None, Some(collect), place);
     }
     let mut found: Vec<Monitor> = handles.into_iter().filter_map(read).collect();
+    let strips = lock(&OWN_STRIPS).clone();
+    for monitor in &mut found {
+        monitor.work = without(monitor.work, &strips);
+    }
     found.sort_by_key(|monitor| (!monitor.primary, monitor.area.left, monitor.area.top));
     found
 }
@@ -139,6 +165,18 @@ mod tests {
             same_monitor(&all, &monitor("c", 9000, false)).unwrap().name,
             "a"
         );
+    }
+
+    #[test]
+    fn a_strip_of_our_own_is_not_free() {
+        let work = Rect::new(1920, 0, 1920, 1040);
+        let (above, below) = (
+            Rect::new(1920, 0, 1920, 40),
+            Rect::new(1920, 1000, 1920, 40),
+        );
+        assert_eq!(without(work, &[above]), Rect::new(1920, 40, 1920, 1000));
+        assert_eq!(without(work, &[below]), Rect::new(1920, 0, 1920, 1000));
+        assert_eq!(without(work, &[Rect::new(0, 0, 1920, 40)]), work);
     }
 
     #[test]

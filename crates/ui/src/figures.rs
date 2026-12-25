@@ -6,7 +6,7 @@ use crate::geometry::{Color, Point, Rect};
 use crate::layers::{Layer, Motion, Stage};
 
 /// Everything a number is written with.
-const LETTERS: [char; 12] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', ':', '–'];
+const LETTERS: [char; 13] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', ':', '–', '%'];
 /// Letters begin between two pixels, so each is painted at so many places within one.
 const PHASES: usize = 4;
 
@@ -167,6 +167,7 @@ mod tests {
         figures.show(&stage, &mut number, "9", at);
         assert_eq!(cells(&number).len(), 1);
         assert_eq!(figures.width("88"), figures.width("11"));
-        assert_eq!(figures.width("8%"), figures.width("8"));
+        assert!(figures.width("8%") > figures.width("8"));
+        assert_eq!(figures.width("8x"), figures.width("8"));
     }
 }

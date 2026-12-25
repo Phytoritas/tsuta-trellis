@@ -235,6 +235,10 @@ impl Drop for Bitmap {
     }
 }
 pub(crate) fn shell(path: &Path, edge: u32, icon: bool, cached: bool) -> Option<Picture> {
+    crate::host::shell_apart(path, edge, icon, cached)
+        .unwrap_or_else(|| shell_here(path, edge, icon, cached))
+}
+pub(crate) fn shell_here(path: &Path, edge: u32, icon: bool, cached: bool) -> Option<Picture> {
     let path = shell_path(path);
     let side = edge.clamp(1, 4096) as i32;
     let mut flags = if icon {

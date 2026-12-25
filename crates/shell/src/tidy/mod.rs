@@ -25,8 +25,13 @@ const UNDO_STEPS: usize = 20;
 
 #[derive(Clone, Debug)]
 pub enum TidyChange {
-    /// The windows went to their places. Those that Windows did not let us move are named.
-    Arranged { refused: Vec<WindowId> },
+    /// The windows went to their places, except those that Windows did not let us move and those that are gone.
+    Arranged {
+        refused: Vec<WindowId>,
+        gone: Vec<WindowId>,
+        /// How many arrangements can be taken back now.
+        left: usize,
+    },
     /// The last arrangement was taken back. Tells how many are left to take back.
     Undone { left: usize },
     /// How the window stands now. Unchanged when Windows did not allow it.
@@ -89,10 +94,9 @@ impl Tidy {
                 .copied()
                 .zip(frames)
                 .collect::<Vec<_>>();
-            let (known, refused) = move_all(&places, &monitor);
+            let moved = move_all(&places, &monitor);
             stack(&order.windows);
-            remember(&before, known);
-            sink(Event::Tidy(TidyChange::Arranged { refused }));
+            sink(Event::Tidy(moved.remembered(&before)));
         });
     }
 
@@ -103,9 +107,8 @@ impl Tidy {
             let Some(monitor) = monitors().into_iter().find(|one| one.handle == monitor) else {
                 return;
             };
-            let (known, refused) = move_all(&[(window, frame)], &monitor);
-            remember(&before, known);
-            sink(Event::Tidy(TidyChange::Arranged { refused }));
+            let moved = move_all(&[(window, frame)], &monitor);
+            sink(Event::Tidy(moved.remembered(&before)));
         });
     }
 
@@ -202,17 +205,43 @@ fn target(order: &Order) -> Option<(Monitor, Vec<Rect>)> {
     Some((monitor, frames))
 }
 
-/// Returns where the moved windows were, and the windows that did not move.
-fn move_all(places: &[(WindowId, Rect)], monitor: &Monitor) -> (Vec<Before>, Vec<WindowId>) {
-    let (mut known, mut refused) = (Vec::new(), Vec::new());
+struct Moved {
+    /// Where the windows were that moved.
+    before: Vec<Before>,
+    refused: Vec<WindowId>,
+    gone: Vec<WindowId>,
+}
+
+impl Moved {
+    fn remembered(self, steps: &Mutex<Vec<Vec<Before>>>) -> TidyChange {
+        let left = remember(steps, self.before);
+        TidyChange::Arranged {
+            refused: self.refused,
+            gone: self.gone,
+            left,
+        }
+    }
+}
+
+fn move_all(places: &[(WindowId, Rect)], monitor: &Monitor) -> Moved {
+    let mut moved = Moved {
+        before: Vec::new(),
+        refused: Vec::new(),
+        gone: Vec::new(),
+    };
     for &(window, frame) in places {
         let before = Before::of(window);
         match (before, put(window, frame, monitor)) {
-            (Some(before), Ok(())) => known.push(before),
-            _ => refused.push(window),
+            (Some(before), Ok(())) => moved.before.push(before),
+            _ if exists(window) => moved.refused.push(window),
+            _ => moved.gone.push(window),
         }
     }
-    (known, refused)
+    moved
+}
+
+pub(crate) fn exists(window: WindowId) -> bool {
+    unsafe { IsWindow(Some(window.handle())) }.as_bool()
 }
 
 /// The first window comes to the front of the others, without taking the keyboard.
@@ -222,15 +251,16 @@ fn stack(windows: &[WindowId]) {
     }
 }
 
-fn remember(before: &Mutex<Vec<Vec<Before>>>, step: Vec<Before>) {
-    if step.is_empty() {
-        return;
-    }
+/// Returns how many steps can be taken back.
+fn remember(before: &Mutex<Vec<Vec<Before>>>, step: Vec<Before>) -> usize {
     let mut steps = lock(before);
-    if steps.len() == UNDO_STEPS {
-        steps.remove(0);
+    if !step.is_empty() {
+        if steps.len() == UNDO_STEPS {
+            steps.remove(0);
+        }
+        steps.push(step);
     }
-    steps.push(step);
+    steps.len()
 }
 
 fn set_on_top(window: WindowId, on: bool) -> Result<()> {

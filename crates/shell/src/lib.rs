@@ -21,7 +21,7 @@ pub mod workspace;
 
 pub use geometry::{Rect, WindowId, pixels};
 pub use mailbox::Mailbox;
-pub use monitors::{Monitor, monitors, same_monitor};
+pub use monitors::{Monitor, leave_out, monitors, same_monitor};
 pub use picture::Picture;
 pub use services::{Options, Service, Shell};
 
@@ -47,6 +47,7 @@ pub enum Event {
     /// The whole history, newest first.
     Clipboard(Arc<[system::clipboard::Clip]>),
     Quiet(system::quiet::Quiet),
+    Tray(system::tray::TrayState),
     /// A file arrived completely in the folder for downloads.
     Received(workspace::downloads::Received),
     /// A piece of the day was recorded.

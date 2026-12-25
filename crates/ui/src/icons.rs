@@ -34,6 +34,8 @@ pub enum Icon {
     Close,
     Pause,
     Play,
+    /// The same as a solid shape.
+    PlayFull,
     Page,
     TextLines,
     Sheet,
@@ -195,6 +197,9 @@ pub fn shape(icon: Icon) -> (&'static str, bool) {
         Close => ("M6.6 6.6 L17.4 17.4 M17.4 6.6 L6.6 17.4", false),
         Pause => ("M8.8 6 V18 M15.2 6 V18", false),
         Play => ("M8.5 5.8 L18 12 L8.5 18.2 Z", false),
+        PlayFull => {
+            ("M7.6 6 C7.6 5 8.7 4.4 9.6 4.9 L18.6 10.9 C19.4 11.4 19.4 12.6 18.6 13.1 L9.6 19.1 C8.7 19.6 7.6 19 7.6 18 Z", true)
+        }
         Page => ("M7 3.5 H17 A2 2 0 0 1 19 5.5 V18.5 A2 2 0 0 1 17 20.5 H7 A2 2 0 0 1 5 18.5 V5.5 A2 2 0 0 1 7 3.5 Z", false),
         TextLines => ("M8.4 8.4 H15.6 M8.4 12 H15.6 M8.4 15.6 H13", false),
         Sheet => ("M8.4 8.4 H9.6 M12.4 8.4 H15.6 M8.4 12 H9.6 M12.4 12 H15.6 M8.4 15.6 H9.6 M12.4 15.6 H15.6", false),

@@ -5,7 +5,7 @@ use super::model::*;
 use super::{DeskChange, Outcome};
 use crate::monitors::{Monitor, monitors, same_monitor};
 use crate::pump::lock;
-use crate::tidy::put;
+use crate::tidy::{exists, put};
 use crate::windows::{List, Program, Start, Target, Tracker, WindowChange, start_now, title};
 use crate::workspace::link::{ToTrellis, TrellisLink, TrellisWindow};
 use crate::{Rect, WindowId};
@@ -84,8 +84,7 @@ pub(super) fn lay_out(
     add_folders(&mut open);
     others.retain(|(index, window)| match claim(window, &open, &mut taken) {
         Some(found) => {
-            settle(found, &window.place, &now);
-            told(*index, Outcome::Placed);
+            told(*index, settle(found, &window.place, &now));
             false
         }
         None => true,
@@ -117,8 +116,7 @@ pub(super) fn lay_out(
         others.retain(
             |(index, window)| match claim(window, &candidates, &mut taken) {
                 Some(found) => {
-                    settle(found, &window.place, &now);
-                    told(*index, Outcome::Placed);
+                    told(*index, settle(found, &window.place, &now));
                     false
                 }
                 None => true,
@@ -184,17 +182,23 @@ fn claim(wanted: &DeskWindow, open: &[Candidate], taken: &mut Vec<WindowId>) -> 
     Some(found)
 }
 
-fn settle(window: WindowId, place: &Place, now: &[Monitor]) {
+fn settle(window: WindowId, place: &Place, now: &[Monitor]) -> Outcome {
     let Some((frame, monitor)) = target(place, now) else {
-        return;
+        return Outcome::Placed;
     };
-    let _ = put(window, frame, &monitor);
+    if put(window, frame, &monitor).is_err() {
+        return match exists(window) {
+            true => Outcome::Refused,
+            false => Outcome::NotSeen,
+        };
+    }
     let how = match place.stand {
-        Stand::Usual => return,
+        Stand::Usual => return Outcome::Placed,
         Stand::Maximized => SW_SHOWMAXIMIZED,
         Stand::Minimized => SW_SHOWMINNOACTIVE,
     };
     let _ = unsafe { ShowWindowAsync(window.handle(), how) };
+    Outcome::Placed
 }
 
 /// Hears about new windows and new titles while programs start.

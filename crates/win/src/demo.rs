@@ -7,7 +7,7 @@ use crate::scenery::Scene;
 use crate::screens::Screen;
 use crate::settings::{Settings, ThemeChoice};
 use crate::state::*;
-use crate::weather::{CITIES, Hour, Sky, Weather};
+use crate::weather::{CITIES, DayFacts, Hour, Sky, Weather};
 use crate::words::either;
 use crate::{assets, deeds, when};
 use std::collections::HashMap;
@@ -150,6 +150,7 @@ pub fn state(dark: bool) -> State {
         NetworkState { reach: Reach::Internet, way: Way::Wifi, name: "온실".to_owned(), bars: Some(4), metered: false };
     state.input = Some(InputState { language: "ko-KR".to_owned(), hangul: Some(true) });
     state.load = Some(LoadState { processor: 0.18, memory_used: 46, memory: 100, graphics: Some(0.09), received: 0, sent: 0 });
+    (state.tray, state.hides_icons) = (tray(), true);
     state.clips = clips();
     state.desks = desks();
     state.day = Days { recording: true, date: Some(DAY), view: Arc::new(day()), days: vec![DAY.plus(-2), DAY.plus(-1), DAY] };
@@ -178,6 +179,22 @@ pub fn run(state: &mut State, keys: &[&str]) {
     }
 }
 
+/// Programs without a window. They have no pictures here, so signs stand for them.
+fn tray() -> Vec<TrayIcon> {
+    let icons = [Icon::Cloud, Icon::Refresh, Icon::Star, Icon::Tag, Icon::Download, Icon::Disk];
+    let names = [
+        either("클라우드", "Cloud"),
+        either("동기화", "Sync"),
+        either("즐겨찾기", "Favourites"),
+        either("이름표", "Labels"),
+        either("내려받기", "Downloads"),
+        either("백업", "Backup"),
+    ];
+    let icon =
+        |(name, icon): (&str, Icon)| TrayIcon { id: name.to_owned(), name: name.to_owned(), look: Look::Icon(icon), plain: true };
+    names.into_iter().zip(icons).map(icon).collect()
+}
+
 fn sunny(degrees: i32, now: u16) -> Weather {
     let hour = |hour, sky, degrees, feels| Hour { hour, sky, degrees, feels };
     let (rain, cold) = ((Sky::Rain, 6, 3), Sky::Overcast);
@@ -191,7 +208,8 @@ fn sunny(degrees: i32, now: u16) -> Weather {
         hour(29, cold, 2, -1),
     ];
     let outlook = either("저녁부터 밤까지 비가 와요", "Rain from the evening until the night").to_owned();
-    Weather { city: CITIES[0].name().to_owned(), now: first, hours, outlook }
+    let day = Some(DayFacts { high: 9, low: 2, humidity: 48, wind: 7, sunrise: 463, sunset: 1040 });
+    Weather { city: CITIES[0].name().to_owned(), now: first, hours, outlook, day }
 }
 
 fn rainy() -> Weather {
@@ -206,7 +224,8 @@ fn rainy() -> Weather {
         hour(33, Sky::Clear, 6, 5),
     ];
     let outlook = either("자정까지 비가 오고 아침에 개요", "Rain until midnight, then it clears up").to_owned();
-    Weather { city: CITIES[0].name().to_owned(), now: first, hours, outlook }
+    let day = Some(DayFacts { high: 8, low: 2, humidity: 91, wind: 12, sunrise: 463, sunset: 1040 });
+    Weather { city: CITIES[0].name().to_owned(), now: first, hours, outlook, day }
 }
 
 const SONGS: [(&str, &str, u64); 3] =
@@ -250,8 +269,21 @@ fn sounds() -> Sounds {
 }
 
 fn clips() -> Vec<Clip> {
-    let clip =
-        |id, kind, title: &str, from: &str, pinned| Clip { id, kind, title: title.to_owned(), from: from.to_owned(), pinned };
+    let clip = |id: u64, kind: Copied, title: &str, from: &str, pinned| Clip {
+        id,
+        title: title.to_owned(),
+        from: from.to_owned(),
+        pinned,
+        copied: Some(Moment { date: DAY, minute: 860 - 23 * id as u16 }),
+        words: match kind {
+            Copied::Text => title.into(),
+            Copied::Link => "https://example.com/greenhouse/winter-light".into(),
+            _ => Arc::default(),
+        },
+        files: if matches!(kind, Copied::Files) { vec![path_of(title)] } else { Vec::new() },
+        kind,
+        size: None,
+    };
     vec![
         clip(1, Copied::Text, "먼저 핀 꽃이 먼저 익습니다", "토마토 안내서.docx", true),
         clip(2, Copied::Files, "익어 가는 화방.jpg", "Tsuta Trellis", false),

@@ -1,7 +1,7 @@
 //! Measures the bar and the screens with real windows that lie outside of every monitor. Nothing is put into this PC,
 //! the pointer moves are given to the program directly. Usage, with TSUTA_HOME set to an empty folder
 //!     bench_win [demo|real] [size=2560x1600] [dpi=144] [rest=20] [repeat=1] [rounds=30] [parts=rest,sweep,changes,screens]
-//! With parts=first it opens the sheet once and ends, so that many starts give a middle. The load at rest is the
+//! With only=sheet,find just these screens are opened. With parts=first it opens the sheet once and ends, so that many starts give a middle. The load at rest is the
 //! middle of the repeated rests, and a table tells which thread it came from and what had happened on the PC.
 //! With demo the contents are those of the pictures and no engine runs. With real the engines of this PC run, and
 //! only numbers are written.
@@ -25,14 +25,15 @@ use windows::Win32::System::LibraryLoader::*;
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
 use windows::Win32::System::Threading::*;
 use windows::Win32::System::WindowsProgramming::{QueryProcessCycleTime, QueryThreadCycleTime};
-use windows::core::PCWSTR;
+use windows::core::{HSTRING, PCWSTR};
 
 const SCREENS: [Screen; 5] = [Screen::Sheet, Screen::Sound, Screen::Find, Screen::Tidy, Screen::Resume];
 
 fn main() {
-    if tsuta_shell::windows::serve_looks() {
+    if trellis_files::serve_pages() || tsuta_shell::windows::serve_looks() {
         return;
     }
+    trellis_files::keep_shell_apart();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let option = |name: &str| arguments.iter().find_map(|word| word.strip_prefix(name)?.strip_prefix('='));
     let number = |name: &str, usual: u64| option(name).map_or(usual, |number| number.parse().expect("a number"));
@@ -88,7 +89,10 @@ fn main() {
         bench.changes(rounds);
     }
     if does("screens") {
-        for screen in SCREENS {
+        let only = option("only");
+        for screen in
+            SCREENS.into_iter().filter(|screen| only.is_none_or(|only| only.split(',').any(|word| word == screen.name())))
+        {
             bench.opening(screen, rounds);
         }
         bench.run(Duration::from_secs(10));
@@ -262,6 +266,9 @@ impl Bench {
         }
         let first = times.remove(0);
         println!("{}, the first time {}", screen.name(), ms(first));
+        if let Some(driver) = driver() {
+            println!("  WITH THE GRAPHICS CARD, {driver}");
+        }
         print_times("  open again", &mut times);
         println!("  processor for opening and closing    {:.1} ms", moving / rounds as f64);
         println!("  private memory afterwards            {}", memory());
@@ -279,6 +286,12 @@ impl Bench {
         let program = self.host.program.borrow();
         program.screen(screen).is_none_or(|pane| program.waits_to_paint(pane))
     }
+}
+
+/// The driver of a graphics card in this process, which costs memory and time and should never be there.
+fn driver() -> Option<&'static str> {
+    let drivers = ["nvwgf2umx.dll", "nvldumdx.dll", "igd10iumd64.dll", "igd10um64xe.dll", "amdxx64.dll", "atidxx64.dll"];
+    drivers.into_iter().find(|name| unsafe { GetModuleHandleW(&HSTRING::from(*name)) }.is_ok())
 }
 
 fn ms(time: Duration) -> String {

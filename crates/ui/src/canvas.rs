@@ -309,11 +309,8 @@ impl Canvas {
     /// it once all windows are out of sight for a while, see [`Cooldown`](crate::graphics::Cooldown).
     pub fn cool(&mut self) {
         self.pictures.clear();
-        // Lines of text and small drawings weigh little, and without them the next picture would take three times
-        // as long.
-        if self.layouts.len() > 600 {
-            self.layouts.clear();
-        }
+        // Windows keeps about 16 KB for every line of text that was shaped.
+        self.layouts.clear();
         self.device.trim();
     }
 
@@ -696,23 +693,42 @@ impl Canvas {
         result
     }
 
+    /// The picture on the side of the device, which stays there while it is used.
+    fn held(&mut self, picture: &Arc<Picture>) -> Option<ID2D1Bitmap1> {
+        let (key, frame) = (Arc::as_ptr(picture) as usize, self.frame);
+        if !self.pictures.contains_key(&key) {
+            let bitmap = self.upload(picture).ok()?;
+            self.pictures.insert(key, Held { picture: picture.clone(), bitmap, used: frame });
+        }
+        let held = self.pictures.get_mut(&key)?;
+        held.used = frame;
+        Some(held.bitmap.clone())
+    }
+
+    /// Only the shape of a picture, in another colour.
+    pub fn stencil(&mut self, picture: &Arc<Picture>, area: Rect, color: Color) {
+        let Some(bitmap) = self.held(picture) else {
+            return;
+        };
+        let from = Rect::new(0.0, 0.0, picture.width as f32, picture.height as f32);
+        unsafe {
+            // Windows demands this mode for a mask. The area lies on whole pixels.
+            let before = self.context.GetAntialiasMode();
+            self.context.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+            let area = edges(self.snapped(area));
+            self.context.FillOpacityMask(&bitmap, self.paint(color), Some(&area), Some(&edges(from)));
+            self.context.SetAntialiasMode(before);
+        }
+    }
+
     /// Fills the area with the picture, cutting off what sticks out on the longer side.
     pub fn picture(&mut self, picture: &Arc<Picture>, area: Rect, radius: f32, opacity: f32) {
         if area.is_empty() || picture.width == 0 || picture.height == 0 {
             return;
         }
-        let frame = self.frame;
-        let key = Arc::as_ptr(picture) as usize;
-        if !self.pictures.contains_key(&key) {
-            let Ok(bitmap) = self.upload(picture) else {
-                return;
-            };
-            self.pictures.insert(key, Held { picture: picture.clone(), bitmap, used: frame });
-        }
-        let Some(held) = self.pictures.get_mut(&key) else {
+        let Some(bitmap) = self.held(picture) else {
             return;
         };
-        held.used = frame;
         let (width, height) = (picture.width as f32, picture.height as f32);
         let grow = (area.w / width).max(area.h / height);
         let transform = Matrix3x2 {
@@ -726,7 +742,7 @@ impl Canvas {
         let shrinks = grow * self.scale < 0.75;
         let made = unsafe {
             self.context.CreateBitmapBrush(
-                &held.bitmap,
+                &bitmap,
                 Some(&D2D1_BITMAP_BRUSH_PROPERTIES1 {
                     extendModeX: D2D1_EXTEND_MODE_CLAMP,
                     extendModeY: D2D1_EXTEND_MODE_CLAMP,

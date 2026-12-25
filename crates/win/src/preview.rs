@@ -1,13 +1,13 @@
 //! The small panel under a part of the bar. It shows the windows of a program as they are right now, or a few words.
 
 use crate::panel::*;
-use crate::parts::{self, bold, text, touch};
+use crate::parts::{self, fact, touch};
 use crate::state::{App, Command, Hint, Open, State, What};
 use crate::words;
 use std::time::Duration;
 use tsuta_shell::Rect as Pixels;
 use tsuta_shell::windows::Thumbnail;
-use tsuta_ui::canvas::{Align, Canvas};
+use tsuta_ui::canvas::{Align, Canvas, Style, Weight};
 use tsuta_ui::desk::ROW_RADIUS;
 use tsuta_ui::geometry::{Point, Rect};
 use tsuta_ui::icons::Icon;
@@ -98,7 +98,7 @@ impl Panel for Preview {
     fn place(&mut self, room: &Room, state: &State, canvas: &mut Canvas) -> Rect {
         self.read(state, room.work.w);
         let (width, height) = match self.windows.len() {
-            0 => (canvas.width(&self.words, text(12.5)).min(320.0) + 24.0, 32.0),
+            0 => (canvas.width(&self.words, fact(state.dark)).min(320.0) + 24.0, 32.0),
             count => (TILE * count as f32 + EDGE * 2.0, TITLE + PICTURE + 8.0 + EDGE * 2.0),
         };
         parts::around(room.beside_bar(width, height, 6.0))
@@ -157,7 +157,7 @@ impl Panel for Preview {
         let desk = view.desk;
         if self.windows.is_empty() {
             let area = parts::inner(view.area).inset(8.0, 0.0);
-            canvas.text(&self.words, area, text(12.5).aligned(Align::Center), desk.ink);
+            canvas.text(&self.words, area, fact(view.state.dark).aligned(Align::Center), desk.ink);
             return;
         }
         for (index, open) in self.windows.iter().enumerate() {
@@ -167,7 +167,7 @@ impl Panel for Preview {
             let title = if open.title.is_empty() { words::untitled() } else { &open.title };
             let end = if over { CLOSE + 14.0 } else { 10.0 };
             let line = Rect::new(tile.x + 10.0, tile.y, tile.w - 10.0 - end, TITLE);
-            let style = if open.active { bold(12.5) } else { text(12.5) };
+            let style = if open.active { Style::new(12.5, Weight::Bold) } else { fact(view.state.dark) };
             canvas.text(title, line, style, if open.minimized { desk.ink_soft } else { desk.ink });
             if over {
                 parts::sign(canvas, Icon::Close, Self::close_area(tile).inset(5.5, 5.5), desk.ink);
