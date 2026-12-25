@@ -6,13 +6,14 @@ use std::{
     io::Write,
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
 use windows::{
     Win32::{
         Foundation::*,
+        Storage::FileSystem::FILE_ATTRIBUTE_NORMAL,
         System::{
             Com::*,
             DataExchange::RegisterClipboardFormatW,
@@ -21,7 +22,15 @@ use windows::{
             SystemServices::*,
             Threading::{GetCurrentThreadId, SetEvent, WaitForSingleObject},
         },
-        UI::{Input::KeyboardAndMouse::*, Shell::SHCreateStdEnumFmtEtc, WindowsAndMessaging::*},
+        UI::{
+            Input::KeyboardAndMouse::*,
+            Shell::{
+                CFSTR_FILECONTENTS, CFSTR_FILEDESCRIPTORW, CFSTR_INETURLW, FD_ATTRIBUTES,
+                FD_FILESIZE, FD_UNICODE, FILEDESCRIPTORW, FILEGROUPDESCRIPTORW, SHCreateMemStream,
+                SHCreateStdEnumFmtEtc,
+            },
+            WindowsAndMessaging::*,
+        },
     },
     core::*,
 };
@@ -209,7 +218,7 @@ fn read_content(object: &IDataObject) -> Option<Content> {
             return Some(image);
         }
     }
-    let url = unsafe { RegisterClipboardFormatW(w!("UniformResourceLocatorW")) } as u16;
+    let url = unsafe { RegisterClipboardFormatW(CFSTR_INETURLW) } as u16;
     let content = bytes(url, MOST_TEXT).or_else(|| bytes(CF_UNICODETEXT.0, MOST_TEXT))?;
     let letters: Vec<_> = content
         .as_chunks::<2>()
@@ -231,7 +240,8 @@ pub fn trace(event: impl std::fmt::Display) {
             .create(true)
             .open(path)
     {
-        let _ = writeln!(file, "{event}");
+        let tick = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() };
+        let _ = writeln!(file, "{tick} {event}");
     }
 }
 
@@ -257,13 +267,31 @@ impl IDropSource_Impl for Source_Impl {
     }
 }
 
+fn contents_id() -> u16 {
+    static ID: OnceLock<u16> = OnceLock::new();
+    *ID.get_or_init(|| unsafe { RegisterClipboardFormatW(CFSTR_FILECONTENTS) } as u16)
+}
+
+fn advertised(id: u16) -> FORMATETC {
+    let mut offer = format(id);
+    if id == contents_id() {
+        offer.lindex = 0; // the only file in the descriptor
+        offer.tymed |= TYMED_ISTREAM.0 as u32;
+    }
+    offer
+}
+
 #[implement(IDataObject)]
 struct Offered(Vec<(u16, Vec<u8>)>);
 
 impl Offered {
     fn get(&self, asked: *const FORMATETC) -> Option<&[u8]> {
         let f = unsafe { asked.as_ref() }?;
-        if f.tymed & TYMED_HGLOBAL.0 as u32 == 0 || f.dwAspect != DVASPECT_CONTENT.0 {
+        let offer = advertised(f.cfFormat);
+        if f.tymed & offer.tymed == 0
+            || f.dwAspect != offer.dwAspect
+            || (f.cfFormat == contents_id() && f.lindex != 0)
+        {
             return None;
         }
         self.0
@@ -277,7 +305,22 @@ impl IDataObject_Impl for Offered_Impl {
     fn GetData(&self, asked: *const FORMATETC) -> Result<STGMEDIUM> {
         let bytes = self.get(asked).ok_or(DV_E_FORMATETC)?;
         unsafe {
-            trace(format_args!("get format={}", (*asked).cfFormat));
+            let f = &*asked;
+            trace(format_args!(
+                "get format={} index={} media={}",
+                f.cfFormat, f.lindex, f.tymed
+            ));
+            if f.cfFormat == contents_id() && f.tymed & TYMED_ISTREAM.0 as u32 != 0 {
+                // Each reader starts at zero and owns its stream through ReleaseStgMedium.
+                let stream = SHCreateMemStream(Some(bytes)).ok_or(E_OUTOFMEMORY)?;
+                return Ok(STGMEDIUM {
+                    tymed: TYMED_ISTREAM.0 as u32,
+                    u: STGMEDIUM_0 {
+                        pstm: std::mem::ManuallyDrop::new(Some(stream)),
+                    },
+                    ..Default::default()
+                });
+            }
             let memory = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
             let ptr = GlobalLock(memory);
             if ptr.is_null() {
@@ -304,7 +347,7 @@ impl IDataObject_Impl for Offered_Impl {
         if direction != DATADIR_GET.0 as u32 {
             return Err(E_NOTIMPL.into());
         }
-        let formats: Vec<_> = self.0.iter().map(|(id, _)| format(*id)).collect();
+        let formats: Vec<_> = self.0.iter().map(|(id, _)| advertised(*id)).collect();
         unsafe { SHCreateStdEnumFmtEtc(&formats) }
     }
     fn GetDataHere(&self, _: *const FORMATETC, _: *mut STGMEDIUM) -> Result<()> {
@@ -331,22 +374,130 @@ impl IDataObject_Impl for Offered_Impl {
 /// the window thread that received the original button press.
 pub struct Offer(Vec<(u16, Vec<u8>)>);
 
-pub fn prepare(paths: &[PathBuf], text: Option<&str>, png: Option<Vec<u8>>) -> Offer {
-    let mut data = Vec::new();
-    if let Some(text) = text {
-        let wide: Vec<_> = text
-            .encode_utf16()
-            .chain([0])
-            .flat_map(u16::to_le_bytes)
-            .collect();
-        if matches!(Content::of_text(text, None), Content::Link { .. }) {
-            data.push((
-                unsafe { RegisterClipboardFormatW(w!("UniformResourceLocatorW")) } as u16,
-                wide.clone(),
-            ));
-        }
-        data.push((CF_UNICODETEXT.0, wide));
+// A short, single Windows path component. Don't put URL credentials or query
+// strings in the name when the drawer has no friendly link title.
+fn file_name(text: &str, title: Option<&str>) -> String {
+    let label = match title {
+        Some(label) if label == text || label.trim().is_empty() => text
+            .split_once("://")
+            .map_or(text, |(_, rest)| rest)
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or_default()
+            .rsplit('@')
+            .next()
+            .unwrap_or_default(),
+        Some(label) => label,
+        None => text,
+    };
+    let clean: String = label
+        .trim()
+        .chars()
+        .take(64)
+        .map(|ch| match ch {
+            '\0'..='\u{1f}'
+            | '<'
+            | '>'
+            | ':'
+            | '"'
+            | '/'
+            | '\\'
+            | '|'
+            | '?'
+            | '*'
+            | '\u{202a}'..='\u{202e}' => ' ',
+            _ => ch,
+        })
+        .collect();
+    let words = clean
+        .split_whitespace()
+        .take(8)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut name = words.trim_matches([' ', '.']).to_owned();
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    if name.is_empty() {
+        name.push_str(if title.is_some() { "Link" } else { "Text" });
+    } else if matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || (matches!(stem.get(..3), Some("COM" | "LPT"))
+        && matches!(
+            stem.get(3..),
+            Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+        ))
+    {
+        name.insert(0, '_');
     }
+    name.push_str(if title.is_some() { ".url" } else { ".txt" });
+    name
+}
+
+fn descriptor(name: &str, size: usize) -> Vec<u8> {
+    let mut filename = [0; 260];
+    for (unit, slot) in name.encode_utf16().zip(&mut filename[..259]) {
+        *slot = unit;
+    }
+    let group = FILEGROUPDESCRIPTORW {
+        cItems: 1,
+        fgd: [FILEDESCRIPTORW {
+            dwFlags: (FD_UNICODE.0 | FD_ATTRIBUTES.0 | FD_FILESIZE.0) as u32,
+            dwFileAttributes: FILE_ATTRIBUTE_NORMAL.0,
+            nFileSizeHigh: (size as u64 >> 32) as u32,
+            nFileSizeLow: size as u32,
+            cFileName: filename,
+            ..Default::default()
+        }],
+    };
+    // Both shell structs are packed, with all fields initialized above.
+    unsafe {
+        std::slice::from_raw_parts(
+            (&raw const group).cast::<u8>(),
+            size_of::<FILEGROUPDESCRIPTORW>(),
+        )
+        .to_vec()
+    }
+}
+
+/// The drawer retains plain text and link titles, no source HTML. The editor
+/// gets Unicode text and the shell gets a virtual file, never our private path.
+pub fn writing(text: &str, link_title: Option<&str>) -> Offer {
+    // The caller normally supplies a validated, single-line address. An
+    // older or damaged entry must not add fields to an Internet shortcut.
+    let link_title = link_title.filter(|_| {
+        !text.contains(char::is_control)
+            && matches!(Content::of_text(text, None), Content::Link { .. })
+    });
+    let wide: Vec<_> = text
+        .encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let mut data = vec![(CF_UNICODETEXT.0, wide)];
+    let bytes = if link_title.is_some() {
+        let url = unsafe { RegisterClipboardFormatW(CFSTR_INETURLW) } as u16;
+        if url != 0 {
+            data.push((url, data[0].1.clone()));
+        }
+        format!("[InternetShortcut]\r\nURL={text}\r\n").into_bytes()
+    } else {
+        text.as_bytes().to_vec()
+    };
+    let id = unsafe { RegisterClipboardFormatW(CFSTR_FILEDESCRIPTORW) } as u16;
+    if id != 0 && contents_id() != 0 {
+        data.push((id, descriptor(&file_name(text, link_title), bytes.len())));
+        data.push((contents_id(), bytes));
+    }
+    Offer(data)
+}
+
+pub fn files(paths: &[PathBuf], png: Option<Vec<u8>>) -> Offer {
+    let mut data = Vec::new();
     if let Some(file) = png {
         let _ole = Apartment::enter().ok();
         if let Ok(picture) = crate::Picture::decode(&file, u32::MAX) {
@@ -354,7 +505,6 @@ pub fn prepare(paths: &[PathBuf], text: Option<&str>, png: Option<Vec<u8>>) -> O
         }
         data.push((Formats::new().png as u16, file));
     }
-    // Prefer native text in editors. Explorer can still copy its backing file.
     if !paths.is_empty() {
         data.push((CF_HDROP.0, formats::file_list(paths)));
     }
@@ -460,10 +610,7 @@ impl Offer {
 mod tests {
     use super::*;
 
-    #[test]
-    #[ignore = "Real OLE modal loops on an unswitched private test desktop only"]
-    fn the_drag_loop_ends_on_refusal_escape_lost_input_and_quit() {
-        use windows::Win32::System::Threading::CreateEventW;
+    fn private_desktop() {
         #[link(name = "user32")]
         unsafe extern "system" {
             fn GetThreadDesktop(thread: u32) -> isize;
@@ -486,8 +633,54 @@ mod tests {
             );
         }
         assert_eq!(crate::text::until_end(&actual), expected);
+    }
+
+    #[test]
+    #[ignore = "Real Windows shell drop target on an unswitched private test desktop only"]
+    fn a_shell_folder_accepts_virtual_text_and_links() {
+        use windows::Win32::UI::Shell::{BHID_SFUIObject, IShellItem, SHCreateItemFromParsingName};
+        private_desktop();
         let _ole = Apartment::enter().unwrap();
-        let item = || prepare(&[], Some("test"), None);
+        let dir = std::env::temp_dir().join(format!("tsuta-virtual-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let folder: IShellItem =
+            unsafe { SHCreateItemFromParsingName(&HSTRING::from(dir.as_os_str()), None) }.unwrap();
+        for (offer, name, contents) in [
+            (
+                writing("Greenhouse 온실", None),
+                "Greenhouse 온실.txt",
+                "Greenhouse 온실",
+            ),
+            (
+                writing("https://example.org/", Some("First crop")),
+                "First crop.url",
+                "[InternetShortcut]\r\nURL=https://example.org/\r\n",
+            ),
+        ] {
+            let data: IDataObject = Offered(offer.0).into();
+            let mut effect = DROPEFFECT_COPY;
+            unsafe {
+                let target: IDropTarget = folder.BindToHandler(None, &BHID_SFUIObject).unwrap();
+                target
+                    .DragEnter(&data, MK_LBUTTON, POINTL::default(), &mut effect)
+                    .unwrap();
+                assert_eq!(effect, DROPEFFECT_COPY);
+                target
+                    .Drop(&data, MODIFIERKEYS_FLAGS(0), POINTL::default(), &mut effect)
+                    .unwrap();
+            }
+            assert_eq!(std::fs::read(dir.join(name)).unwrap(), contents.as_bytes());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "Real OLE modal loops on an unswitched private test desktop only"]
+    fn the_drag_loop_ends_on_refusal_escape_lost_input_and_quit() {
+        use windows::Win32::System::Threading::CreateEventW;
+        private_desktop();
+        let _ole = Apartment::enter().unwrap();
+        let item = || writing("test", None);
         assert!(!held());
         item().carry(None).unwrap(); // button released during preparation
         let event = unsafe { CreateEventW(None, false, true, None) }.unwrap();
@@ -523,27 +716,121 @@ mod tests {
     }
 
     #[test]
-    fn editors_get_unicode_and_the_shell_gets_a_copyable_file_list() {
+    fn writing_offers_text_and_virtual_files_without_a_private_path() {
+        let _ole = Apartment::enter().unwrap();
+        for (text, title, name, contents) in [
+            ("leaf 온실", None, "leaf 온실.txt", "leaf 온실"),
+            (
+                "https://example.org/",
+                Some("First crop"),
+                "First crop.url",
+                "[InternetShortcut]\r\nURL=https://example.org/\r\n",
+            ),
+        ] {
+            let offer = std::thread::spawn(move || writing(text, title))
+                .join()
+                .unwrap();
+            let object: IDataObject = Offered(offer.0).into();
+            unsafe {
+                let list = object.EnumFormatEtc(DATADIR_GET.0 as u32).unwrap();
+                let mut one = [FORMATETC::default()];
+                let mut ids = Vec::new();
+                while list.Next(&mut one, None) == S_OK {
+                    object.QueryGetData(&one[0]).ok().unwrap();
+                    ids.push(one[0].cfFormat);
+                }
+                assert_eq!(ids[0], CF_UNICODETEXT.0);
+                assert!(!ids.contains(&CF_HDROP.0));
+                assert!(object.QueryGetData(&format(CF_HDROP.0)).is_err());
+                assert!(object.GetData(&format(CF_HDROP.0)).is_err());
+                let wide: Vec<_> = text
+                    .encode_utf16()
+                    .chain([0])
+                    .flat_map(u16::to_le_bytes)
+                    .collect();
+                assert!(
+                    block(&object, CF_UNICODETEXT.0, 256)
+                        .unwrap()
+                        .starts_with(&wide)
+                );
+                let url = RegisterClipboardFormatW(CFSTR_INETURLW) as u16;
+                assert_eq!(ids.contains(&url), title.is_some());
+                if title.is_some() {
+                    assert!(block(&object, url, 256).unwrap().starts_with(&wide));
+                }
+                let descriptor = RegisterClipboardFormatW(CFSTR_FILEDESCRIPTORW) as u16;
+                assert!(ids.ends_with(&[descriptor, contents_id()]));
+                let file = block(&object, descriptor, 1024).unwrap();
+                assert!(file.len() >= size_of::<FILEGROUPDESCRIPTORW>());
+                let group = file
+                    .as_ptr()
+                    .cast::<FILEGROUPDESCRIPTORW>()
+                    .read_unaligned();
+                let (count, [item]) = (group.cItems, group.fgd);
+                let (filename, size) = (item.cFileName, item.nFileSizeLow);
+                assert_eq!(count, 1);
+                assert_eq!(crate::text::until_end(&filename), name);
+                assert_eq!(size as usize, contents.len());
+                let mut request = advertised(contents_id());
+                request.lindex = 1;
+                assert!(object.QueryGetData(&request).is_err());
+                assert!(object.GetData(&request).is_err());
+                request.lindex = 0;
+                request.tymed = TYMED_HGLOBAL.0 as u32;
+                let data = Medium(object.GetData(&request).unwrap());
+                let memory = data.0.u.hGlobal;
+                assert!(GlobalSize(memory) >= contents.len());
+                let ptr = GlobalLock(memory);
+                assert!(!ptr.is_null());
+                assert_eq!(
+                    std::slice::from_raw_parts(ptr.cast::<u8>(), contents.len()),
+                    contents.as_bytes()
+                );
+                let _ = GlobalUnlock(memory);
+                request.tymed = TYMED_ISTREAM.0 as u32;
+                for _ in 0..2 {
+                    let data = Medium(object.GetData(&request).unwrap());
+                    let stream = data.0.u.pstm.as_ref().unwrap();
+                    let mut bytes = [0u8; 256];
+                    let mut count = 0;
+                    stream
+                        .Read(
+                            bytes.as_mut_ptr().cast(),
+                            bytes.len() as u32,
+                            Some(&mut count),
+                        )
+                        .ok()
+                        .unwrap();
+                    assert_eq!(&bytes[..count as usize], contents.as_bytes());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_virtual_file_has_a_short_safe_name() {
+        assert_eq!(
+            file_name("  Greenhouse : note / 381 ", None),
+            "Greenhouse note 381.txt"
+        );
+        assert_eq!(file_name("..\n..\t***", None), "Text.txt");
+        assert_eq!(file_name("lpt1.try", None), "_lpt1.try.txt");
+        let link = "https://user@example.org/field?q=test";
+        assert_eq!(file_name(link, Some(link)), "example.org.url");
+        assert_eq!(
+            file_name(&"🍅".repeat(80), None),
+            format!("{}.txt", "🍅".repeat(64))
+        );
+    }
+
+    #[test]
+    fn real_files_still_offer_a_copyable_file_list() {
         use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
         let _ole = Apartment::enter().unwrap();
         let path = PathBuf::from(r"C:\온실\leaf.txt");
-        let on_worker = path.clone();
-        let offer = std::thread::spawn(move || prepare(&[on_worker], Some("leaf 온실"), None))
-            .join()
-            .unwrap();
+        let offer = files(std::slice::from_ref(&path), None);
         let object: IDataObject = Offered(offer.0).into();
         unsafe {
-            let list = object.EnumFormatEtc(DATADIR_GET.0 as u32).unwrap();
-            let mut first = [FORMATETC::default()];
-            list.Next(&mut first, None).ok().unwrap();
-            assert_eq!(first[0].cfFormat, CF_UNICODETEXT.0);
-            object.QueryGetData(&format(CF_UNICODETEXT.0)).ok().unwrap();
-            let value = block(&object, CF_UNICODETEXT.0, 128).unwrap();
-            let expected: Vec<_> = "leaf 온실\0"
-                .encode_utf16()
-                .flat_map(u16::to_le_bytes)
-                .collect();
-            assert!(value.starts_with(&expected));
             object.QueryGetData(&format(CF_HDROP.0)).ok().unwrap();
             let files = Medium(object.GetData(&format(CF_HDROP.0)).unwrap());
             let drop = HDROP(files.0.u.hGlobal.0);
@@ -572,7 +859,7 @@ mod tests {
             read(CF_UNICODETEXT.0, wide("바질")),
             Some(Content::Text("바질".into()))
         );
-        let url = unsafe { RegisterClipboardFormatW(w!("UniformResourceLocatorW")) } as u16;
+        let url = unsafe { RegisterClipboardFormatW(CFSTR_INETURLW) } as u16;
         assert!(matches!(
             read(url, wide("https://example.org/")),
             Some(Content::Link { .. })

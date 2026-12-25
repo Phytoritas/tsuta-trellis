@@ -446,6 +446,8 @@ pub struct Glass {
     aside: bool,
     /// Who had the keyboard before one of our screens took it.
     before: Destination,
+    /// Hosted diagnostics only. No extra wake-ups.
+    draws: Option<(std::time::Instant, u64)>,
 }
 
 pub struct Frame {
@@ -463,7 +465,8 @@ impl Drop for Frame {
 
 impl Glass {
     pub fn new(listener: HWND, aside: bool) -> Glass {
-        Glass { listener, made: Arc::default(), aside, before: Destination::default() }
+        let draws = std::env::var_os("TSUTA_DRAG_TRACE").map(|_| (std::time::Instant::now(), 0));
+        Glass { listener, made: Arc::default(), aside, before: Destination::default(), draws }
     }
 
     pub fn take(&self) -> Vec<Made> {
@@ -557,6 +560,14 @@ impl Frames for Glass {
         change: Paint,
         paint: &mut dyn FnMut(&mut Canvas, Rect),
     ) -> Result<()> {
+        if let Some((since, count)) = &mut self.draws {
+            *count += 1;
+            let ms = since.elapsed().as_millis();
+            if ms >= 1000 {
+                drag::trace(format_args!("paint calls={count} elapsed_ms={ms}"));
+                (*since, *count) = (std::time::Instant::now(), 0);
+            }
+        }
         let (device, dpi) = (canvas.device.clone(), 96.0 * scale);
         let size = frame.surface.size();
         match change {
@@ -630,13 +641,17 @@ impl Frames for Glass {
                 Ok(paths) => paths,
                 Err(_) => return Some(Made::Dropped(None)),
             };
-            let mut text = None;
+            use crate::drawer::Kind;
             let mut png = None;
             if let [item] = things.as_slice() {
-                use crate::drawer::Kind;
                 match item.kind {
-                    Kind::Text => text = std::fs::read_to_string(&paths[0]).ok(),
-                    Kind::Link => text = Some(item.words.clone()),
+                    Kind::Text => {
+                        return Some(match std::fs::read_to_string(&paths[0]) {
+                            Ok(text) => Made::Carry(press, drag::writing(&text, None)),
+                            Err(_) => Made::Dropped(None),
+                        });
+                    }
+                    Kind::Link => return Some(Made::Carry(press, drag::writing(&item.words, Some(&item.title)))),
                     Kind::Picture
                         if paths.len() == 1
                             && paths[0].extension().is_some_and(|e| e.eq_ignore_ascii_case("png"))
@@ -646,8 +661,11 @@ impl Frames for Glass {
                     }
                     _ => {}
                 }
+            } else if things.iter().any(|item| matches!(item.kind, Kind::Text | Kind::Link)) {
+                // Only a single virtual file is supported. Never fall back to its private path.
+                return Some(Made::Dropped(None));
             }
-            Some(Made::Carry(press, drag::prepare(&paths, text.as_deref(), png)))
+            Some(Made::Carry(press, drag::files(&paths, png)))
         });
     }
     fn recipient(&self) -> Destination {

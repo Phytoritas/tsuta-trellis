@@ -555,9 +555,8 @@ impl Engines {
         {
             return false;
         }
-        // Without a card there is nothing to show, but before the first look nobody knows that.
-        let graphics = if state.load.is_some() { known.graphics } else { Some(0.0) };
-        state.load = Some(LoadState { graphics, ..load });
+        // Only the graphics worker can tell whether there is a hardware GPU.
+        state.load = Some(load);
         true
     }
 
@@ -1637,6 +1636,7 @@ mod tests {
         assert!(engines.measure(&mut state));
         let load = state.load.unwrap();
         assert!((0.0..=1.0).contains(&load.processor) && load.memory_used < load.memory && load.memory > 0);
+        assert!(load.graphics.is_none());
         drop(engines);
         std::fs::remove_dir_all(home).unwrap();
     }

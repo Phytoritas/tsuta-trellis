@@ -153,7 +153,9 @@ impl CardMeter {
             // The card went away, or its driver began anew.
             self.0 = Graphics::new(graphics_cards());
         }
-        self.0.share()
+        let reading = self.0.share();
+        super::clipboard::drag::trace(format_args!("gpu busiest={reading:?}"));
+        reading
     }
 }
 
@@ -227,10 +229,9 @@ struct Graphics {
 struct Engine {
     card: LUIDParts,
     number: u32,
-    at: Instant,
-    /// In tenths of a microsecond.
-    running: u64,
-    share: f32,
+    /// Global running time in tenths of a microsecond and when it was sampled.
+    sample: Option<(u64, Instant)>,
+    share: Option<f32>,
 }
 
 impl Graphics {
@@ -238,10 +239,8 @@ impl Graphics {
         let engine = |card, number| Engine {
             card,
             number,
-            at: Instant::now(),
-            running: running_time(card, number).unwrap_or_default(),
-            // Counts as busy, so that the first look goes to all of them.
-            share: 1.0,
+            sample: running_time(card, number).map(|value| (value, Instant::now())),
+            share: None,
         };
         let of_card = |&(card, engines): &(LUIDParts, u32)| {
             (0..engines).map(move |number| engine(card, number))
@@ -255,7 +254,13 @@ impl Graphics {
 
     /// Asks the busy engines and some of the resting ones. Returns whether any of them answered.
     fn measure(&mut self, resting: usize) -> bool {
-        let shares: Vec<f32> = self.engines.iter().map(|engine| engine.share).collect();
+        // Ask every new engine on the first turn. The scheduling priority
+        // must never become a reading, including after a driver reset.
+        let shares: Vec<f32> = self
+            .engines
+            .iter()
+            .map(|engine| engine.share.unwrap_or(BUSY))
+            .collect();
         let asked = turn(&shares, resting, &mut self.next);
         let answers = asked.into_iter().map(|index| self.engines[index].measure());
         answers.fold(false, |any, answered| any | answered)
@@ -265,22 +270,25 @@ impl Graphics {
     fn share(&self) -> Option<f32> {
         self.engines
             .iter()
-            .map(|engine| engine.share)
+            .filter_map(|engine| engine.share)
             .reduce(f32::max)
     }
 }
 
 impl Engine {
     fn measure(&mut self) -> bool {
-        let Some(running) = running_time(self.card, self.number) else {
-            self.share = 0.0;
-            return false;
-        };
-        let now = Instant::now();
-        let whole = (now - self.at).as_secs_f64() * 1e7;
-        self.share = share(running.saturating_sub(self.running), whole);
-        (self.at, self.running) = (now, running);
-        true
+        let reading = running_time(self.card, self.number);
+        self.observe(reading, Instant::now());
+        reading.is_some()
+    }
+
+    fn observe(&mut self, running: Option<u64>, now: Instant) {
+        self.share = self.sample.and_then(|(last, at)| {
+            let delta = running?.checked_sub(last)?;
+            let whole = (now - at).as_secs_f64() * 1e7;
+            (whole > 0.0).then(|| share(delta, whole))
+        });
+        self.sample = running.map(|value| (value, now));
     }
 }
 
@@ -300,6 +308,27 @@ fn turn(shares: &[f32], most_resting: usize, next: &mut usize) -> Vec<usize> {
     chosen
 }
 
+// D3DKMT_ADAPTERTYPE in d3dkmthk.h. A display source can be virtual, and
+// a discrete hardware renderer on a laptop may have no display of its own.
+fn hardware(flags: u32) -> bool {
+    const RENDER_SUPPORTED: u32 = 1 << 0;
+    const SOFTWARE_DEVICE: u32 = 1 << 2;
+    flags & (RENDER_SUPPORTED | SOFTWARE_DEVICE) == RENDER_SUPPORTED
+}
+
+fn adapter_type(adapter: u32) -> Option<u32> {
+    let mut kind = D3DKMT_ADAPTERTYPE::default();
+    let mut request = D3DKMT_QUERYADAPTERINFO {
+        hAdapter: adapter,
+        Type: KMTQAITYPE_ADAPTERTYPE,
+        pPrivateDriverData: (&raw mut kind).cast(),
+        PrivateDriverDataSize: size_of::<D3DKMT_ADAPTERTYPE>() as u32,
+    };
+    unsafe { D3DKMTQueryAdapterInfo(&raw mut request) }
+        .is_ok()
+        .then_some(unsafe { kind.Anonymous.Value })
+}
+
 /// Asks the graphics kernel directly, the same source as the task manager. The counters of Windows for
 /// programs would list every engine of every process each time.
 fn graphics_cards() -> Vec<(LUIDParts, u32)> {
@@ -313,18 +342,25 @@ fn graphics_cards() -> Vec<(LUIDParts, u32)> {
     }
     let mut found = Vec::new();
     for card in &cards[..list.NumAdapters as usize] {
+        let flags = adapter_type(card.hAdapter);
         let _ = unsafe {
             D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER {
                 hAdapter: card.hAdapter,
             })
         };
+        super::clipboard::drag::trace(format_args!(
+            "gpu flags={flags:?} sources={}",
+            card.NumOfSources
+        ));
+        if !flags.is_some_and(hardware) {
+            continue;
+        }
         let id = (card.AdapterLuid.LowPart, card.AdapterLuid.HighPart);
         let query = statistics(id, D3DKMT_QUERYSTATISTICS_ADAPTER, 0);
         let engines = query.map_or(0, |query| unsafe {
             query.QueryResult.AdapterInformation.NodeCount
         });
-        // The software renderer has no screen of its own and no engine that says something about the card.
-        if engines > 0 && card.NumOfSources > 0 && !found.iter().any(|(known, _)| *known == id) {
+        if engines > 0 && !found.iter().any(|(known, _)| *known == id) {
             found.push((id, engines.min(64)));
         }
     }
@@ -428,6 +464,45 @@ mod tests {
         assert_eq!(turn(&shares, 3, &mut next), [1, 2, 3, 4]);
         assert_eq!(turn(&[1.0, 1.0], 3, &mut next), [0, 1]);
         assert!(turn(&[], 3, &mut next).is_empty());
+    }
+
+    #[test]
+    fn display_sources_do_not_establish_hardware_rendering() {
+        assert!(!hardware(0b010)); // display only
+        assert!(!hardware(0b101)); // software renderer
+        assert!(!hardware(0b111)); // software with a display
+        assert!(hardware(0b001)); // render-only GPU
+        assert!(hardware(0b011)); // renders and displays
+    }
+
+    #[test]
+    fn a_new_or_reset_meter_cannot_show_a_full_ring_from_its_first_count() {
+        let at = Instant::now();
+        let mut meter = Graphics::new(Vec::new());
+        for number in 0..2 {
+            meter.engines.push(Engine {
+                card: (0, 0),
+                number,
+                sample: None,
+                share: None,
+            });
+        }
+        let first = 60_000_000;
+        assert_eq!(meter.share(), None);
+        for engine in &mut meter.engines {
+            engine.observe(Some(first), at);
+        }
+        assert_eq!(meter.share(), None);
+        let second = at + STEP;
+        meter.engines[0].observe(Some(first + 2_500_000), second);
+        meter.engines[1].observe(Some(first + 5_000_000), second);
+        assert_eq!(meter.share(), Some(0.5)); // busiest engine, never their sum
+        meter.engines[0].observe(None, second + STEP);
+        meter.engines[1].observe(Some(10), second + STEP);
+        assert_eq!(meter.share(), None);
+        meter.engines[0].observe(Some(first * 2), second + 2 * STEP);
+        meter.engines[1].observe(Some(10), second + 2 * STEP);
+        assert_eq!(meter.share(), Some(0.0));
     }
 
     #[test]
