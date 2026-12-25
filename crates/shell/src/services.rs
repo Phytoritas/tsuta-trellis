@@ -86,6 +86,8 @@ impl Default for Options {
 /// Belongs to the thread that draws. Nothing here waits for Windows or another program, only the end of a
 /// service may take a moment.
 pub struct Shell {
+    /// A test names its own pipe. Such a run leaves the clipboard and the downloads of the user alone.
+    trial: Option<String>,
     home: PathBuf,
     sink: Sink,
     options: Options,
@@ -111,7 +113,10 @@ pub struct Shell {
 impl Shell {
     /// The folder holds pins, pinned clips, desks and the record of the day. Nothing runs yet.
     pub fn new(home: &Path, options: Options, sink: Sink) -> Shell {
+        let own_home = std::env::var_os("TSUTA_HOME").is_some();
+        let pipe = std::env::var("TRELLIS_TEST_PIPE").ok().filter(|_| own_home);
         Shell {
+            trial: pipe.filter(|name| name.starts_with("Trellis test ")),
             home: home.to_owned(),
             options,
             bars: None,
@@ -162,13 +167,17 @@ impl Shell {
             Service::Network => self.network = Some(Network::start(sink, trouble)?),
             Service::Power => self.power = Some(Power::start(sink, trouble)?),
             Service::Input => self.input = Some(Input::start(sink, trouble)?),
+            Service::Clipboard if self.trial.is_some() => {}
             Service::Clipboard => {
                 self.clipboard = Some(Clipboard::start(&self.home, sink, trouble)?)
             }
             Service::Quiet => self.quiet = Some(QuietHours::start(sink, trouble)?),
             Service::Tray => self.tray = Some(Tray::start(sink, trouble)?),
             Service::Downloads => {
-                let folder = self.options.downloads.clone().or_else(usual_folder);
+                let own = self.trial.as_ref().map(|_| self.home.join("Downloads"));
+                let folder = own
+                    .or_else(|| self.options.downloads.clone())
+                    .or_else(usual_folder);
                 let folder =
                     folder.ok_or_else(|| Error::from_hresult(ERROR_PATH_NOT_FOUND.to_hresult()))?;
                 self.downloads = Some(Downloads::start(folder, sink, trouble)?);
@@ -182,7 +191,8 @@ impl Shell {
                 )?)
             }
             Service::Trellis => {
-                let link = TrellisLink::start(usual_name()?, true, sink, trouble)?;
+                let name = self.trial.clone().map_or_else(usual_name, Ok)?;
+                let link = TrellisLink::start(name, true, sink, trouble)?;
                 self.trellis = Some(Arc::new(Mutex::new(link)));
                 self.desks.use_link(self.trellis.clone());
             }
