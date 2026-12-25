@@ -106,11 +106,11 @@ impl Sheet {
             }
             Spot::Sound(index) => slider(&format!("{} {sound}", state.scenery.scene.places().get(*index)?.name())),
             Spot::Sleep => {
-                let name = either("한 시간 뒤에 잠들기", "Fall asleep after an hour");
+                let name = either("한 시간 뒤 천천히 끄기", "Fade out after an hour");
                 Some((name.to_owned(), Role::Switch(state.scenery.sleep)))
             }
             Spot::Duck => {
-                let name = either("음악이 나오면 작게", "Quieter while music plays");
+                let name = either("노래가 나오면 작게", "Softer while music plays");
                 Some((name.to_owned(), Role::Switch(state.scenery.duck)))
             }
         }

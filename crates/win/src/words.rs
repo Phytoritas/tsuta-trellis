@@ -69,8 +69,8 @@ words! {
     not_opened: "열지 못했어요", "It could not be opened";
     noted: "할 일에 넣었어요", "Added to your tasks";
     planned: "일정에 넣었어요", "Added to your plans";
-    put_away: "책상을 덮어 두었어요", "The desk is put away";
-    laid_out: "책상을 다시 펼쳤어요", "The desk is laid out again";
+    put_away: "책상을 저장했어요", "The desk is saved";
+    laid_out: "책상을 다시 열었어요", "The desk is open again";
     slept: "풍경 소리를 천천히 껐어요", "The scenery sounds faded out";
     no_sound: "소리를 불러오지 못했어요", "The sound could not be read";
     share_on: "화면 공유 모드를 켰어요", "Screen sharing mode is on";

@@ -37,6 +37,7 @@ impl Sheet {
                 Scene::Greenhouse => Icon::Glasshouse,
                 Scene::Crossing => Icon::Tram,
                 Scene::Rooftop => Icon::City,
+                Scene::Alley => Icon::LeafLine,
             };
             let plays = scenery.playing && scene == scenery.scene;
             Branch::new(icon, scene.name(), if plays { either("재생 중", "On") } else { "" })
@@ -106,9 +107,9 @@ impl Sheet {
             pen::volume(canvas, view, track(row), f32::from(sound.volume) / 100.0, !sound.on);
             number(canvas, row, sound.volume);
         }
-        let sleeps = either("한 시간 뒤에 잠들기", "Fall asleep after an hour");
+        let sleeps = either("한 시간 뒤 천천히 끄기", "Fade out after an hour");
         self.paint_switch(canvas, view, sleep, Icon::Moon, sleeps, scenery.sleep);
-        let quieter = either("음악이 나오면 작게", "Quieter while music plays");
+        let quieter = either("노래가 나오면 작게", "Softer while music plays");
         self.paint_switch(canvas, view, duck, Icon::Note, quieter, scenery.duck);
     }
 
@@ -120,7 +121,7 @@ impl Sheet {
         let heard = if heard.is_empty() { either("모두 꺼져 있어요", "All are off").to_owned() } else { heard.join(", ") };
         let state = match (scenery.playing, scenery.sleeps_at) {
             (false, _) => super::desks::rests().to_owned(),
-            (true, Some(minute)) if words::is_korean() => format!("{}에 잠들어요", words::clock(minute)),
+            (true, Some(minute)) if words::is_korean() => format!("{}에 꺼져요", words::clock(minute)),
             (true, Some(minute)) => format!("Until {}", words::clock(minute)),
             (true, None) => either("재생 중", "Playing").to_owned(),
         };
