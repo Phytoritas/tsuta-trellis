@@ -1,5 +1,6 @@
 //! Colours of the two glass themes.
 
+use crate::canvas::{Shade, Wash};
 use crate::geometry::Color;
 use crate::glass::Light;
 use trellis_files::api::Ink;
@@ -140,4 +141,127 @@ pub const DARK: Theme = Theme {
     sheet: rgb(0x000000).alpha(0.22),
     shadow: rgb(0x000000),
     danger: rgb(0xFF9C92),
+};
+
+/// What the screens of Tsuta Win take beside [`Theme`]. Their panes are fuller than the glass of Trellis, because any
+/// picture can lie behind them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Desk {
+    pub theme: Theme,
+    /// Colour of panes, and the same without anything behind it.
+    pub pane: Color,
+    pub bar: Color,
+    pub ground: Color,
+    /// Colours that spread over panes and the bar. The first one lies on top.
+    pub washes: [Wash; 4],
+    /// Light along the upper edge of a pane.
+    pub edge: Color,
+    /// The line around a pane.
+    pub rim: Color,
+    pub shades: [Shade; 2],
+    pub ink: Color,
+    pub ink_soft: Color,
+    pub ink_faint: Color,
+    pub line: Color,
+    /// Buttons and tracks, and the same more strongly.
+    pub fill: Color,
+    pub fill_strong: Color,
+    /// The selected entry and the main button.
+    pub chosen: Color,
+    pub chosen_ink: Color,
+    /// Rings, sliders, marks of running programs and outlines of what is chosen.
+    pub accent: Color,
+    /// The band through open entries and the stems between them.
+    pub band: Color,
+    pub band_soft: Color,
+    /// Ticked boxes.
+    pub mark: Color,
+    pub on_mark: Color,
+    /// Ground of papers and thumbnails that no glass shines through.
+    pub sheet: Color,
+    /// A note in the user's own words.
+    pub note: Color,
+    pub note_ink: Color,
+    pub note_soft: Color,
+    /// The one warm colour, for what needs attention.
+    pub warm: Color,
+}
+
+const fn wash(center: (f32, f32), radius: (f32, f32), hex: u32, strength: f32) -> Wash {
+    Wash { center, radius, color: rgb(hex).alpha(strength) }
+}
+
+pub const DESK_LIGHT: Desk = Desk {
+    theme: LIGHT,
+    pane: rgb(0xFBFAF1).alpha(0.93),
+    bar: rgb(0xF9FBF1).alpha(0.84),
+    ground: rgb(0xFBFAF1),
+    washes: [
+        wash((0.04, 0.38), (0.52, 0.62), 0xFCD9BB, 0.66),
+        wash((0.62, -0.06), (0.48, 0.58), 0xCDEEC2, 0.69),
+        wash((1.04, 1.04), (0.56, 0.64), 0xF5E6BF, 0.72),
+        wash((0.34, 1.08), (0.4, 0.5), 0xDFF3D3, 0.63),
+    ],
+    edge: rgb(0xFFFFFF).alpha(0.95),
+    rim: rgb(0x143C28).alpha(0.16),
+    shades: [
+        Shade { down: 26.0, blur: 64.0, grow: -18.0, color: rgb(0x0C2C1E).alpha(0.42) },
+        Shade { down: 4.0, blur: 14.0, grow: 0.0, color: rgb(0x0C2C1E).alpha(0.1) },
+    ],
+    ink: rgb(0x12241C),
+    ink_soft: rgb(0x486054),
+    ink_faint: rgb(0x64796E),
+    line: rgb(0x123826).alpha(0.13),
+    fill: rgb(0x145032).alpha(0.065),
+    fill_strong: rgb(0x145032).alpha(0.12),
+    chosen: rgb(0x026E3E),
+    chosen_ink: rgb(0xFFFFFF),
+    accent: rgb(0x0B8A52),
+    band: rgb(0xC1ECBD),
+    band_soft: rgb(0xDCF5D6),
+    mark: rgb(0x026E3E),
+    on_mark: rgb(0xFFFFFF),
+    sheet: rgb(0xFFFEF8),
+    note: rgb(0xFFE9B0),
+    note_ink: rgb(0x2C2A1E),
+    note_soft: rgb(0x6B5F38),
+    warm: rgb(0xC8501F),
+};
+
+pub const DESK_DARK: Desk = Desk {
+    theme: DARK,
+    pane: rgb(0x091C1F).alpha(0.93),
+    bar: rgb(0x091E21).alpha(0.84),
+    ground: rgb(0x0B2023),
+    washes: [
+        wash((0.02, 0.82), (0.5, 0.6), 0x3A261A, 0.5),
+        wash((0.58, -0.08), (0.54, 0.6), 0x14513F, 0.58),
+        wash((1.04, 0.3), (0.5, 0.7), 0x123C5A, 0.5),
+        // Three are enough in the dark.
+        wash((0.0, 0.0), (0.0, 0.0), 0x000000, 0.0),
+    ],
+    edge: rgb(0xBAF0D6).alpha(0.36),
+    rim: rgb(0x96DCBE).alpha(0.2),
+    shades: [
+        Shade { down: 30.0, blur: 70.0, grow: -16.0, color: rgb(0x000000).alpha(0.72) },
+        Shade { down: 4.0, blur: 14.0, grow: 0.0, color: rgb(0x000000).alpha(0.3) },
+    ],
+    ink: rgb(0xECF6F0),
+    ink_soft: rgb(0xB3CABF),
+    ink_faint: rgb(0x8FAB9F),
+    line: rgb(0xC4F0DA).alpha(0.14),
+    fill: rgb(0xB4F0D4).alpha(0.07),
+    fill_strong: rgb(0xB4F0D4).alpha(0.13),
+    chosen: rgb(0x277A55),
+    chosen_ink: rgb(0xFFFFFF),
+    accent: rgb(0x72DBA6),
+    band: rgb(0x164F3E),
+    band_soft: rgb(0x103A31),
+    mark: rgb(0x8CE8B9),
+    on_mark: rgb(0x07291F),
+    sheet: rgb(0x12292B),
+    note: rgb(0xFFF3D2),
+    note_ink: rgb(0x2C2A1E),
+    note_soft: rgb(0x6B5F38),
+    warm: rgb(0xFF9A63),
 };

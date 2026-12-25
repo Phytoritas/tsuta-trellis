@@ -3,11 +3,12 @@
 
 use windows::Foundation::{IPropertyValue, PropertyValue};
 use windows::Graphics::Effects::{IGraphicsEffect, IGraphicsEffect_Impl, IGraphicsEffectSource, IGraphicsEffectSource_Impl};
-use windows::UI::Composition::{CompositionBrush, CompositionEffectSourceParameter, Compositor};
+use windows::Graphics::{IGeometrySource2D, IGeometrySource2D_Impl};
+use windows::UI::Composition::{CompositionBrush, CompositionEffectSourceParameter, CompositionPath, Compositor};
 use windows::Win32::Foundation::{E_BOUNDS, E_NOTIMPL};
-use windows::Win32::Graphics::Direct2D::CLSID_D2D1ColorMatrix;
+use windows::Win32::Graphics::Direct2D::{CLSID_D2D1ColorMatrix, ID2D1Factory, ID2D1Geometry};
 use windows::Win32::System::WinRT::Graphics::Direct2D::*;
-use windows::core::{GUID, HSTRING, Interface, PCWSTR, Result, h, implement};
+use windows::core::{GUID, HSTRING, Interface, PCWSTR, Ref, Result, h, implement};
 
 /// What the glass makes of the light behind it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -93,6 +94,29 @@ impl IGraphicsEffectD2D1Interop_Impl for ColorMatrix_Impl {
 
     fn GetSourceCount(&self) -> Result<u32> {
         Ok(1)
+    }
+}
+
+/// A Direct2D shape in the form Windows composition takes.
+#[implement(IGeometrySource2D, IGeometrySource2DInterop)]
+pub(crate) struct GlassShape(ID2D1Geometry);
+
+impl GlassShape {
+    pub(crate) fn path(shape: &ID2D1Geometry) -> Result<CompositionPath> {
+        let source: IGeometrySource2D = GlassShape(shape.clone()).into();
+        CompositionPath::Create(&source)
+    }
+}
+
+impl IGeometrySource2D_Impl for GlassShape_Impl {}
+
+impl IGeometrySource2DInterop_Impl for GlassShape_Impl {
+    fn GetGeometry(&self) -> Result<ID2D1Geometry> {
+        Ok(self.0.clone())
+    }
+
+    fn TryGetGeometryUsingFactory(&self, _: Ref<ID2D1Factory>) -> Result<ID2D1Geometry> {
+        Err(E_NOTIMPL.into())
     }
 }
 

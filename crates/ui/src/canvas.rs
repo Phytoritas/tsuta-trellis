@@ -1,8 +1,10 @@
 //! Drawing over Direct2D. All lengths are device independent pixels.
 
+use crate::emblems::{self, Emblem, Layer, Place, Ramp};
 use crate::geometry::{Color, Point, Rect};
 use crate::graphics::Device;
 use crate::icons::{self, Icon};
+use crate::outline::{self, Corner, Stem};
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -53,11 +55,14 @@ pub struct Style {
     pub fixed: bool,
     /// Every digit has the same width.
     pub tabular: bool,
+    /// Room added behind every character, as a part of the size. Large headings stand closer with a little less
+    /// than nothing.
+    pub tracking: f32,
 }
 
 impl Style {
     pub const fn new(size: f32, weight: Weight) -> Style {
-        Style { size, weight, align: Align::Left, keep: Keep::Start, fixed: false, tabular: false }
+        Style { size, weight, align: Align::Left, keep: Keep::Start, fixed: false, tabular: false, tracking: 0.0 }
     }
 
     pub const fn aligned(self, align: Align) -> Style {
@@ -74,6 +79,10 @@ impl Style {
 
     pub const fn tabular(self) -> Style {
         Style { tabular: true, ..self }
+    }
+
+    pub const fn tracked(self, tracking: f32) -> Style {
+        Style { tracking, ..self }
     }
 
     /// For the width of a text, which nothing else in the style changes.
@@ -115,6 +124,41 @@ struct Held {
     used: u64,
 }
 
+/// A drawing that was made once and is copied from then on.
+struct Stamp {
+    bitmap: ID2D1Bitmap1,
+    used: u64,
+}
+
+/// A shadow or a light around an area, as in a style sheet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shade {
+    pub down: f32,
+    /// Width of the soft edge, half of it on each side of the border.
+    pub blur: f32,
+    /// Makes it larger than the area, or smaller below zero.
+    pub grow: f32,
+    pub color: Color,
+}
+
+/// Colour that spreads from a place and is gone at the radius. Both are parts of the width and height of what
+/// it lies on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wash {
+    pub center: (f32, f32),
+    pub radius: (f32, f32),
+    pub color: Color,
+}
+
+/// A shape that is ready to be drawn.
+pub struct Shape(ID2D1PathGeometry1);
+
+impl Shape {
+    pub fn geometry(&self) -> &ID2D1Geometry {
+        &self.0
+    }
+}
+
 pub struct Canvas {
     pub device: Device,
     context: ID2D1DeviceContext,
@@ -130,10 +174,15 @@ pub struct Canvas {
     fixed_family: HSTRING,
     formats: HashMap<(u32, Weight, bool), Rc<Format>>,
     layouts: HashMap<u64, Rc<Layout>>,
-    advances: HashMap<(char, u32, Weight, bool, bool), f32>,
+    advances: HashMap<(char, u32, Weight, bool, bool, u32), f32>,
     icons: HashMap<Icon, (ID2D1PathGeometry1, bool)>,
     pictures: HashMap<usize, Held>,
     grain: ID2D1BitmapBrush1,
+    /// By side in physical pixels.
+    emblems: HashMap<(Emblem, u32), Stamp>,
+    softened: HashMap<Softened, Stamp>,
+    /// Draws the stamps while the window is being drawn.
+    aside: Option<ID2D1DeviceContext>,
 }
 
 fn vector(point: Point) -> Vector2 {
@@ -194,6 +243,9 @@ impl Canvas {
                 icons: HashMap::new(),
                 pictures: HashMap::new(),
                 grain,
+                emblems: HashMap::new(),
+                softened: HashMap::new(),
+                aside: None,
             })
         }
     }
@@ -222,12 +274,33 @@ impl Canvas {
             let last = self.frame.saturating_sub(2);
             self.pictures.retain(|_, held| held.used >= last);
         }
+        if self.emblems.len() > 160 {
+            self.emblems.retain(|_, stamp| stamp.used >= oldest);
+        }
+        if self.softened.len() > 48 {
+            self.softened.retain(|_, stamp| stamp.used >= oldest);
+        }
     }
 
     /// Frees what can be made again, while nothing is drawn for a longer time.
     pub fn rest(&mut self) {
         self.pictures.clear();
         self.layouts.clear();
+        self.emblems.clear();
+        self.softened.clear();
+        self.aside = None;
+    }
+
+    /// The same, and the driver gives back its reserve as well. Fonts, text formats and the device stay ready. Call
+    /// it once all windows are out of sight for a while, see [`Cooldown`](crate::graphics::Cooldown).
+    pub fn cool(&mut self) {
+        self.pictures.clear();
+        // Lines of text and small drawings weigh little, and without them the next picture would take three times
+        // as long.
+        if self.layouts.len() > 600 {
+            self.layouts.clear();
+        }
+        self.device.trim();
     }
 
     pub fn scale(&self) -> f32 {
@@ -537,10 +610,23 @@ impl Canvas {
     }
 
     fn grouped<R>(&mut self, area: Rect, opacity: f32, brush: Option<ID2D1Brush>, draw: impl FnOnce(&mut Canvas) -> R) -> R {
+        self.masked(area, opacity, brush, None, draw)
+    }
+
+    /// Draws only inside the shape, whose edge stays smooth.
+    fn masked<R>(
+        &mut self,
+        area: Rect,
+        opacity: f32,
+        brush: Option<ID2D1Brush>,
+        shape: Option<ID2D1Geometry>,
+        draw: impl FnOnce(&mut Canvas) -> R,
+    ) -> R {
+        let smooth = shape.is_some();
         let mut layer = D2D1_LAYER_PARAMETERS1 {
             contentBounds: edges(area),
-            geometricMask: ManuallyDrop::new(None),
-            maskAntialiasMode: D2D1_ANTIALIAS_MODE_ALIASED,
+            geometricMask: ManuallyDrop::new(shape),
+            maskAntialiasMode: if smooth { D2D1_ANTIALIAS_MODE_PER_PRIMITIVE } else { D2D1_ANTIALIAS_MODE_ALIASED },
             maskTransform: Matrix3x2::identity(),
             opacity,
             opacityBrush: ManuallyDrop::new(brush),
@@ -549,6 +635,7 @@ impl Canvas {
         unsafe {
             self.context.PushLayer(&layer, None);
             ManuallyDrop::drop(&mut layer.opacityBrush);
+            ManuallyDrop::drop(&mut layer.geometricMask);
         }
         let result = draw(self);
         unsafe { self.context.PopLayer() };
@@ -612,6 +699,437 @@ impl Canvas {
 /// Colours in the order blue, green, red, opacity, multiplied with the opacity already.
 const PIXELS: D2D1_PIXEL_FORMAT =
     D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
+
+/// What the screens of Tsuta Win need beyond the columns of Trellis.
+impl Canvas {
+    /// None for a shape without an area.
+    pub fn shape_of(&self, corners: &[Corner]) -> Option<Shape> {
+        (corners.len() > 2).then(|| self.traced(corners, true).ok().map(Shape)).flatten()
+    }
+
+    fn traced(&self, corners: &[Corner], closed: bool) -> Result<ID2D1PathGeometry1> {
+        self.shape(|sink| {
+            let bends = outline::bends(corners, closed);
+            let Some(first) = bends.first() else { return };
+            let (begin, end) = match closed {
+                true => (D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED),
+                false => (D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN),
+            };
+            unsafe {
+                sink.BeginFigure(vector(first.behind), begin);
+                for bend in bends.iter().skip(1).chain(closed.then_some(first)) {
+                    sink.AddLine(vector(bend.before));
+                    if bend.before != bend.behind {
+                        sink.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT {
+                            point1: vector(bend.corner),
+                            point2: vector(bend.behind),
+                        });
+                    }
+                }
+                sink.EndFigure(end);
+            }
+        })
+    }
+
+    pub fn fill_shape(&self, shape: &Shape, value: Color) {
+        unsafe { self.context.FillGeometry(&shape.0, self.paint(value), None) };
+    }
+
+    /// A line in the middle of the border of the shape.
+    pub fn outline_shape(&self, shape: &Shape, width: f32, value: Color) {
+        unsafe { self.context.DrawGeometry(&shape.0, self.paint(value), width, &self.round_ends) };
+    }
+
+    /// Joins an area with one or several others, see [`outline::stem`].
+    pub fn stem(&self, from: Rect, to: &[Rect], look: Stem, value: Color) {
+        if let Some(shape) = self.shape_of(&outline::stem(from, to, look)) {
+            self.fill_shape(&shape, value);
+        }
+    }
+
+    /// A dotted stem for what is not there now. The gap is the distance between the middles of two dots.
+    pub fn dotted_stem(&self, from: Point, to: Point, radius: f32, width: f32, gap: f32, value: Color) {
+        let round = D2D1_CAP_STYLE_ROUND;
+        let about = D2D1_STROKE_STYLE_PROPERTIES1 {
+            startCap: round,
+            endCap: round,
+            dashCap: round,
+            lineJoin: D2D1_LINE_JOIN_ROUND,
+            miterLimit: 10.0,
+            dashStyle: D2D1_DASH_STYLE_CUSTOM,
+            ..Default::default()
+        };
+        let dashes = [0.0, gap / width];
+        let line = self.traced(&outline::stem_line(from, to, radius), false);
+        let dots = unsafe { self.device.d2d_factory.CreateStrokeStyle(&about, Some(&dashes)) };
+        if let (Ok(line), Ok(dots)) = (line, dots) {
+            unsafe { self.context.DrawGeometry(&line, self.paint(value), width, &dots) };
+        }
+    }
+
+    /// A ring whose filled part grows clockwise from the top. The radius reaches the middle of the line.
+    pub fn ring(&self, center: Point, radius: f32, width: f32, part: f32, track: Color, value: Color) {
+        let whole = D2D1_ELLIPSE { point: vector(center), radiusX: radius, radiusY: radius };
+        let full = part >= 0.999;
+        if !full && track.a > 0.0 {
+            unsafe { self.context.DrawEllipse(&whole, self.paint(track), width, None) };
+        }
+        if full {
+            unsafe { self.context.DrawEllipse(&whole, self.paint(value), width, None) };
+        } else if part > 0.0 {
+            self.arc(center, radius, 0.0, part, width, value);
+        }
+    }
+
+    pub fn wash(&self, area: Rect, radius: f32, wash: &Wash) {
+        let made = self.stops(&[(0.0, wash.color), (1.0, wash.color.alpha(0.0))]).and_then(|stops| unsafe {
+            self.context.CreateRadialGradientBrush(
+                &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                    center: Vector2 { x: area.x + area.w * wash.center.0, y: area.y + area.h * wash.center.1 },
+                    gradientOriginOffset: Vector2 { x: 0.0, y: 0.0 },
+                    radiusX: area.w * wash.radius.0,
+                    radiusY: area.h * wash.radius.1,
+                },
+                None,
+                &stops,
+            )
+        });
+        if let Ok(brush) = made {
+            unsafe { self.context.FillRoundedRectangle(&rounded(area, radius), &brush) };
+        }
+    }
+
+    /// Draws only inside an area with round corners.
+    pub fn clipped_round<R>(&mut self, area: Rect, radius: f32, draw: impl FnOnce(&mut Canvas) -> R) -> R {
+        let shape = unsafe { self.device.d2d_factory.CreateRoundedRectangleGeometry(&rounded(area, radius)) };
+        let shape = shape.and_then(|shape| shape.cast::<ID2D1Geometry>()).ok();
+        self.masked(area, 1.0, None, shape, draw)
+    }
+
+    /// A soft shadow or light around the area. Nothing of it is drawn below the area, so a pane that is partly
+    /// see-through keeps its colour.
+    pub fn shade(&mut self, area: Rect, radius: f32, shade: Shade) {
+        let source = area.inset(-shade.grow, -shade.grow).moved(0.0, shade.down);
+        if source.is_empty() || shade.color.a <= 0.0 {
+            return;
+        }
+        let (soft, density) = Softened::new(source, (radius + shade.grow).max(0.0), shade.blur, self.scale);
+        if !self.softened.contains_key(&soft) {
+            let Ok(bitmap) = self.soften(soft) else {
+                return;
+            };
+            self.softened.insert(soft, Stamp { bitmap, used: 0 });
+        }
+        let Some(stamp) = self.softened.get_mut(&soft) else {
+            return;
+        };
+        stamp.used = self.frame;
+        let mask = stamp.bitmap.clone();
+        let reach = f32::from(soft.reach) / density;
+        let outer = self.snapped(source.inset(-reach, -reach));
+        let pieces = |core, start, length| {
+            let mut pieces = pieces(core, soft.reach, start, length, density);
+            pieces.iter_mut().for_each(|piece| piece.to = (self.snap(piece.to.0), self.snap(piece.to.1)));
+            pieces
+        };
+        let (across, down) = (pieces(soft.core.0, outer.x, outer.w), pieces(soft.core.1, outer.y, outer.h));
+        let draw = |canvas: &Canvas, part: Rect| unsafe {
+            canvas.context.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+            let ink = canvas.paint(shade.color);
+            for row in down.iter().filter_map(|row| row.within(part.y, part.bottom())) {
+                for column in across.iter().filter_map(|column| column.within(part.x, part.right())) {
+                    let to = D2D_RECT_F { left: column.to.0, top: row.to.0, right: column.to.1, bottom: row.to.1 };
+                    let from = D2D_RECT_F { left: column.from.0, top: row.from.0, right: column.from.1, bottom: row.from.1 };
+                    canvas.context.FillOpacityMask(&mask, ink, Some(&to), Some(&from));
+                }
+            }
+            canvas.context.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        };
+        // Beside the area nothing has to be cut out.
+        let inner = self.snapped(area);
+        draw(self, Rect::new(outer.x, outer.y, outer.w, inner.y - outer.y));
+        draw(self, Rect::new(outer.x, inner.bottom(), outer.w, outer.bottom() - inner.bottom()));
+        draw(self, Rect::new(outer.x, inner.y, inner.x - outer.x, inner.h));
+        draw(self, Rect::new(inner.right(), inner.y, outer.right() - inner.right(), inner.h));
+        let side = self.snap(radius + 0.5 / self.scale).min(inner.w / 2.0).min(inner.h / 2.0);
+        if side <= 0.0 {
+            return;
+        }
+        // Only the four round corners need a mask, which costs as much memory and time as it is large.
+        let hole = self.shape(|sink| {
+            for (part, radius) in [(inner.inset(-1.0, -1.0), 0.0), (area, radius)] {
+                trace_rounded(sink, part, radius);
+            }
+        });
+        let Ok(hole) = hole.and_then(|hole| hole.cast::<ID2D1Geometry>()) else {
+            return;
+        };
+        for x in [inner.x, inner.right() - side] {
+            for y in [inner.y, inner.bottom() - side] {
+                let corner = Rect::new(x, y, side, side);
+                self.masked(corner, 1.0, None, Some(hole.clone()), |canvas| draw(canvas, corner));
+            }
+        }
+    }
+
+    /// A blurred area as small as it can be, white on nothing.
+    fn soften(&mut self, soft: Softened) -> Result<ID2D1Bitmap1> {
+        let context = self.beside()?;
+        let (width, height) = soft.size();
+        let reach = f32::from(soft.reach);
+        let core = Rect::new(reach, reach, soft.core.0 as f32 / 4.0, soft.core.1 as f32 / 4.0);
+        unsafe {
+            let sharp = target(&context, width, height)?;
+            let brush = context.CreateSolidColorBrush(&color(Color::rgb(0xFFFFFF)), None)?;
+            draw_on(&context, &sharp, || {
+                context.FillRoundedRectangle(&rounded(core, soft.radius as f32 / 4.0), &brush);
+            })?;
+            let blur = context.CreateEffect(&CLSID_D2D1GaussianBlur)?;
+            blur.SetInput(0, &sharp, true);
+            let spread = D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32;
+            blur.SetValue(spread, D2D1_PROPERTY_TYPE_FLOAT, &soft.deviation().to_ne_bytes())?;
+            let done = target(&context, width, height)?;
+            let blurred = blur.GetOutput()?;
+            draw_on(&context, &done, || {
+                let copy = D2D1_COMPOSITE_MODE_SOURCE_OVER;
+                context.DrawImage(&blurred, None, None, D2D1_INTERPOLATION_MODE_LINEAR, copy);
+            })?;
+            Ok(done)
+        }
+    }
+
+    /// A folder or the start mark in a square. Its place is moved to whole pixels, where it is sharpest.
+    pub fn emblem(&mut self, emblem: Emblem, area: Rect, opacity: f32) {
+        let side = (area.w * self.scale).round() as u32;
+        if side == 0 || opacity <= 0.0 {
+            return;
+        }
+        let key = (emblem, side);
+        if !self.emblems.contains_key(&key) {
+            let Ok(bitmap) = self.stamp(emblem, side) else {
+                return;
+            };
+            self.emblems.insert(key, Stamp { bitmap, used: 0 });
+        }
+        let length = side as f32 / self.scale;
+        let place = edges(Rect::new(self.snap(area.x), self.snap(area.y), length, length));
+        let Some(stamp) = self.emblems.get_mut(&key) else {
+            return;
+        };
+        stamp.used = self.frame;
+        let exact = D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
+        unsafe { self.context.DrawBitmap(&stamp.bitmap, Some(&place), opacity.min(1.0), exact, None, None) };
+    }
+
+    fn stamp(&mut self, emblem: Emblem, side: u32) -> Result<ID2D1Bitmap1> {
+        let context = self.beside()?;
+        let done = target(&context, side, side)?;
+        let grow = side as f32 / emblems::SIDE;
+        let whole = Matrix3x2 { m11: grow, m22: grow, ..Matrix3x2::default() };
+        let mut result = Ok(());
+        draw_on(&context, &done, || {
+            result = emblem.layers().iter().try_for_each(|layer| self.draw_layer(&context, layer, whole));
+            unsafe { context.SetTransform(&Matrix3x2::identity()) };
+        })?;
+        result.map(|()| done)
+    }
+
+    fn draw_layer(&self, context: &ID2D1DeviceContext, layer: &Layer, whole: Matrix3x2) -> Result<()> {
+        // Direct2D knows no bounds of a line, so even a line is traced as something to fill.
+        let path = self.shape(|sink| trace(layer.path, true, sink))?;
+        unsafe {
+            let bounds = path.GetBounds(None)?;
+            let brush = self.ramp(context, &layer.ramp, bounds, layer.opacity)?;
+            context.SetTransform(&layer.place.map_or(whole, |place| placed(place) * whole));
+            if let Some(width) = layer.line {
+                context.DrawGeometry(&path, &brush, width, &self.round_ends);
+                return Ok(());
+            }
+            let Some(within) = layer.within else {
+                context.FillGeometry(&path, &brush, None);
+                return Ok(());
+            };
+            let limit = self.shape(|sink| trace(within, true, sink))?;
+            let mut combined = Ok(());
+            let inside = self.shape(|sink| {
+                combined = path.CombineWithGeometry(&limit, D2D1_COMBINE_MODE_INTERSECT, None, 0.02, sink);
+            })?;
+            combined?;
+            context.FillGeometry(&inside, &brush, None);
+        }
+        Ok(())
+    }
+
+    /// Colours across the bounds of a shape.
+    fn ramp(&self, context: &ID2D1DeviceContext, ramp: &Ramp, bounds: D2D_RECT_F, opacity: f32) -> Result<ID2D1Brush> {
+        let ends = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: Vector2 { x: ramp.from.0, y: ramp.from.1 },
+            endPoint: Vector2 { x: ramp.to.0, y: ramp.to.1 },
+        };
+        let transform = Matrix3x2 {
+            m11: bounds.right - bounds.left,
+            m12: 0.0,
+            m21: 0.0,
+            m22: bounds.bottom - bounds.top,
+            m31: bounds.left,
+            m32: bounds.top,
+        };
+        let ink = D2D1_BRUSH_PROPERTIES { opacity, transform };
+        let stops = self.stops(&ramp.stops)?;
+        unsafe { context.CreateLinearGradientBrush(&ends, Some(&ink), &stops)?.cast() }
+    }
+
+    /// The window is in the middle of being drawn when a stamp is missing, so another context makes it.
+    fn beside(&mut self) -> Result<ID2D1DeviceContext> {
+        if let Some(context) = &self.aside {
+            return Ok(context.clone());
+        }
+        let context = unsafe { self.context.GetDevice()?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)? };
+        Ok(self.aside.insert(context).clone())
+    }
+}
+
+/// Everything that decides how a softened area looks, so that areas of any size share one small stamp. Lengths are
+/// pixels of the stamp.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Softened {
+    /// Size of the area in quarters.
+    core: (u32, u32),
+    /// Radius of its corners in quarters.
+    radius: u32,
+    /// Standard deviation of the blur in 64ths.
+    deviation: u32,
+    /// How far the blur goes beyond the area.
+    reach: u16,
+}
+
+/// A part of a stamp and where it goes, along one side.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Piece {
+    from: (f32, f32),
+    to: (f32, f32),
+}
+
+impl Piece {
+    /// The part between two places on the screen.
+    fn within(&self, start: f32, end: f32) -> Option<Piece> {
+        let to = (self.to.0.max(start), self.to.1.min(end));
+        if to.0 >= to.1 {
+            return None;
+        }
+        let grow = (self.from.1 - self.from.0) / (self.to.1 - self.to.0);
+        let from = |place: f32| self.from.0 + (place - self.to.0) * grow;
+        Some(Piece { from: (from(to.0), from(to.1)), to })
+    }
+}
+
+impl Softened {
+    /// A wide blur has no fine parts, so its stamp gets by with fewer pixels than the screen.
+    const FINEST: f32 = 8.0;
+
+    /// Together with the pixels of the stamp that go into one device independent pixel.
+    fn new(area: Rect, radius: f32, blur: f32, scale: f32) -> (Softened, f32) {
+        let screen = (blur / 2.0 * scale).max(0.01);
+        let density = scale * (Softened::FINEST / screen).min(1.0);
+        let deviation = screen * density / scale;
+        let radius = radius.min(area.w / 2.0).min(area.h / 2.0) * density;
+        let reach = (deviation * 3.0).ceil() + 1.0;
+        // From here on the middle of the area looks the same however long it is.
+        let most = 2.0 * (reach + radius) + 2.0;
+        let quarters = |length: f32| ((length * density).min(most) * 4.0).round().max(1.0) as u32;
+        let soft = Softened {
+            core: (quarters(area.w), quarters(area.h)),
+            radius: (radius * 4.0).round() as u32,
+            deviation: (deviation * 64.0).round().max(1.0) as u32,
+            reach: reach as u16,
+        };
+        (soft, density)
+    }
+
+    fn deviation(&self) -> f32 {
+        self.deviation as f32 / 64.0
+    }
+
+    fn size(&self) -> (u32, u32) {
+        let whole = |core: u32| core.div_ceil(4) + 2 * u32::from(self.reach);
+        (whole(self.core.0), whole(self.core.1))
+    }
+}
+
+/// Both ends of a stamp keep their size, and what is between them is stretched.
+fn pieces(core: u32, reach: u16, start: f32, length: f32, density: f32) -> Vec<Piece> {
+    let stamp = core as f32 / 4.0 + 2.0 * f32::from(reach);
+    let end = start + length;
+    if length * density <= stamp + 1.0 {
+        return vec![Piece { from: (0.0, stamp), to: (start, end) }];
+    }
+    let kept = (stamp / 2.0 - 0.5).floor();
+    let (first, last) = (start + kept / density, end - kept / density);
+    vec![
+        Piece { from: (0.0, kept), to: (start, first) },
+        Piece { from: (kept, stamp - kept), to: (first, last) },
+        Piece { from: (stamp - kept, stamp), to: (last, end) },
+    ]
+}
+
+/// Grows, turns and moves a path to its place.
+fn placed(place: Place) -> Matrix3x2 {
+    let (sine, cosine) = place.turn.to_radians().sin_cos();
+    let (across, down) = place.grow;
+    Matrix3x2 { m11: across * cosine, m12: across * sine, m21: -down * sine, m22: down * cosine, m31: place.x, m32: place.y }
+}
+
+/// Adds an area with round corners as one figure.
+fn trace_rounded(sink: &ID2D1GeometrySink, area: Rect, radius: f32) {
+    let radius = radius.min(area.w / 2.0).min(area.h / 2.0).max(0.0);
+    let (left, right) = (area.x + radius, area.right() - radius);
+    let (top, bottom) = (area.y + radius, area.bottom() - radius);
+    let point = |x, y| Vector2 { x, y };
+    let arc = |point| D2D1_ARC_SEGMENT {
+        point,
+        size: D2D_SIZE_F { width: radius, height: radius },
+        rotationAngle: 0.0,
+        sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+        arcSize: D2D1_ARC_SIZE_SMALL,
+    };
+    unsafe {
+        sink.BeginFigure(point(left, area.y), D2D1_FIGURE_BEGIN_FILLED);
+        for (line, round) in [
+            (point(right, area.y), point(area.right(), top)),
+            (point(area.right(), bottom), point(right, area.bottom())),
+            (point(left, area.bottom()), point(area.x, bottom)),
+            (point(area.x, top), point(left, area.y)),
+        ] {
+            sink.AddLine(line);
+            sink.AddArc(&arc(round));
+        }
+        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+    }
+}
+
+fn target(context: &ID2D1DeviceContext, width: u32, height: u32) -> Result<ID2D1Bitmap1> {
+    let about = D2D1_BITMAP_PROPERTIES1 {
+        pixelFormat: PIXELS,
+        dpiX: 96.0,
+        dpiY: 96.0,
+        bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+        ..Default::default()
+    };
+    unsafe { context.CreateBitmap(D2D_SIZE_U { width, height }, None, 0, &about) }
+}
+
+/// Draws on an empty bitmap.
+fn draw_on(context: &ID2D1DeviceContext, bitmap: &ID2D1Bitmap1, draw: impl FnOnce()) -> Result<()> {
+    unsafe {
+        context.SetTarget(bitmap);
+        context.BeginDraw();
+        context.Clear(Some(&D2D1_COLOR_F::default()));
+        draw();
+        let drawn = context.EndDraw(None, None);
+        context.SetTarget(None);
+        drawn
+    }
+}
 
 /// A blurred copy of a part of the picture, the ground of glass that floats above it.
 pub struct Frost(ID2D1ImageBrush);
@@ -690,7 +1208,7 @@ impl Canvas {
             '\u{4E00}'..='\u{9FFF}' => '\u{4E00}',
             _ => letter,
         };
-        let key = (alike, style.size.to_bits(), style.weight, style.fixed, style.tabular);
+        let key = (alike, style.size.to_bits(), style.weight, style.fixed, style.tabular, style.tracking.to_bits());
         if let Some(advance) = self.advances.get(&key) {
             return *advance;
         }
@@ -699,7 +1217,7 @@ impl Canvas {
             let letters: String = ('!'..='~').flat_map(|letter| [letter, ' ']).collect();
             let stops = self.stops_of(&letters, style);
             for (letter, around) in ('!'..='~').zip(stops.windows(2).step_by(2)) {
-                self.advances.insert((letter, key.1, key.2, key.3, key.4), around[1].1 - around[0].1);
+                self.advances.insert((letter, key.1, key.2, key.3, key.4, key.5), around[1].1 - around[0].1);
             }
             if let Some(advance) = self.advances.get(&key) {
                 return *advance;
@@ -745,7 +1263,7 @@ impl Canvas {
         let mut hasher = DefaultHasher::new();
         text.hash(&mut hasher);
         (style.size.to_bits(), style.weight, style.align, style.keep, style.fixed, style.tabular).hash(&mut hasher);
-        (width.to_bits(), wrap).hash(&mut hasher);
+        (width.to_bits(), wrap, style.tracking.to_bits()).hash(&mut hasher);
         let key = hasher.finish();
         if let Some(layout) = self.layouts.get(&key)
             && *layout.text == *text
@@ -806,9 +1324,12 @@ impl Canvas {
                 Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
                 Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
             })?;
+            let whole = DWRITE_TEXT_RANGE { startPosition: 0, length: letters.len() as u32 };
             if style.tabular {
-                let whole = DWRITE_TEXT_RANGE { startPosition: 0, length: letters.len() as u32 };
                 inner.SetTypography(&self.figures, whole)?;
+            }
+            if style.tracking != 0.0 {
+                inner.cast::<IDWriteTextLayout1>()?.SetCharacterSpacing(0.0, style.tracking * style.size, 0.0, whole)?;
             }
             if wrap {
                 inner.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
@@ -1019,6 +1540,40 @@ fn trace(data: &str, filled: bool, sink: &ID2D1GeometrySink) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_layer_of_an_emblem_has_room_for_its_colours() {
+        let canvas = Canvas::new(Device::quick().unwrap()).unwrap();
+        for emblem in emblems::Tone::ALL.map(Emblem::Folder).into_iter().chain([Emblem::Mark, Emblem::MarkDusk]) {
+            for layer in emblem.layers() {
+                let path = canvas.shape(|sink| trace(layer.path, true, sink)).unwrap();
+                let bounds = unsafe { path.GetBounds(None) }.unwrap();
+                assert!(bounds.right - bounds.left > 1.0 && bounds.bottom - bounds.top > 1.0, "{}", layer.path);
+                assert!(layer.place.is_some() || (bounds.left >= 0.0 && bounds.right <= emblems::SIDE));
+            }
+        }
+    }
+
+    #[test]
+    fn a_soft_stamp_is_small_and_covers_the_whole_length() {
+        let screen = Rect::new(0.0, 0.0, 3840.0, 2160.0);
+        let (soft, density) = Softened::new(screen, 10.0, 64.0, 2.0);
+        assert!(soft.size().0 <= 128 && soft.size().1 <= 128);
+        // A larger area takes the same stamp.
+        assert_eq!(Softened::new(Rect::new(9.0, 9.0, 900.0, 700.0), 10.0, 64.0, 2.0).0, soft);
+        let reach = f32::from(soft.reach) / density;
+        let found = pieces(soft.core.0, soft.reach, -reach, screen.w + reach * 2.0, density);
+        assert_eq!((found[0].to.0, found[2].to.1), (-reach, screen.w + reach));
+        assert!(found.windows(2).all(|pair| pair[0].to.1 == pair[1].to.0 && pair[0].from.1 == pair[1].from.0));
+        // The ends keep their size.
+        assert!(((found[0].to.1 - found[0].to.0) * density - found[0].from.1).abs() < 0.001);
+        let half = Piece { from: (10.0, 20.0), to: (100.0, 200.0) }.within(150.0, 500.0);
+        assert_eq!(half, Some(Piece { from: (15.0, 20.0), to: (150.0, 200.0) }));
+        assert_eq!(found[0].within(5000.0, 6000.0), None);
+        let (small, density) = Softened::new(Rect::new(0.0, 0.0, 14.0, 14.0), 7.0, 5.0, 2.0);
+        let reach = f32::from(small.reach) / density;
+        assert_eq!(pieces(small.core.0, small.reach, 0.0, 14.0 + reach * 2.0, density).len(), 1);
+    }
 
     #[test]
     fn hangul_in_pieces_is_put_together() {
