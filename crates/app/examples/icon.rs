@@ -1,187 +1,160 @@
-//! Rebuild all three icons with `cargo run -p tsuta-trellis --example icon`.
+//! Rebuild the application and tray icons with `cargo run -p tsuta-trellis --example icon`.
 //! An optional output path writes just the application ICO.
-//! The PNG is the source for the large sizes. Small sizes have their own drawing.
 
-use std::path::{Path, PathBuf};
-use windows::Win32::Foundation::GENERIC_READ;
+use std::fmt::Write;
+use std::path::Path;
+use tsuta_ui::canvas::Canvas;
+use tsuta_ui::emblems::{Emblem, SIDE, Tone};
+use tsuta_ui::geometry::Rect;
+use tsuta_ui::graphics::Device;
+use windows::Win32::Foundation::GENERIC_WRITE;
+use windows::Win32::Graphics::Direct2D::Common::*;
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::*;
 use windows::core::{HSTRING, Result};
 
+const FOLDER: Emblem = Emblem::Folder(Tone::Jade);
 const SIZES: [u32; 10] = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256];
-const TRAY_SIZES: [u32; 6] = [16, 20, 24, 32, 40, 48];
 
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("icon");
-    let output = std::env::args_os().nth(1).map(PathBuf::from);
-    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? }
-    let icon = application(&source.join("tsuta-trellis-1024.png"));
-    unsafe { CoUninitialize() }
-    let icon = icon?;
-    if let Some(path) = output {
-        std::fs::write(path, icon)?;
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
+    let result = generate();
+    unsafe { CoUninitialize() };
+    result
+}
+
+fn generate() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let images: IWICImagingFactory = unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)? };
+    let mut canvas = Canvas::new(Device::quick()?)?;
+    let mut frames = Vec::new();
+    for side in SIZES {
+        let image = draw(&images, &mut canvas, side)?;
+        let mut pixels = vec![0; (side * side * 4) as usize];
+        unsafe { image.CopyPixels(std::ptr::null(), side * 4, &mut pixels)? };
+        frames.push((side, pixels));
+    }
+    if let Some(path) = std::env::args_os().nth(1) {
+        std::fs::write(path, ico(&frames))?;
     } else {
-        std::fs::write(source.join("tsuta-trellis.ico"), icon)?;
-        for (name, look) in [("tray-dark.ico", Look::Dark), ("tray-light.ico", Look::Light)] {
-            let frames = TRAY_SIZES.map(|size| (size, draw(size, look)));
-            std::fs::write(source.join(name), ico(&frames))?;
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("icon");
+        std::fs::write(folder.join("tsuta-trellis.ico"), ico(&frames))?;
+        let tray = ico(&frames[..SIZES.partition_point(|&side| side <= 48)]);
+        for name in ["tray-light.ico", "tray-dark.ico"] {
+            std::fs::write(folder.join(name), &tray)?;
         }
+        let large = draw(&images, &mut canvas, 1024)?;
+        png(&images, &large, &folder.join("tsuta-trellis-1024.png"))?;
+        std::fs::write(folder.join("mark.svg"), svg())?;
     }
     Ok(())
 }
 
-fn application(path: &Path) -> Result<Vec<u8>> {
-    unsafe {
-        let images: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-        let decoder = images.CreateDecoderFromFilename(
-            &HSTRING::from(path.as_os_str()),
-            None,
-            GENERIC_READ,
-            WICDecodeMetadataCacheOnLoad,
-        )?;
-        // Premultiply before filtering to keep the four cutouts and the outside edge clean.
-        let frame = decoder.GetFrame(0)?;
-        let source = WICConvertBitmapSource(&GUID_WICPixelFormat32bppPBGRA, &frame)?;
-        let mut frames = Vec::new();
-        for size in SIZES {
-            let pixels = if size < 40 {
-                draw(size, Look::App)
-            } else {
-                let scaler = images.CreateBitmapScaler()?;
-                scaler.Initialize(&source, size, size, WICBitmapInterpolationModeFant)?;
-                let straight = WICConvertBitmapSource(&GUID_WICPixelFormat32bppBGRA, &scaler)?;
-                let mut pixels = vec![0; (size * size * 4) as usize];
-                straight.CopyPixels(std::ptr::null(), size * 4, &mut pixels)?;
-                pixels
-            };
-            frames.push((size, pixels));
-        }
-        Ok(ico(&frames))
-    }
-}
-
-// Dimensions in physical pixels. Each rail is parallel to one of the diagonals.
-// Keeping the centre on a half pixel leaves a clear row of pixels in each opening.
-struct Grid {
-    extent: f32,
-    corner: f32,
-    inside: f32,
-    outside: f32,
-    leaf: f32,
-}
-
-impl Grid {
-    fn for_size(size: u32) -> Self {
-        let (extent, corner, inside, outside, leaf) = match size {
-            16 => (7.85, 2.55, 1.50, 5.45, 5.50),
-            20 => (9.85, 2.85, 1.85, 6.80, 6.80),
-            24 => (11.9, 3.50, 2.10, 8.20, 8.0),
-            32 => (15.8, 4.2, 2.80, 11.30, 10.8),
-            40 => (19.5, 5.4, 3.45, 14.00, 13.3),
-            48 => (23.5, 6.5, 4.05, 16.65, 16.0),
-            _ => unreachable!("only small icons use the pixel grid"),
-        };
-        Self { extent, corner, inside, outside, leaf }
-    }
-
-    fn trellis(&self, u: f32, v: f32) -> bool {
-        let (a, b) = (u.abs(), v.abs());
-        let rail = self.extent - self.corner;
-        let x = (a - rail).max(0.0);
-        let y = (b - rail).max(0.0);
-        let hole = a.min(b) > self.inside && a.max(b) < self.outside;
-        x * x + y * y <= self.corner * self.corner && !hole
-    }
-
-    // Width along the diagonal, from the point to the two lobes and the stalk.
-    fn ivy(&self, u: f32, along: f32) -> bool {
-        let t = (along - 0.25) / self.leaf - 0.05;
-        if !(0.0..=1.0).contains(&t) {
-            return false;
-        }
-        let smooth = |x: f32| x * x * (3.0 - 2.0 * x);
-        let w = if t < 0.41 {
-            0.03 + 0.37 * t
-        } else if t < 0.66 {
-            0.182 + 0.228 * smooth((t - 0.41) / 0.25)
-        } else {
-            0.41 - 0.29 * smooth((t - 0.66) / 0.34)
-        };
-        u.abs() <= 2.0 * self.leaf * w
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Look {
-    App,
-    Dark,
-    Light,
-}
-
-fn bgr(rgb: u32) -> [f32; 3] {
-    [0, 8, 16].map(|shift| ((rgb >> shift) & 255u32) as f32)
-}
-
-fn mix(a: u32, b: u32, amount: f32) -> [f32; 3] {
-    let t = amount.clamp(0.0, 1.0);
-    let (a, b) = (bgr(a), bgr(b));
-    std::array::from_fn(|i| a[i] * (1.0 - t) + b[i] * t)
-}
-
-fn pigment(grid: &Grid, look: Look, side: f32, x: f32, y: f32) -> Option<[f32; 3]> {
-    let u = x + y - side;
-    let v = y - x - 1.0;
-    let along = (side - x + y) * 0.5;
-    let leaf = grid.ivy(u, along);
-    if !leaf && !grid.trellis(u, v) {
-        return None;
-    }
-    let stem = u.abs() <= grid.inside && v < grid.outside;
-
-    let color = match look {
-        Look::Dark => bgr(if leaf || stem { 0xB2EF78 } else { 0x72C9FF }),
-        Look::Light => bgr(if leaf || stem { 0x007850 } else { 0x1464B6 }),
-        Look::App if leaf => {
-            let depth = along / grid.leaf;
-            if u < 0.0 { mix(0xE2FF64, 0x68C20C, depth) } else { mix(0xC0F433, 0x0C9A52, depth) }
-        }
-        Look::App if stem => mix(0x08ABC9, 0x48F6FA, 0.62 - u / grid.inside * 0.49),
-        Look::App if v.abs() < grid.inside => mix(0x1085F6, 0x084ECF, x / side),
-        Look::App => {
-            let edge = u.abs().max(v.abs());
-            let rim = (edge - grid.outside) / (grid.extent - grid.outside);
-            let light = if u < 0.0 { rim } else { 1.0 - rim };
-            mix(0x054DC3, 0x20CCFF, 0.17 + 0.28 * v / grid.extent + 0.92 * light)
-        }
+/// The folder spans 112 of the emblem's 128 units. Seven samples per pixel let both sides
+/// land on whole pixels even at 16 px. Keep a pixel clear on each side from 20 to 40 px.
+fn draw(images: &IWICImagingFactory, canvas: &mut Canvas, side: u32) -> Result<IWICBitmapSource> {
+    let margin = match side {
+        16 => 0,
+        20..=40 => 1,
+        _ => (side + 15) / 30,
     };
-    Some(color)
+    let samples = if side <= 256 { 7 } else { 2 };
+    let width = side * samples;
+    let extent = (side - 2 * margin) as f32 * samples as f32 * SIDE / 112.0;
+    let mut area = Rect::new(0.0, 0.0, width as f32, width as f32).centered(extent, extent);
+    if side <= 48 {
+        // The base at y = 111 should end on a full row, too.
+        let bottom = area.y + extent * 111.0 / SIDE;
+        area.y += (bottom / samples as f32).round() * samples as f32 - bottom;
+    }
+    let context = canvas.device.context.clone();
+    let bitmap = |options| {
+        let about = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: options,
+            ..Default::default()
+        };
+        unsafe { context.CreateBitmap(D2D_SIZE_U { width, height: width }, None, 0, &about) }
+    };
+    let target = bitmap(D2D1_BITMAP_OPTIONS_TARGET)?;
+    let readable = bitmap(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW)?;
+    unsafe {
+        context.SetTarget(&target);
+        context.BeginDraw();
+        context.Clear(None);
+        canvas.begin(1.0);
+        canvas.emblem(FOLDER, area, 1.0);
+        context.EndDraw(None, None)?;
+        context.SetTarget(None);
+        readable.CopyFromBitmap(None, &target, None)?;
+        let mapped = readable.Map(D2D1_MAP_OPTIONS_READ)?;
+        let pixels = std::slice::from_raw_parts(mapped.bits, (mapped.pitch * width) as usize);
+        // Canvas skips an emblem if its device was lost. Never ship an empty icon.
+        let center = (width / 2 * mapped.pitch + width / 2 * 4) as usize;
+        assert_eq!(pixels[center + 3], 255, "missing Trellis emblem");
+        let source = images.CreateBitmapFromMemory(width, width, &GUID_WICPixelFormat32bppPBGRA, mapped.pitch, pixels);
+        readable.Unmap()?;
+        // Filter premultiplied colours before converting to straight alpha for both file formats.
+        let scaler = images.CreateBitmapScaler()?;
+        scaler.Initialize(&source?, side, side, WICBitmapInterpolationModeFant)?;
+        WICConvertBitmapSource(&GUID_WICPixelFormat32bppBGRA, &scaler)
+    }
 }
 
-/// Integrate coverage inside a pixel. No interpolation between sizes.
-fn draw(size: u32, look: Look) -> Vec<u8> {
-    let grid = Grid::for_size(size);
-    let mut pixels = Vec::with_capacity((size * size * 4) as usize);
-    const SAMPLES: u32 = 12;
-    let at = |x: u32, i: u32| x as f32 + (i as f32 + 0.5) / SAMPLES as f32;
-    for y in 0..size {
-        for x in 0..size {
-            let mut count = 0u32;
-            let mut sum = [0.0; 3];
-            for j in 0..SAMPLES {
-                for i in 0..SAMPLES {
-                    if let Some(color) = pigment(&grid, look, size as f32, at(x, i), at(y, j)) {
-                        count += 1;
-                        for (s, c) in sum.iter_mut().zip(color) {
-                            *s += c;
-                        }
-                    }
-                }
-            }
-            pixels.extend(sum.map(|c| (c / count.max(1) as f32).round() as u8));
-            pixels.push(((count * 255 + SAMPLES * SAMPLES / 2) / (SAMPLES * SAMPLES)) as u8);
+fn png(images: &IWICImagingFactory, picture: &IWICBitmapSource, path: &Path) -> Result<()> {
+    unsafe {
+        let stream = images.CreateStream()?;
+        stream.InitializeFromFilename(&HSTRING::from(path), GENERIC_WRITE.0)?;
+        let encoder = images.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+        encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
+        let mut frame = None;
+        encoder.CreateNewFrame(&mut frame, std::ptr::null_mut())?;
+        let frame = frame.unwrap();
+        frame.Initialize(None)?;
+        frame.WriteSource(picture, std::ptr::null())?;
+        frame.Commit()?;
+        encoder.Commit()
+    }
+}
+
+/// Keep the same framing as the large Windows icon, with four units trimmed on each side.
+fn svg() -> String {
+    let mut svg = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="4 4 120 120">"#);
+    for (i, layer) in FOLDER.layers().into_iter().enumerate() {
+        assert!(layer.place.is_none());
+        let (x, y) = layer.ramp.from;
+        let (u, v) = layer.ramp.to;
+        svg.push('\n');
+        writeln!(svg, r#"  <linearGradient id="g{i}" x1="{x}" y1="{y}" x2="{u}" y2="{v}">"#).unwrap();
+        for (offset, color) in layer.ramp.stops {
+            let [r, g, b] = [color.r, color.g, color.b].map(|c| (c * 255.0).round() as u8);
+            let alpha = color.a;
+            writeln!(svg, r##"    <stop offset="{offset}" stop-color="#{r:02X}{g:02X}{b:02X}" stop-opacity="{alpha}"/>"##)
+                .unwrap();
+        }
+        writeln!(svg, "  </linearGradient>").unwrap();
+        if let Some(clip) = layer.within {
+            writeln!(svg, r#"  <clipPath id="c{i}"><path d="{clip}"/></clipPath>"#).unwrap();
+        }
+        write!(svg, r#"  <path opacity="{}" d="{}" "#, layer.opacity, layer.path).unwrap();
+        if layer.within.is_some() {
+            write!(svg, r#"clip-path="url(#c{i})" "#).unwrap();
+        }
+        if let Some(width) = layer.line {
+            write!(
+                svg,
+                r#"fill="none" stroke="url(#g{i})" stroke-width="{width}" stroke-linecap="round" stroke-linejoin="round"/>"#
+            )
+            .unwrap();
+        } else {
+            write!(svg, r#"fill="url(#g{i})"/>"#).unwrap();
         }
     }
-    pixels
+    svg.push_str("\n</svg>\n");
+    svg
 }
 
 /// Windows DIBs have bottom-up rows of straight BGRA and a DWORD-aligned AND mask.
