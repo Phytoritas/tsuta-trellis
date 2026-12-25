@@ -1,0 +1,514 @@
+//! The windows of the panels. The window procedure only notes what happened, and the loop of the host works through
+//! the notes afterwards. So nothing of the program is ever entered twice.
+
+use crate::panel::*;
+use crate::program::Frames;
+use std::any::Any;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, Once, PoisonError};
+use trellis_actions::window::clipboard_text;
+use tsuta_shell::{Rect as Pixels, WindowId};
+use tsuta_ui::canvas::{Canvas, Shape};
+use tsuta_ui::geometry::{Point, Rect};
+use tsuta_ui::graphics::{Device, Surface};
+use tsuta_ui::layers::Stage;
+use tsuta_ui::outline::Corner;
+use tsuta_ui::theme::Desk;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemServices::{MK_LBUTTON, MK_MBUTTON, MK_RBUTTON};
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Input::Ime::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{PCWSTR, Result, w};
+
+/// Another thread left something for the host.
+pub const WM_NEWS: u32 = WM_APP + 1;
+/// A result of [Orders::work] or a pasted text is there.
+pub const WM_RESULT: u32 = WM_APP + 2;
+/// A program that reads the screen aloud pressed something. Its place comes in pixels.
+pub const WM_PRESS: u32 = WM_APP + 3;
+
+/// What a window heard. Places are pixels within the window.
+#[derive(Clone, Debug)]
+pub enum Heard {
+    Move(POINT),
+    Down(POINT, Button),
+    Up(POINT, Button),
+    Leave,
+    Wheel(POINT, f32),
+    Letter(u16),
+    Compose(String),
+    Commit(String),
+    /// The user went to a window of another program.
+    Left,
+    Close,
+    Press(POINT),
+    News,
+    Result,
+    Hotkey(usize),
+    /// Monitors or resolutions changed.
+    Monitors,
+    /// Colours or transparency changed.
+    Look,
+    /// Windows shuts down.
+    End,
+}
+
+thread_local! {
+    static HEARD: RefCell<VecDeque<(HWND, Heard)>> = const { RefCell::new(VecDeque::new()) };
+    /// Answers whether a window has something at a place, and what the pointer looks like there.
+    static ANSWERS: RefCell<Option<Box<dyn Answers>>> = const { RefCell::new(None) };
+    static TRACKED: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
+}
+
+/// Questions that Windows wants answered at once.
+pub trait Answers {
+    /// None when the program is busy or does not know the window.
+    fn holds(&self, window: HWND, at: POINT) -> Option<bool>;
+    fn cursor(&self, window: HWND) -> Option<Cursor>;
+    /// What a program that reads the screen aloud gets, see [crate::aloud].
+    fn aloud(&self, window: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT>;
+}
+
+pub fn answer_with(answers: Option<Box<dyn Answers>>) {
+    ANSWERS.with(|own| *own.borrow_mut() = answers);
+}
+
+fn ask<R>(question: impl FnOnce(&dyn Answers) -> Option<R>) -> Option<R> {
+    ANSWERS.with(|own| question(&**own.try_borrow().ok()?.as_ref()?))
+}
+
+fn note(window: HWND, heard: Heard) {
+    HEARD.with(|own| {
+        let mut waiting = own.borrow_mut();
+        // Only the last of several moves counts.
+        if let (Heard::Move(_), Some((last, Heard::Move(_)))) = (&heard, waiting.back())
+            && *last == window
+        {
+            waiting.pop_back();
+        }
+        waiting.push_back((window, heard));
+    });
+}
+
+pub fn next_heard() -> Option<(HWND, Heard)> {
+    HEARD.with(|own| own.borrow_mut().pop_front())
+}
+
+/// The two halves of a message parameter as signed numbers.
+fn halves(lparam: LPARAM) -> POINT {
+    POINT { x: (lparam.0 & 0xFFFF) as i16 as i32, y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32 }
+}
+
+extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    receive(window, message, wparam, lparam).unwrap_or_else(|| unsafe { DefWindowProcW(window, message, wparam, lparam) })
+}
+
+fn receive(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+    const DONE: Option<LRESULT> = Some(LRESULT(0));
+    let heard = match message {
+        WM_NCHITTEST => {
+            let mut at = halves(lparam);
+            let _ = unsafe { ScreenToClient(window, &mut at) };
+            let holds = ask(|answers| answers.holds(window, at)).unwrap_or(true);
+            return Some(LRESULT(if holds { HTCLIENT as isize } else { HTTRANSPARENT as isize }));
+        }
+        WM_MOUSEACTIVATE => {
+            let still = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } as u32 & WS_EX_NOACTIVATE.0 != 0;
+            return still.then_some(LRESULT(MA_NOACTIVATE as isize));
+        }
+        WM_SETCURSOR if lparam.0 as u32 & 0xFFFF == HTCLIENT => {
+            show_cursor(ask(|answers| answers.cursor(window)).unwrap_or_default());
+            return Some(LRESULT(1));
+        }
+        WM_ERASEBKGND => return Some(LRESULT(1)),
+        WM_GETOBJECT => return ask(|answers| answers.aloud(window, wparam, lparam)),
+        WM_MOUSEMOVE => {
+            track(window);
+            Heard::Move(halves(lparam))
+        }
+        WM_MOUSELEAVE => {
+            TRACKED.set(HWND::default());
+            Heard::Leave
+        }
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
+            unsafe { SetCapture(window) };
+            Heard::Down(halves(lparam), button(message))
+        }
+        WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => {
+            if wparam.0 as u32 & (MK_LBUTTON.0 | MK_RBUTTON.0 | MK_MBUTTON.0) == 0 {
+                let _ = unsafe { ReleaseCapture() };
+            }
+            Heard::Up(halves(lparam), button(message))
+        }
+        WM_CANCELMODE => Heard::Leave,
+        WM_MOUSEWHEEL => {
+            let mut at = halves(lparam);
+            let _ = unsafe { ScreenToClient(window, &mut at) };
+            Heard::Wheel(at, (wparam.0 >> 16) as i16 as f32 / WHEEL_DELTA as f32)
+        }
+        WM_ACTIVATE => {
+            let other = HWND(lparam.0 as *mut _);
+            if wparam.0 as u32 & 0xFFFF == WA_INACTIVE && !is_ours(other) {
+                note(window, Heard::Left);
+            }
+            return None;
+        }
+        // The Alt key opens no menu here.
+        WM_SYSCOMMAND if wparam.0 as u32 & 0xFFF0 == SC_KEYMENU => return DONE,
+        WM_CHAR => Heard::Letter(wparam.0 as u16),
+        // The unfinished syllable is drawn in the text itself, so the input method shows no window for it.
+        WM_IME_SETCONTEXT => {
+            let shown = LPARAM(lparam.0 & !(ISC_SHOWUICOMPOSITIONWINDOW as isize));
+            return Some(unsafe { DefWindowProcW(window, message, wparam, shown) });
+        }
+        WM_IME_STARTCOMPOSITION => return DONE,
+        WM_IME_COMPOSITION => {
+            let parts = IME_COMPOSITION_STRING(lparam.0 as u32);
+            if parts.contains(GCS_RESULTSTR) {
+                note(window, Heard::Commit(composition(window, GCS_RESULTSTR)));
+            }
+            if parts.contains(GCS_COMPSTR) || lparam.0 == 0 {
+                let text = if lparam.0 == 0 { String::new() } else { composition(window, GCS_COMPSTR) };
+                note(window, Heard::Compose(text));
+            }
+            return DONE;
+        }
+        WM_IME_ENDCOMPOSITION => Heard::Compose(String::new()),
+        WM_CLOSE => Heard::Close,
+        WM_NEWS => Heard::News,
+        WM_RESULT => Heard::Result,
+        WM_PRESS => Heard::Press(halves(lparam)),
+        WM_HOTKEY => Heard::Hotkey(wparam.0),
+        WM_DISPLAYCHANGE | WM_DPICHANGED => Heard::Monitors,
+        WM_SETTINGCHANGE => {
+            let name = PCWSTR(lparam.0 as *const u16);
+            let colours = !name.is_null() && unsafe { name.to_string() }.is_ok_and(|name| name == "ImmersiveColorSet");
+            if colours {
+                Heard::Look
+            } else if wparam.0 as u32 == SPI_SETWORKAREA.0 {
+                Heard::Monitors
+            } else {
+                return None;
+            }
+        }
+        WM_ENDSESSION if wparam.0 != 0 => Heard::End,
+        _ => return None,
+    };
+    note(window, heard);
+    DONE
+}
+
+fn button(message: u32) -> Button {
+    match message {
+        WM_RBUTTONDOWN | WM_RBUTTONUP => Button::Right,
+        WM_MBUTTONDOWN | WM_MBUTTONUP => Button::Middle,
+        _ => Button::Left,
+    }
+}
+
+fn is_ours(window: HWND) -> bool {
+    !window.is_invalid() && unsafe { GetWindowThreadProcessId(window, None) == GetCurrentThreadId() }
+}
+
+/// Asks once to be told when the pointer leaves.
+fn track(window: HWND) {
+    if TRACKED.get() != window {
+        let mut order = TRACKMOUSEEVENT {
+            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+            dwFlags: TME_LEAVE,
+            hwndTrack: window,
+            dwHoverTime: 0,
+        };
+        if unsafe { TrackMouseEvent(&mut order) }.is_ok() {
+            TRACKED.set(window);
+        }
+    }
+}
+
+pub fn show_cursor(cursor: Cursor) {
+    let shape = match cursor {
+        Cursor::Arrow => IDC_ARROW,
+        Cursor::Hand => IDC_HAND,
+        Cursor::Text => IDC_IBEAM,
+        Cursor::Move => IDC_SIZEALL,
+        Cursor::Sideways => IDC_SIZEWE,
+    };
+    unsafe { SetCursor(LoadCursorW(None, shape).ok()) };
+}
+
+fn composition(window: HWND, part: IME_COMPOSITION_STRING) -> String {
+    unsafe {
+        let input = ImmGetContext(window);
+        let bytes = ImmGetCompositionStringW(input, part, None, 0).max(0);
+        let mut letters = vec![0u16; bytes as usize / 2];
+        ImmGetCompositionStringW(input, part, Some(letters.as_mut_ptr().cast()), bytes as u32);
+        let _ = ImmReleaseContext(window, input);
+        String::from_utf16_lossy(&letters)
+    }
+}
+
+/// The list of Chinese characters opens at the caret.
+pub fn place_input_method(window: HWND, caret: Rect, scale: f32) {
+    let pixels = |length: f32| (length * scale) as i32;
+    let at = POINT { x: pixels(caret.x), y: pixels(caret.y) };
+    let line = RECT { left: at.x, top: at.y, right: at.x + 2, bottom: pixels(caret.bottom()) };
+    unsafe {
+        let input = ImmGetContext(window);
+        let _ = ImmSetCompositionWindow(input, &COMPOSITIONFORM { dwStyle: CFS_POINT, ptCurrentPos: at, rcArea: line });
+        let list = CANDIDATEFORM { dwIndex: 0, dwStyle: CFS_EXCLUDE, ptCurrentPos: at, rcArea: line };
+        let _ = ImmSetCandidateWindow(input, &list);
+        let _ = ImmReleaseContext(window, input);
+    }
+}
+
+const CLASS: PCWSTR = w!("TsutaWin");
+
+fn make_class() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| unsafe {
+        let module = GetModuleHandleW(None).unwrap_or_default();
+        let class = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(procedure),
+            hInstance: module.into(),
+            lpszClassName: CLASS,
+            ..Default::default()
+        };
+        RegisterClassExW(&class);
+    });
+}
+
+/// A window nobody sees. It hears what Windows tells all windows, and what other threads leave.
+pub fn listener() -> Result<HWND> {
+    make_class();
+    unsafe {
+        let module = GetModuleHandleW(None)?;
+        CreateWindowExW(WS_EX_TOOLWINDOW, CLASS, w!("Tsuta Win"), WS_POPUP, 0, 0, 0, 0, None, None, Some(module.into()), None)
+    }
+}
+
+/// What other threads made for a panel.
+pub enum Made {
+    Done(u64, Box<dyn Any + Send>),
+    Pasted(u64, String),
+}
+
+pub struct Glass {
+    listener: HWND,
+    made: Arc<Mutex<Vec<Made>>>,
+    /// Never takes the keyboard and stays outside the screens, for measuring.
+    aside: bool,
+    /// Who had the keyboard before one of our screens took it.
+    before: HWND,
+}
+
+pub struct Frame {
+    pub window: HWND,
+    pub surface: Surface,
+}
+
+impl Drop for Frame {
+    fn drop(&mut self) {
+        let _ = unsafe { DestroyWindow(self.window) };
+    }
+}
+
+impl Glass {
+    pub fn new(listener: HWND, aside: bool) -> Glass {
+        Glass { listener, made: Arc::default(), aside, before: HWND::default() }
+    }
+
+    pub fn take(&self) -> Vec<Made> {
+        std::mem::take(&mut *self.made.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Runs on a thread of its own. The result wakes the loop.
+    fn send(&self, make: impl FnOnce() -> Option<Made> + Send + 'static) {
+        let (made, listener) = (self.made.clone(), WindowId(self.listener.0 as isize));
+        let work = move || {
+            if let Some(result) = make() {
+                made.lock().unwrap_or_else(PoisonError::into_inner).push(result);
+                let _ = unsafe { PostMessageW(Some(listener.handle()), WM_RESULT, WPARAM(0), LPARAM(0)) };
+            }
+        };
+        let _ = std::thread::Builder::new().name("panel".to_owned()).spawn(work);
+    }
+}
+
+fn scaled(area: Rect, scale: f32) -> Rect {
+    Rect::new(area.x * scale, area.y * scale, area.w * scale, area.h * scale)
+}
+
+impl Frames for Glass {
+    type Frame = Frame;
+
+    fn make(&mut self, device: &Device, manners: Manners, area: Pixels) -> Result<(Frame, Stage)> {
+        make_class();
+        let mut extra = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
+        if !manners.focus || self.aside {
+            extra |= WS_EX_NOACTIVATE;
+        }
+        if manners.through {
+            extra |= WS_EX_LAYERED | WS_EX_TRANSPARENT;
+        }
+        let window = unsafe {
+            let module = GetModuleHandleW(None)?;
+            let (x, y, width, height) = (area.left, area.top, area.width(), area.height());
+            CreateWindowExW(extra, CLASS, w!("Tsuta Win"), WS_POPUP, x, y, width, height, None, None, Some(module.into()), None)?
+        };
+        // The window goes again when something of the rest is refused.
+        let size = (area.width() as u32, area.height() as u32);
+        let surface = Surface::without_pictures(window, size).inspect_err(|_| {
+            let _ = unsafe { DestroyWindow(window) };
+        })?;
+        let frame = Frame { window, surface };
+        let stage = frame.surface.stage(device)?;
+        Ok((frame, stage))
+    }
+
+    fn window(&self, frame: &Frame) -> WindowId {
+        WindowId(frame.window.0 as isize)
+    }
+
+    fn place(&mut self, frame: &mut Frame, device: &Device, area: Pixels) -> Result<()> {
+        let (width, height) = (area.width(), area.height());
+        unsafe { SetWindowPos(frame.window, None, area.left, area.top, width, height, SWP_NOZORDER | SWP_NOACTIVATE)? };
+        frame.surface.resize(device, (width as u32, height as u32))
+    }
+
+    fn shape(&mut self, frame: &mut Frame, canvas: &Canvas, desk: &Desk, backdrop: &Backdrop) -> Result<()> {
+        let scale = canvas.scale();
+        let shape: Option<Shape> = match backdrop {
+            Backdrop::None => return frame.surface.show_backdrop(None),
+            Backdrop::Whole => None,
+            Backdrop::Rounds(rounds) => {
+                let rounds: Vec<_> = rounds.iter().map(|(area, radius)| (scaled(*area, scale), radius * scale)).collect();
+                canvas.rounds(&rounds)
+            }
+            Backdrop::Shape(corners) => {
+                let corner = |corner: &Corner| Corner {
+                    at: Point { x: corner.at.x * scale, y: corner.at.y * scale },
+                    radius: corner.radius * scale,
+                };
+                canvas.shape_of(&corners.iter().map(corner).collect::<Vec<_>>())
+            }
+        };
+        frame.surface.shape_backdrop(shape.as_ref().map(Shape::geometry))?;
+        frame.surface.show_backdrop(Some(desk.theme.light))
+    }
+
+    fn is_ready(&self, frame: &Frame) -> bool {
+        frame.surface.is_ready()
+    }
+
+    fn draw(
+        &mut self,
+        frame: &mut Frame,
+        canvas: &mut Canvas,
+        scale: f32,
+        change: Paint,
+        paint: &mut dyn FnMut(&mut Canvas, Rect),
+    ) -> Result<()> {
+        let (device, dpi) = (canvas.device.clone(), 96.0 * scale);
+        let size = frame.surface.size();
+        match change {
+            Paint::All => frame.surface.draw(&device, dpi, |_| {
+                paint(canvas, Rect::new(0.0, 0.0, size.0 as f32 / scale, size.1 as f32 / scale));
+            }),
+            Paint::Only(area) => frame.surface.draw_part(&device, dpi, area, |_, area| paint(canvas, area)),
+        }
+    }
+
+    fn show(&mut self, frame: &mut Frame, _: Manners, under: Option<&Frame>) {
+        let place = under.map_or(HWND_TOPMOST, |under| under.window);
+        let how = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+        let _ = unsafe { SetWindowPos(frame.window, Some(place), 0, 0, 0, 0, how) };
+    }
+
+    fn hide(&mut self, frame: &mut Frame) {
+        unsafe {
+            let had = GetForegroundWindow() == frame.window;
+            if had && !self.before.is_invalid() && IsWindow(Some(self.before)).as_bool() {
+                let _ = SetForegroundWindow(self.before);
+            }
+            let _ = ShowWindow(frame.window, SW_HIDE);
+        }
+    }
+
+    fn focus(&mut self, frame: &Frame) {
+        if self.aside {
+            return;
+        }
+        unsafe {
+            let front = GetForegroundWindow();
+            if !is_ours(front) {
+                self.before = front;
+            }
+            let _ = SetForegroundWindow(frame.window);
+        }
+    }
+
+    fn work(&mut self, pane: u64, job: Job) {
+        self.send(move || Some(Made::Done(pane, job())));
+    }
+
+    fn paste(&mut self, pane: u64) {
+        self.send(move || clipboard_text().ok().flatten().map(|text| Made::Pasted(pane, text)));
+    }
+}
+
+/// Counts the clicks at one place, with the times and distances the user chose in Windows.
+#[derive(Default)]
+pub struct Clicks {
+    count: u32,
+    time: u32,
+    at: POINT,
+    button: Option<Button>,
+}
+
+impl Clicks {
+    pub fn count(&mut self, at: POINT, button: Button, time: u32) -> u32 {
+        let near = |a: i32, b: i32, limit| (a - b).abs() <= unsafe { GetSystemMetrics(limit) };
+        let again = self.button == Some(button)
+            && time.wrapping_sub(self.time) <= unsafe { GetDoubleClickTime() }
+            && near(at.x, self.at.x, SM_CXDOUBLECLK)
+            && near(at.y, self.at.y, SM_CYDOUBLECLK);
+        let count = if again { self.count + 1 } else { 1 };
+        *self = Clicks { count, time, at, button: Some(button) };
+        count
+    }
+}
+
+pub fn mods() -> Mods {
+    let down = |key: VIRTUAL_KEY| unsafe { GetKeyState(key.0.into()) } < 0;
+    Mods { ctrl: down(VK_CONTROL), shift: down(VK_SHIFT), alt: down(VK_MENU) }
+}
+
+/// The key of a message. None for keys that only write or that nobody uses.
+pub fn key_of(code: VIRTUAL_KEY, mods: Mods) -> Option<Key> {
+    Some(match code {
+        VK_RETURN => Key::Enter,
+        VK_ESCAPE => Key::Escape,
+        VK_TAB => Key::Tab,
+        VK_SPACE => Key::Space,
+        VK_UP => Key::Up,
+        VK_DOWN => Key::Down,
+        VK_LEFT => Key::Left,
+        VK_RIGHT => Key::Right,
+        VK_HOME => Key::Home,
+        VK_END => Key::End,
+        VK_PRIOR => Key::PageUp,
+        VK_NEXT => Key::PageDown,
+        VK_BACK => Key::Backspace,
+        VK_DELETE => Key::Delete,
+        VIRTUAL_KEY(code @ 0x70..=0x87) => Key::Function((code - 0x6F) as u8),
+        VIRTUAL_KEY(code @ (0x30..=0x39 | 0x41..=0x5A)) if mods.ctrl || mods.alt => Key::Letter(code as u8 as char),
+        _ => return None,
+    })
+}

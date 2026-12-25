@@ -58,11 +58,13 @@ pub struct Style {
     /// Room added behind every character, as a part of the size. Large headings stand closer with a little less
     /// than nothing.
     pub tracking: f32,
+    /// Set in the font for titles, see [Canvas::use_title_font].
+    pub titled: bool,
 }
 
 impl Style {
     pub const fn new(size: f32, weight: Weight) -> Style {
-        Style { size, weight, align: Align::Left, keep: Keep::Start, fixed: false, tabular: false, tracking: 0.0 }
+        Style { size, weight, align: Align::Left, keep: Keep::Start, fixed: false, tabular: false, tracking: 0.0, titled: false }
     }
 
     pub const fn aligned(self, align: Align) -> Style {
@@ -83,6 +85,10 @@ impl Style {
 
     pub const fn tracked(self, tracking: f32) -> Style {
         Style { tracking, ..self }
+    }
+
+    pub const fn titled(self) -> Style {
+        Style { titled: true, ..self }
     }
 
     /// For the width of a text, which nothing else in the style changes.
@@ -159,6 +165,25 @@ impl Shape {
     }
 }
 
+/// A font that came with the program.
+struct Title {
+    fonts: IDWriteFontCollection1,
+    family: HSTRING,
+    /// Holds the bytes for as long as the fonts are used.
+    _loader: Loader,
+}
+
+struct Loader(IDWriteFactory5, IDWriteInMemoryFontFileLoader);
+
+impl Drop for Loader {
+    fn drop(&mut self) {
+        let _ = unsafe { self.0.UnregisterFontFileLoader(&self.1) };
+    }
+}
+
+/// Letter, size, weight, font, tabular figures and tracking.
+type Letter = (char, u32, Weight, (bool, bool), bool, u32);
+
 pub struct Canvas {
     pub device: Device,
     context: ID2D1DeviceContext,
@@ -172,9 +197,10 @@ pub struct Canvas {
     language: trellis_words::Language,
     family: HSTRING,
     fixed_family: HSTRING,
-    formats: HashMap<(u32, Weight, bool), Rc<Format>>,
+    title: Option<Title>,
+    formats: HashMap<(u32, Weight, bool, bool), Rc<Format>>,
     layouts: HashMap<u64, Rc<Layout>>,
-    advances: HashMap<(char, u32, Weight, bool, bool, u32), f32>,
+    advances: HashMap<Letter, f32>,
     icons: HashMap<Icon, (ID2D1PathGeometry1, bool)>,
     pictures: HashMap<usize, Held>,
     grain: ID2D1BitmapBrush1,
@@ -237,6 +263,7 @@ impl Canvas {
                 language,
                 family,
                 fixed_family,
+                title: None,
                 formats: HashMap::new(),
                 layouts: HashMap::new(),
                 advances: HashMap::new(),
@@ -424,13 +451,16 @@ impl Canvas {
         let (path, filled) = &self.icons[&icon];
         let grow = area.w / 24.0;
         unsafe {
-            self.context.SetTransform(&Matrix3x2 { m11: grow, m12: 0.0, m21: 0.0, m22: grow, m31: area.x, m32: area.y });
+            let mut before = Matrix3x2::identity();
+            self.context.GetTransform(&mut before);
+            let place = Matrix3x2 { m11: grow, m12: 0.0, m21: 0.0, m22: grow, m31: area.x, m32: area.y };
+            self.context.SetTransform(&(place * before));
             if *filled {
                 self.context.FillGeometry(path, self.paint(value), None);
             } else {
                 self.context.DrawGeometry(path, self.paint(value), width / grow, &self.round_ends);
             }
-            self.context.SetTransform(&Matrix3x2::identity());
+            self.context.SetTransform(&before);
         }
     }
 
@@ -556,6 +586,11 @@ impl Canvas {
             self.context.FillRoundedRectangle(&rounded(self.snapped(area), radius), &frost.0);
             self.context.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
         }
+    }
+
+    /// The same in a shape of any form.
+    pub fn frosted_shape(&self, frost: &Frost, shape: &Shape) {
+        unsafe { self.context.FillGeometry(shape.geometry(), &frost.0, None) };
     }
 
     /// Draws only inside the area.
@@ -702,6 +737,154 @@ const PIXELS: D2D1_PIXEL_FORMAT =
 
 /// What the screens of Tsuta Win need beyond the columns of Trellis.
 impl Canvas {
+    /// The font for texts in a [Style::titled] style. It stays in memory and nothing is installed.
+    pub fn use_title_font(&mut self, bytes: &'static [u8]) -> Result<()> {
+        unsafe {
+            let factory: IDWriteFactory5 = self.device.dwrite.cast()?;
+            let memory = factory.CreateInMemoryFontFileLoader()?;
+            factory.RegisterFontFileLoader(&memory)?;
+            let loader = Loader(factory.clone(), memory);
+            let length = bytes.len() as u32;
+            let file = loader.1.CreateInMemoryFontFileReference(&factory, bytes.as_ptr().cast(), length, None)?;
+            let builder = factory.CreateFontSetBuilder()?;
+            builder.AddFontFile(&file)?;
+            let fonts = factory.CreateFontCollectionFromFontSet(&builder.CreateFontSet()?)?;
+            let names = fonts.cast::<IDWriteFontCollection>()?.GetFontFamily(0)?.GetFamilyNames()?;
+            let mut name = vec![0u16; names.GetStringLength(0)? as usize + 1];
+            names.GetString(0, &mut name)?;
+            let family = HSTRING::from_wide(&name[..name.len() - 1]);
+            self.title = Some(Title { fonts, family, _loader: loader });
+        }
+        self.formats.clear();
+        self.layouts.clear();
+        self.advances.clear();
+        Ok(())
+    }
+
+    /// Whether the title font can write a letter. Others are borrowed from the usual font.
+    pub fn title_font_has(&self, letter: char) -> bool {
+        let Some(title) = &self.title else { return false };
+        let font = || unsafe {
+            let family = title.fonts.cast::<IDWriteFontCollection>()?.GetFontFamily(0)?;
+            family.GetFont(0)?.HasCharacter(letter.into())
+        };
+        font().is_ok_and(|has| has.as_bool())
+    }
+
+    /// Several areas with round corners as one shape, such as the panes of a window that stand apart.
+    pub fn rounds(&self, areas: &[(Rect, f32)]) -> Option<Shape> {
+        let trace = |sink: &ID2D1GeometrySink| {
+            areas.iter().filter(|(area, _)| !area.is_empty()).for_each(|(area, radius)| trace_rounded(sink, *area, *radius));
+        };
+        self.shape(trace).ok().map(Shape)
+    }
+
+    /// Paints a picture that is used again and again. Not to be called while a window is being painted.
+    pub(crate) fn painted(
+        &mut self,
+        (width, height): (u32, u32),
+        scale: f32,
+        paint: impl FnOnce(&mut Canvas),
+    ) -> Result<ID2D1Bitmap1> {
+        let context = self.context.clone();
+        let done = target(&context, width, height)?;
+        let mut before = (0.0, 0.0);
+        unsafe {
+            context.GetDpi(&mut before.0, &mut before.1);
+            context.SetDpi(96.0 * scale, 96.0 * scale);
+        }
+        let own = std::mem::replace(&mut self.scale, scale);
+        let drawn = draw_on(&context, &done, || paint(self));
+        self.scale = own;
+        unsafe { context.SetDpi(before.0, before.1) };
+        drawn.map(|()| done)
+    }
+
+    /// Paints into the memory of the program, for pictures that are saved. The colours are multiplied with the
+    /// opacity, and what nothing was painted on stays empty.
+    pub fn picture_of(&mut self, (width, height): (u32, u32), scale: f32, paint: impl FnOnce(&mut Canvas)) -> Result<Picture> {
+        let painted = self.painted((width, height), scale, paint)?;
+        let about = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: PIXELS,
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            ..Default::default()
+        };
+        unsafe {
+            let readable = self.context.CreateBitmap(D2D_SIZE_U { width, height }, None, 0, &about)?;
+            readable.CopyFromBitmap(None, &painted, None)?;
+            let rows = readable.Map(D2D1_MAP_OPTIONS_READ)?;
+            let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
+            for row in 0..height as usize {
+                let line = rows.bits.add(row * rows.pitch as usize);
+                pixels.extend_from_slice(std::slice::from_raw_parts(line, width as usize * 4));
+            }
+            readable.Unmap()?;
+            Ok(Picture { width, height, pixels })
+        }
+    }
+
+    /// Some rows of a picture.
+    pub(crate) fn bitmap_of(context: &ID2D1DeviceContext, picture: &Picture, top: u32, rows: u32) -> Result<ID2D1Bitmap1> {
+        let line = picture.width as usize * 4;
+        let rows_of = top as usize * line..(top + rows) as usize * line;
+        let pixels = picture.pixels.get(rows_of).ok_or(windows::Win32::Foundation::E_INVALIDARG)?;
+        bitmap(context, pixels, picture.width, rows)
+    }
+
+    /// Fills the area with the picture, cutting off what sticks out on the longer side.
+    pub(crate) fn bitmap(&self, bitmap: &ID2D1Bitmap1, area: Rect, opacity: f32) {
+        let size = unsafe { bitmap.GetSize() };
+        let grow = (area.w / size.width).max(area.h / size.height);
+        let whole = Rect::new(0.0, 0.0, size.width, size.height);
+        let part = edges(whole.centered(area.w / grow, area.h / grow));
+        let mode = D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
+        unsafe { self.context.DrawBitmap(bitmap, Some(&edges(area)), opacity, mode, Some(&part), None) };
+    }
+
+    /// Draws in a place that is moved, scaled or turned.
+    /// Draws with the origin at another place, for pictures of several windows.
+    pub fn moved<R>(&mut self, x: f32, y: f32, draw: impl FnOnce(&mut Canvas) -> R) -> R {
+        self.placed(Matrix3x2 { m31: x, m32: y, ..Matrix3x2::identity() }, draw)
+    }
+
+    pub(crate) fn placed<R>(&mut self, place: Matrix3x2, draw: impl FnOnce(&mut Canvas) -> R) -> R {
+        let mut before = Matrix3x2::identity();
+        unsafe {
+            self.context.GetTransform(&mut before);
+            self.context.SetTransform(&(place * before));
+        }
+        let result = draw(self);
+        unsafe { self.context.SetTransform(&before) };
+        result
+    }
+
+    pub(crate) fn within_shape<R>(&mut self, area: Rect, shape: Option<ID2D1Geometry>, draw: impl FnOnce(&mut Canvas) -> R) -> R {
+        if shape.is_some() { self.masked(area, 1.0, None, shape, draw) } else { draw(self) }
+    }
+
+    pub(crate) fn outline_geometry(&self, shape: &ID2D1Geometry, width: f32, value: Color) {
+        unsafe { self.context.DrawGeometry(shape, self.paint(value), width, None) };
+    }
+
+    /// A part of a ring, from the top and with the clock. Dashes and the spaces between them are parts of the width.
+    pub fn dashed_ring(&self, center: Point, radius: f32, width: f32, part: f32, dashes: Option<(f32, f32)>, value: Color) {
+        let Some((dash, space)) = dashes else {
+            return self.ring(center, radius, width, part, value.alpha(0.0), value);
+        };
+        let whole = D2D1_ELLIPSE { point: vector(center), radiusX: radius, radiusY: radius };
+        let about = D2D1_STROKE_STYLE_PROPERTIES1 {
+            dashCap: D2D1_CAP_STYLE_ROUND,
+            miterLimit: 10.0,
+            dashStyle: D2D1_DASH_STYLE_CUSTOM,
+            ..Default::default()
+        };
+        if let Ok(style) = unsafe { self.device.d2d_factory.CreateStrokeStyle(&about, Some(&[dash, space])) } {
+            unsafe { self.context.DrawEllipse(&whole, self.paint(value), width, &style) };
+        }
+    }
+
     /// None for a shape without an area.
     pub fn shape_of(&self, corners: &[Corner]) -> Option<Shape> {
         (corners.len() > 2).then(|| self.traced(corners, true).ok().map(Shape)).flatten()
@@ -1208,7 +1391,8 @@ impl Canvas {
             '\u{4E00}'..='\u{9FFF}' => '\u{4E00}',
             _ => letter,
         };
-        let key = (alike, style.size.to_bits(), style.weight, style.fixed, style.tabular, style.tracking.to_bits());
+        let font = (style.fixed, style.titled);
+        let key = (alike, style.size.to_bits(), style.weight, font, style.tabular, style.tracking.to_bits());
         if let Some(advance) = self.advances.get(&key) {
             return *advance;
         }
@@ -1263,7 +1447,7 @@ impl Canvas {
         let mut hasher = DefaultHasher::new();
         text.hash(&mut hasher);
         (style.size.to_bits(), style.weight, style.align, style.keep, style.fixed, style.tabular).hash(&mut hasher);
-        (width.to_bits(), wrap, style.tracking.to_bits()).hash(&mut hasher);
+        (width.to_bits(), wrap, style.tracking.to_bits(), style.titled).hash(&mut hasher);
         let key = hasher.finish();
         if let Some(layout) = self.layouts.get(&key)
             && *layout.text == *text
@@ -1355,15 +1539,21 @@ impl Canvas {
     }
 
     fn format(&mut self, style: Style) -> Result<Rc<Format>> {
-        let key = (style.size.to_bits(), style.weight, style.fixed);
+        let title = self.title.as_ref().filter(|_| style.titled);
+        let key = (style.size.to_bits(), style.weight, style.fixed, title.is_some());
         if let Some(format) = self.formats.get(&key) {
             return Ok(format.clone());
         }
-        let family = if style.fixed { &self.fixed_family } else { &self.family };
+        let family = match title {
+            Some(title) => &title.family,
+            None if style.fixed => &self.fixed_family,
+            None => &self.family,
+        };
+        let fonts = title.map(|title| title.fonts.cast::<IDWriteFontCollection>()).transpose()?;
         let format = unsafe {
             let format = self.device.dwrite.CreateTextFormat(
                 family,
-                None,
+                fonts.as_ref(),
                 DWRITE_FONT_WEIGHT(style.weight as i32),
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,

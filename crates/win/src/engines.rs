@@ -1,0 +1,1007 @@
+//! The real engines. They work on threads of their own and leave their news in mailboxes, and here the news become
+//! the state. Nothing in this file waits for a disk, a network or another program.
+
+use crate::engine::{Engine, Reply};
+use crate::screens::Screen;
+use crate::settings::{Files as Kept, Settings};
+use crate::state::*;
+use crate::weather::{self, Forecast};
+use crate::{deeds, words};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+use trellis_files::Files;
+use trellis_files::api::{FilesEvent, Picture, PreviewId, Thumbnail};
+use tsuta_audio::Player;
+use tsuta_index::{Apps, Ask, Date, Finder, Folders, local_now};
+use tsuta_shell::bars::BarChange;
+use tsuta_shell::system::clipboard::{self, Content};
+use tsuta_shell::system::load::{LoadState, LoadWatch};
+use tsuta_shell::system::media::{MediaChange, Progress, Track};
+use tsuta_shell::system::sound::{SoundState, SoundWish};
+use tsuta_shell::tidy::{Order, TidyChange};
+use tsuta_shell::windows::{Action, Look as Seen, Pin, Pins, Program, Start, Target, WindowChange};
+use tsuta_shell::workspace::day;
+use tsuta_shell::workspace::desks::DeskChange;
+use tsuta_shell::{Event, Mailbox, Options, Rect as Pixels, Service, Shell, WindowId};
+use tsuta_ui::icons::Icon;
+use windows::Win32::Foundation::{FILETIME, HWND, LPARAM, WPARAM};
+use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows::Win32::System::Threading::GetSystemTimes;
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SW_SHOWNORMAL};
+use windows::core::{HSTRING, PCWSTR, w};
+
+/// How often processor and memory are looked at while nobody points at the rings. It costs a few microseconds.
+const LOAD_EVERY: Duration = Duration::from_secs(10);
+/// Smaller changes at rest are not worth a new picture.
+const NOTABLE: f32 = 0.03;
+/// The graphics card takes milliseconds to tell how busy it is, so it is asked rarely.
+const CARD_EVERY: Duration = Duration::from_secs(90);
+/// After a question without an answer the weather waits so long.
+const WEATHER_AGAIN: Duration = Duration::from_secs(10 * 60);
+/// Letters of a clip that are shown.
+const LETTERS: usize = 200;
+
+/// Services that listen from the start. The others begin when somebody needs them.
+const SERVICES: [Service; 8] = [
+    Service::Windows,
+    Service::Media,
+    Service::Sound,
+    Service::Network,
+    Service::Power,
+    Service::Input,
+    Service::Clipboard,
+    Service::Quiet,
+];
+
+/// News of everything that is no service of the shell.
+enum News {
+    Index(tsuta_index::Event),
+    Scenery(tsuta_audio::Event),
+    Files(FilesEvent),
+    Weather(Option<Forecast>),
+    Look { key: String, look: Seen },
+    Frames(tsuta_shell::tidy::Layout, Vec<Pixels>),
+    Day { date: Date, view: DayView, days: Vec<Date> },
+    NotOpened,
+    NotSaved,
+}
+
+/// Like the mailbox of the shell, and with the same message.
+#[derive(Clone)]
+struct Post {
+    news: Arc<Mutex<Vec<News>>>,
+    window: WindowId,
+    message: u32,
+}
+
+impl Post {
+    fn put(&self, news: News) {
+        let mut waiting = self.news.lock().unwrap_or_else(PoisonError::into_inner);
+        waiting.push(news);
+        if waiting.len() == 1 {
+            let _ = unsafe { PostMessageW(Some(self.window.handle()), self.message, WPARAM(0), LPARAM(0)) };
+        }
+    }
+
+    fn take(&self) -> Vec<News> {
+        std::mem::take(&mut *self.news.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+type Errand = Box<dyn FnOnce() + Send>;
+
+pub struct Engines {
+    home: PathBuf,
+    mail: Mailbox,
+    post: Post,
+    shell: Shell,
+    kept: Kept,
+    pins: Vec<Pin>,
+    /// Small slow things, one after the other. The thread ends with the sender.
+    errands: Sender<Errand>,
+    /// Programs that were seen, by the key they have in the state.
+    programs: HashMap<String, Arc<Program>>,
+    /// Keys whose icon was asked for.
+    asked: HashSet<String>,
+    names: HashMap<String, String>,
+    side: u32,
+    track: Option<Track>,
+    cover: Option<Arc<Picture>>,
+    progress: Option<Progress>,
+    sound: SoundState,
+    player: Option<Rc<Player>>,
+    finder: Option<Finder>,
+    files: Option<Files>,
+    preview: Option<PreviewId>,
+    bars: Vec<BarChange>,
+    forecast: Option<Forecast>,
+    weather_asked: Option<Instant>,
+    /// The user has just chosen a city and wants to know when that fails.
+    weather_wanted: bool,
+    counters: Option<Counters>,
+    load_at: Instant,
+    card_at: Instant,
+    watch: Option<LoadWatch>,
+    /// Somebody points at the rings.
+    watched: bool,
+    screen_on: bool,
+    keeps_room: bool,
+}
+
+impl Engines {
+    /// Reads the settings. The message goes to the window whenever there is news. With keeps_room the bars get a
+    /// place of their own on every monitor.
+    pub fn start(
+        window: HWND,
+        message: u32,
+        home: &Path,
+        options: Options,
+        keeps_room: bool,
+    ) -> std::io::Result<(Engines, State)> {
+        std::fs::create_dir_all(home)?;
+        let window = WindowId(window.0 as isize);
+        let post = Post { news: Arc::default(), window, message };
+        let (mail, sink) = Mailbox::new(window, message);
+        let own = post.clone();
+        let (kept, settings, notes) = Kept::open(home, move || own.put(News::NotSaved));
+        let mut state = State::new(local_now(), settings, notes);
+        let (errands, waiting) = channel::<Errand>();
+        std::thread::Builder::new()
+            .name("errands".to_owned())
+            .stack_size(512 * 1024)
+            .spawn(move || waiting.into_iter().for_each(|errand| errand()))?;
+        let mut engines = Engines {
+            home: home.to_owned(),
+            mail,
+            post,
+            shell: Shell::new(home, options, sink),
+            kept,
+            pins: Pins::open(home).list().to_vec(),
+            errands,
+            programs: HashMap::new(),
+            asked: HashSet::new(),
+            names: HashMap::new(),
+            side: 32,
+            track: None,
+            cover: None,
+            progress: None,
+            sound: SoundState::default(),
+            player: None,
+            finder: None,
+            files: None,
+            preview: None,
+            bars: Vec::new(),
+            forecast: weather::kept(home),
+            weather_asked: None,
+            weather_wanted: false,
+            counters: None,
+            load_at: Instant::now() + Duration::from_secs(2),
+            card_at: Instant::now() + Duration::from_secs(4),
+            watch: None,
+            watched: false,
+            screen_on: true,
+            keeps_room,
+        };
+        state.day.recording = state.settings.record_day;
+        engines.list_apps(&mut state);
+        engines.see_weather(&mut state);
+        Ok((engines, state))
+    }
+
+    // Programs.
+
+    fn list_apps(&mut self, state: &mut State) {
+        let list = self.shell.windows().map(|windows| windows.list()).unwrap_or_default();
+        let mut apps: Vec<App> = Vec::new();
+        for (place, pin) in self.pins.iter().enumerate() {
+            let key = pin.target.key();
+            let program = match &pin.target {
+                Target::App(id) => Program::new(None, Some(id.clone())),
+                Target::File(path) => Program::new(Some(path.clone()), None),
+            };
+            self.programs.entry(key.clone()).or_insert_with(|| Arc::new(program));
+            apps.push(App { key, name: pin.name.clone(), pin: Some(place), ..App::default() });
+        }
+        for entry in list.entries.iter().filter(|entry| entry.here) {
+            let open = Open {
+                id: entry.window,
+                title: entry.title.to_string(),
+                minimized: entry.minimized,
+                active: list.active == Some(entry.window),
+                attention: entry.flashing,
+                here: entry.here,
+                monitor: entry.monitor,
+            };
+            let pinned = self.pins.iter().position(|pin| pin.covers(&entry.program));
+            let place = pinned.or_else(|| apps.iter().position(|app| app.key == entry.program.key));
+            match place {
+                Some(place) => apps[place].windows.push(open),
+                None => {
+                    let (key, name) = (entry.program.key.clone(), entry.program.short_name());
+                    apps.push(App { key, name, windows: vec![open], ..App::default() });
+                }
+            }
+            let key = place.map_or(&entry.program.key, |place| &apps[place].key);
+            self.programs.insert(key.clone(), entry.program.clone());
+        }
+        for app in &mut apps {
+            app.icon = state.icons.get(&app.key).cloned();
+            if let Some(name) = self.names.get(&app.key).filter(|_| app.pin.is_none()) {
+                app.name = name.clone();
+            }
+            if app.icon.is_none() && !self.asked.contains(&app.key) {
+                self.ask_look(&app.key, app.windows.first().map(|open| open.id));
+            }
+        }
+        state.apps = apps;
+        self.choose_windows(state, list.active);
+    }
+
+    fn ask_look(&mut self, key: &str, window: Option<WindowId>) {
+        let (Some(program), Some(windows)) = (self.programs.get(key), self.shell.windows()) else { return };
+        self.asked.insert(key.to_owned());
+        let (post, key) = (self.post.clone(), key.to_owned());
+        windows.look(program.clone(), window, self.side, move |look| post.put(News::Look { key, look }));
+    }
+
+    /// The windows a layout would move, the one in use first.
+    fn choose_windows(&self, state: &mut State, active: Option<WindowId>) {
+        let all = state.apps.iter().flat_map(|app| &app.windows);
+        let mut windows: Vec<&Open> = all.filter(|open| !open.minimized).collect();
+        let monitor = windows.iter().find(|open| Some(open.id) == active).or(windows.first()).map(|open| open.monitor);
+        windows.retain(|open| Some(open.monitor) == monitor);
+        windows.sort_by_key(|open| Some(open.id) != active);
+        state.tidying.windows = windows.into_iter().map(|open| open.id).collect();
+    }
+
+    fn order(&self, state: &State, layout: tsuta_shell::tidy::Layout) -> Order {
+        let first = state.tidying.windows.first();
+        let all = state.apps.iter().flat_map(|app| &app.windows);
+        let monitor = first.and_then(|first| all.into_iter().find(|open| open.id == *first)).map_or(0, |open| open.monitor);
+        Order { layout, monitor, main_right: state.tidying.main_right, windows: state.tidying.windows.clone() }
+    }
+
+    /// Changes the pins here at once and in the file on a worker.
+    fn change_pins(&mut self, change: impl Fn(&mut Pins) -> std::io::Result<()> + Send + 'static) {
+        let (home, post) = (self.home.clone(), self.post.clone());
+        self.run(move || {
+            if change(&mut Pins::open(&home)).is_err() {
+                post.put(News::NotSaved);
+            }
+        });
+    }
+
+    fn run(&self, errand: impl FnOnce() + Send + 'static) {
+        let _ = self.errands.send(Box::new(errand));
+    }
+
+    /// Opens an address that Windows itself answers.
+    fn open_address(&self, address: PCWSTR) {
+        let (address, post) = (unsafe { address.to_hstring() }, self.post.clone());
+        self.run(move || {
+            if !shell_open(&address) {
+                post.put(News::NotOpened);
+            }
+        });
+    }
+
+    fn launch(&self, start: Start) {
+        if let Some(windows) = self.shell.windows() {
+            windows.start_program(start);
+        }
+    }
+
+    // Sound.
+
+    fn hear(&self, state: &mut State) {
+        let own = std::process::id();
+        let voice = |program: &tsuta_shell::system::sound::ProgramSound| {
+            let key = program.path.as_ref().map(|path| path.to_string_lossy().to_lowercase());
+            let known = key.as_ref().and_then(|key| self.names.get(key).cloned());
+            let short = || Program::new(program.path.clone(), None).short_name();
+            let (name, look) = if program.process == own {
+                (words::sound().to_owned(), Look::Icon(Icon::Waves))
+            } else if program.path.is_none() {
+                (words::windows_sounds().to_owned(), Look::Icon(Icon::Bell))
+            } else {
+                let icon = key.as_ref().and_then(|key| state.icons.get(key).cloned());
+                let name = known.unwrap_or_else(|| if program.name.is_empty() { short() } else { program.name.clone() });
+                (name, icon.map_or(Look::Icon(Icon::Program), Look::Picture))
+            };
+            let (volume, muted, sounding) = (program.volume, program.muted, program.sounding);
+            Voice { id: program.id.clone(), name, look, volume, muted, sounding }
+        };
+        state.sounds = Sounds {
+            output: self.sound.output.clone(),
+            outputs: self.sound.outputs.clone(),
+            volume: self.sound.volume,
+            muted: self.sound.muted,
+            voices: self.sound.programs.iter().map(voice).collect(),
+        };
+    }
+
+    fn see_song(&mut self, state: &mut State) {
+        let now = Instant::now();
+        state.song = self.track.as_ref().map(|track| {
+            let progress = self.progress.as_ref();
+            Song {
+                title: track.title.clone(),
+                artist: track.artist.clone(),
+                app: track.app.clone(),
+                cover: self.cover.clone(),
+                playing: progress.is_some_and(|progress| progress.playing),
+                length: progress.map_or(Duration::ZERO, |progress| progress.length),
+                can: progress.map(|progress| progress.buttons).unwrap_or_default(),
+                place: (progress.map_or(Duration::ZERO, |progress| progress.position(now)), now),
+            }
+        });
+        if let Some(player) = &self.player {
+            player.set_music(state.song.as_ref().is_some_and(|song| song.playing));
+        }
+    }
+
+    /// Lets the player do what the state says.
+    fn play(&mut self, state: &mut State, reply: &mut Reply) {
+        let scenery = &state.scenery;
+        if self.player.is_none() && scenery.playing {
+            let post = self.post.clone();
+            match Player::new(move |event| post.put(News::Scenery(event))) {
+                Ok(player) => {
+                    player.set_music(state.song.as_ref().is_some_and(|song| song.playing));
+                    self.player = Some(Rc::new(player));
+                }
+                Err(_) => {
+                    state.scenery.playing = false;
+                    reply.say(words::no_sound());
+                    return;
+                }
+            }
+        }
+        let Some(player) = self.player.clone() else { return };
+        player.set_volume(f32::from(scenery.volume) / 100.0);
+        player.set_ducking(scenery.duck);
+        player.set_scene(&scenery.sounds());
+        if player.playing() != scenery.playing {
+            player.set_sleep(scenery.sleep.then_some(Duration::from_secs(3600)));
+            player.set_playing(scenery.playing);
+        }
+        let places = scenery.scene.places();
+        state.level = Rc::new(move |index| places.get(index).map_or(0.0, |place| player.level(&place.sound)));
+    }
+
+    // Weather, load and days.
+
+    fn see_weather(&mut self, state: &mut State) {
+        let city = state.settings.city.as_ref();
+        let forecast = self.forecast.as_ref().filter(|forecast| city.is_some_and(|city| forecast.is_for(city)));
+        state.weather = forecast.and_then(|forecast| forecast.at(state.now));
+    }
+
+    /// Asks when a city is chosen and what is known has become old.
+    fn ask_weather(&mut self, settings: &Settings, now: bool) {
+        let Some(city) = &settings.city else { return };
+        let fresh = self.forecast.as_ref().is_some_and(|forecast| forecast.is_fresh(city));
+        let waits = self.weather_asked.is_some_and(|asked| asked.elapsed() < WEATHER_AGAIN);
+        if now || !fresh && !waits {
+            self.weather_asked = Some(Instant::now());
+            let post = self.post.clone();
+            weather::ask(self.home.clone(), city.clone(), move |forecast| post.put(News::Weather(forecast)));
+        }
+    }
+
+    fn measure(&mut self, state: &mut State) -> bool {
+        let now = Counters::now();
+        let Some(before) = self.counters.replace(now) else { return false };
+        let known = state.load.unwrap_or_default();
+        let load = LoadState { processor: now.busy_since(&before), memory_used: now.used, memory: now.whole, ..known };
+        let used = |load: &LoadState| load.memory_used as f32 / load.memory.max(1) as f32;
+        if state.load.is_some()
+            && (load.processor - known.processor).abs() < NOTABLE
+            && (used(&load) - used(&known)).abs() < NOTABLE
+        {
+            return false;
+        }
+        // Without a card there is nothing to show, but before the first look nobody knows that.
+        let graphics = if state.load.is_some() { known.graphics } else { Some(0.0) };
+        state.load = Some(LoadState { graphics, ..load });
+        true
+    }
+
+    fn read_day(&self, date: Date) {
+        let (home, post) = (self.home.clone(), self.post.clone());
+        self.run(move || {
+            let Some(asked) = day::Date::parse(&format!("{:04}-{:02}-{:02}", date.year, date.month, date.day)) else { return };
+            let view = crate::screens::resume::day_view(&day::read(&home, asked), asked.begin());
+            let day = |date: day::Date| Date::new(date.year.into(), date.month, date.day);
+            let days = day::days(&home).into_iter().filter_map(day).collect();
+            post.put(News::Day { date, view, days });
+        });
+    }
+
+    // News.
+
+    fn shell_news(&mut self, state: &mut State, event: Event, reply: &mut Reply) {
+        match event {
+            Event::Windows(WindowChange::Refused { action, .. }) => {
+                reply.say(if action == Action::Start { words::not_started() } else { words::not_allowed() });
+            }
+            // Several of these come together, so the list is made once afterwards.
+            Event::Windows(_) => reply.change(What::Windows),
+            Event::Tidy(change) => {
+                match change {
+                    TidyChange::Arranged { refused } => {
+                        state.tidying.undo += 1;
+                        if !refused.is_empty() {
+                            reply.say(words::not_allowed());
+                        }
+                    }
+                    TidyChange::Undone { left } => state.tidying.undo = left,
+                    TidyChange::OnTop { window, on } => {
+                        state.tidying.on_top.retain(|known| *known != window);
+                        if on {
+                            state.tidying.on_top.push(window);
+                        }
+                    }
+                    TidyChange::Sharing(on) => {
+                        state.tidying.sharing = on;
+                        reply.say(if on { words::share_on() } else { words::share_off() });
+                    }
+                }
+                reply.change(What::Tidying);
+            }
+            Event::Media(change) => {
+                match change {
+                    MediaChange::Track(track) => {
+                        self.cover = track.as_ref().and_then(|track| track.cover.as_ref()).map(shared);
+                        self.track = track.map(|track| Track { cover: None, ..track });
+                        if self.track.is_none() {
+                            self.progress = None;
+                        }
+                    }
+                    MediaChange::Progress(progress) => self.progress = Some(progress),
+                }
+                self.see_song(state);
+                reply.change(What::Song);
+            }
+            Event::Sound(sound) => {
+                self.sound = sound;
+                self.hear(state);
+                reply.change(What::Sounds);
+            }
+            Event::Network(network) => {
+                state.network = network;
+                reply.change(What::Network);
+            }
+            Event::Power(power) => {
+                self.screen_on = power.screen_on;
+                state.power = Some(power);
+                reply.change(What::Power);
+            }
+            Event::Input(input) => {
+                state.input = Some(input);
+                reply.change(What::Input);
+            }
+            Event::Load(load) => {
+                state.load = Some(load);
+                self.counters = None;
+                if !self.watched {
+                    self.watch = None;
+                }
+                reply.change(What::Load);
+            }
+            Event::Clipboard(clips) => {
+                state.clips = clips.iter().map(|clip| self.clip(clip)).collect();
+                state.clips.sort_by_key(|clip| !clip.pinned);
+                reply.change(What::Clips);
+            }
+            Event::Quiet(quiet) => {
+                state.quiet = quiet;
+                reply.change(What::Quiet);
+            }
+            Event::Day(_) => {
+                // The view is made anew only while somebody looks at it.
+                if state.is_open(Screen::Resume) && state.day.date == Some(state.now.date) {
+                    self.read_day(state.now.date);
+                }
+            }
+            Event::Desk(change) => {
+                match change {
+                    DeskChange::Saved(desk) => match state.desks.iter_mut().find(|known| known.id == desk.id) {
+                        Some(known) => *known = desk,
+                        None => {
+                            state.desks.insert(0, desk);
+                            reply.say(words::put_away());
+                        }
+                    },
+                    DeskChange::NotSaved(_) => reply.say(words::not_saved()),
+                    DeskChange::All(desks) => state.desks = desks,
+                    DeskChange::Window { .. } => return,
+                    DeskChange::LaidOut { .. } => reply.say(words::laid_out()),
+                }
+                reply.change(What::Desks);
+            }
+            Event::Bars(change) => self.bars.push(change),
+            Event::Received(_) | Event::Trellis(_) | Event::Refused { .. } => {}
+        }
+    }
+
+    fn clip(&self, clip: &clipboard::Clip) -> Clip {
+        let line = |text: &str| -> String {
+            let words = text.split_whitespace().flat_map(|word| [word, " "]).flat_map(str::chars);
+            words.take(LETTERS).collect::<String>().trim_end().to_owned()
+        };
+        let (kind, title) = match &clip.content {
+            Content::Text(text) => (Copied::Text, line(text)),
+            Content::Link { address, title } => (Copied::Link, line(title.as_ref().unwrap_or(address))),
+            Content::Colour { text, colour } => (Copied::Colour(*colour), text.to_string()),
+            Content::Files(files) => {
+                let first = files.first().and_then(|file| file.file_name()).map(|name| name.to_string_lossy());
+                let more = if files.len() > 1 { format!(" +{}", files.len() - 1) } else { String::new() };
+                (Copied::Files, format!("{}{more}", first.unwrap_or_default()))
+            }
+            Content::Picture(picture) => {
+                (Copied::Picture(shared(&picture.small)), format!("{} × {}", picture.width, picture.height))
+            }
+        };
+        let from =
+            clip.source.as_ref().map(|program| self.names.get(&program.key).cloned().unwrap_or_else(|| program.short_name()));
+        Clip { id: clip.id, kind, title, from: from.unwrap_or_default(), pinned: clip.pinned }
+    }
+
+    fn other_news(&mut self, state: &mut State, news: News, reply: &mut Reply) {
+        match news {
+            News::Index(tsuta_index::Event::Answer(answer)) => {
+                state.find.answer = Some(Arc::from(answer));
+                reply.change(What::Find);
+            }
+            News::Index(tsuta_index::Event::State(index)) => {
+                (state.find.known, state.find.reading) = (index.entries, index.reading);
+                reply.change(What::Find);
+            }
+            News::Scenery(event) => match event {
+                tsuta_audio::Event::Slept => {
+                    (state.scenery.playing, state.scenery.sleeps_at) = (false, None);
+                    reply.say(words::slept());
+                    reply.change(What::Scenery);
+                }
+                tsuta_audio::Event::Failed { .. } => reply.say(words::no_sound()),
+                tsuta_audio::Event::Device(_) => {}
+            },
+            News::Files(FilesEvent::Thumbnail { key, result }) => {
+                let picture = match result {
+                    Thumbnail::Picture(picture) | Thumbnail::Icon(picture) => Some(picture),
+                    Thumbnail::None => None,
+                };
+                state.thumbnails.insert(key, picture);
+                reply.change(What::Files);
+            }
+            News::Files(FilesEvent::Preview { id, preview }) if self.preview == Some(id) => {
+                state.preview = Some(Arc::new(preview));
+                reply.change(What::Files);
+            }
+            News::Files(_) => {}
+            News::Weather(forecast) => {
+                match forecast {
+                    Some(forecast) => self.forecast = Some(forecast),
+                    None if self.weather_wanted => reply.say(words::no_weather_now()),
+                    None => {}
+                }
+                self.weather_wanted = false;
+                self.see_weather(state);
+                reply.change(What::Weather);
+            }
+            News::Look { key, look } => {
+                if let Some(icon) = &look.icon {
+                    state.icons.insert(key.clone(), shared(icon));
+                }
+                self.names.insert(key, look.name);
+                reply.change(What::Icons);
+            }
+            News::Frames(layout, frames) => {
+                state.tidying.frames = Some((layout, frames));
+                reply.change(What::Tidying);
+            }
+            News::Day { date, view, days } => {
+                (state.day.date, state.day.view, state.day.days) = (Some(date), Arc::new(view), days);
+                reply.change(What::Day);
+            }
+            News::NotOpened => reply.say(words::not_opened()),
+            News::NotSaved => reply.say(words::not_saved()),
+        }
+    }
+
+    fn files(&mut self) -> &Files {
+        let post = self.post.clone();
+        self.files.get_or_insert_with(|| Files::start(move |event| post.put(News::Files(event))))
+    }
+
+    fn find(&mut self, state: &State, text: String, limit: usize) {
+        if self.finder.is_none() {
+            let post = self.post.clone();
+            let sources: Vec<Box<dyn tsuta_index::Source>> = vec![Box::new(Folders::of_user()), Box::new(Apps)];
+            let report = move |event| post.put(News::Index(event));
+            self.finder = Finder::start(&self.home.join("index.bin"), sources, deeds::commands(), report).ok();
+        }
+        if let Some(finder) = &self.finder {
+            if text.is_empty() {
+                finder.refresh();
+            }
+            finder.ask(Ask { text, now: state.now, near: None, limit });
+        }
+    }
+}
+
+impl Engine for Engines {
+    fn begin(&mut self, state: &State) {
+        if self.keeps_room {
+            self.shell.start(Service::Bars);
+        }
+        SERVICES.into_iter().for_each(|service| self.shell.start(service));
+        if state.settings.record_day {
+            self.shell.start(Service::Day);
+        }
+    }
+
+    fn carry_out(&mut self, state: &mut State, command: Command) -> Reply {
+        let mut reply = Reply::default();
+        if let Some(what) = state.apply(&command) {
+            reply.change(what);
+        }
+        let windows = self.shell.windows();
+        let sound = |wish| {
+            if let Some(sound) = self.shell.sound() {
+                sound.wish(wish);
+            }
+        };
+        match command {
+            Command::Bring(window) => windows.iter().for_each(|windows| windows.bring(window)),
+            Command::Minimize(window) => windows.iter().for_each(|windows| windows.minimize(window)),
+            Command::CloseWindow(window) => windows.iter().for_each(|windows| windows.close(window)),
+            Command::CloseApp(key) => {
+                let open = state.app(&key).into_iter().flat_map(|app| &app.windows);
+                open.for_each(|open| windows.iter().for_each(|windows| windows.close(open.id)));
+            }
+            Command::NewWindow(key) => {
+                let pin = self.pins.iter().find(|pin| pin.target.key() == key).map(Pin::start);
+                let program = || self.programs.get(&key).and_then(|program| Target::of(program)).map(Start::from);
+                match pin.or_else(program) {
+                    Some(start) => self.launch(start),
+                    None => reply.say(words::not_started()),
+                }
+            }
+            Command::Start(start) => self.launch(start),
+            Command::OpenFile(path) => self.launch(Start::from(Target::File(path))),
+            Command::OpenFolderOf(path) => {
+                if let Some(folder) = path.parent() {
+                    self.launch(Start::from(Target::File(folder.to_owned())));
+                }
+            }
+            Command::OpenHit(path) => {
+                if let Some(finder) = &self.finder {
+                    finder.used(&path);
+                }
+                // Programs from the Store have a name in place of a path.
+                let target = if path.is_absolute() { Target::File(path) } else { Target::App(path.to_string_lossy().into()) };
+                self.launch(Start::from(target));
+            }
+            Command::Pin(key) => {
+                let name = state.app(&key).map_or(String::new(), |app| app.name.clone());
+                if let Some(pin) = self.programs.get(&key).and_then(|program| Pin::of(program, name)) {
+                    if !self.pins.contains(&pin) {
+                        self.pins.push(pin.clone());
+                    }
+                    self.change_pins(move |pins| pins.add(pin.clone()));
+                    self.list_apps(state);
+                    reply.change(What::Windows);
+                }
+            }
+            Command::Unpin(key) => {
+                if let Some(place) = self.pins.iter().position(|pin| pin.target.key() == key) {
+                    self.pins.remove(place);
+                    self.change_pins(move |pins| pins.remove(place));
+                    self.list_apps(state);
+                    reply.change(What::Windows);
+                }
+            }
+            Command::MovePin { from, to } => {
+                if from < self.pins.len() && to < self.pins.len() {
+                    let pin = self.pins.remove(from);
+                    self.pins.insert(to, pin);
+                    self.change_pins(move |pins| pins.move_to(from, to));
+                    self.list_apps(state);
+                    reply.change(What::Windows);
+                }
+            }
+
+            Command::Media(wish) => self.shell.media().into_iter().for_each(|media| media.wish(wish)),
+            Command::Volume(_) => sound(SoundWish::Volume(state.sounds.volume)),
+            Command::VolumeBy(step) => {
+                sound(SoundWish::Volume(state.sounds.volume));
+                if step > 0.0 {
+                    sound(SoundWish::Mute(false));
+                }
+            }
+            Command::Mute(muted) => sound(SoundWish::Mute(muted)),
+            Command::VoiceVolume { id, volume } => sound(SoundWish::ProgramVolume { id, volume }),
+            Command::VoiceMute { id, muted } => sound(SoundWish::ProgramMute { id, muted }),
+            Command::Output(id) => sound(SoundWish::Output(id)),
+
+            Command::PlayScenery(_)
+            | Command::Scene(_)
+            | Command::SceneryVolume(_)
+            | Command::SpotVolume(..)
+            | Command::SpotOn(..)
+            | Command::Duck(_) => self.play(state, &mut reply),
+            Command::Sleep(on) => {
+                if let Some(player) = &self.player {
+                    player.set_sleep(on.then_some(Duration::from_secs(3600)));
+                }
+            }
+
+            Command::CopyAgain(id) => self.shell.clipboard().into_iter().for_each(|clipboard| clipboard.copy_again(id)),
+            Command::CopyText(text) => {
+                let content = Content::Text(text.into());
+                self.shell.clipboard().into_iter().for_each(|clipboard| clipboard.copy(content.clone()));
+            }
+            Command::PinClip(id, on) => self.shell.clipboard().into_iter().for_each(|clipboard| clipboard.pin(id, on)),
+            Command::RemoveClip(id) => self.shell.clipboard().into_iter().for_each(|clipboard| clipboard.remove(id)),
+            Command::ClearClips => self.shell.clipboard().into_iter().for_each(|clipboard| clipboard.clear()),
+
+            Command::AddTodo(_) if !state.is_open(Screen::Sheet) => reply.say(words::noted()),
+            Command::AddPlan { .. } if !state.is_open(Screen::Sheet) => reply.say(words::planned()),
+
+            Command::City(city) => {
+                self.weather_wanted = city.is_some();
+                self.see_weather(state);
+                self.ask_weather(&state.settings, true);
+            }
+            Command::AskWeather => self.ask_weather(&state.settings, false),
+
+            Command::Find { text, limit } => self.find(state, text, limit),
+            Command::StopFinding => self.finder.iter().for_each(Finder::cancel),
+            Command::Thumbnails(wanted) => {
+                state.thumbnails.retain(|key, _| wanted.contains(key));
+                let missing = wanted.into_iter().filter(|key| !state.thumbnails.contains_key(key)).collect();
+                self.files().show_thumbnails(missing);
+            }
+            Command::Preview(path, edge) => {
+                state.preview = None;
+                self.preview = Some(self.files().preview(&path, edge));
+            }
+
+            Command::TryLayout(layout) => {
+                let (order, post) = (self.order(state, layout), self.post.clone());
+                self.shell.tidy().preview(order, move |frames| post.put(News::Frames(layout, frames)));
+            }
+            Command::Arrange(layout) => {
+                let order = self.order(state, layout);
+                self.shell.tidy().arrange(order);
+            }
+            Command::UndoArrange => self.shell.tidy().undo(),
+            Command::KeepOnTop(window, on) => self.shell.tidy().keep_on_top(window, on),
+            Command::Share(on) => self.shell.tidy().share(on),
+
+            Command::PutAway { name, note } => {
+                self.shell.start(Service::Trellis);
+                self.shell.desks().put_away(name, note);
+            }
+            Command::SaveDesk(desk) => self.shell.desks().save(desk),
+            Command::RemoveDesk(id) => self.shell.desks().remove(id),
+            Command::LayOut(id, chosen) => {
+                self.shell.start(Service::Trellis);
+                if let Some(desk) = state.desks.iter().find(|desk| desk.id == id) {
+                    self.shell.desks().lay_out(desk.clone(), chosen);
+                }
+            }
+            Command::Record(on) => {
+                if on {
+                    self.shell.start(Service::Day)
+                } else {
+                    self.shell.stop(Service::Day)
+                }
+            }
+            Command::ShowDay(date) => self.read_day(date),
+            Command::ForgetDay(date) => {
+                let (home, post) = (self.home.clone(), self.post.clone());
+                self.run(move || {
+                    let date = day::Date::parse(&format!("{:04}-{:02}-{:02}", date.year, date.month, date.day));
+                    if date.is_some_and(|date| day::forget_day(&home, date).is_err()) {
+                        post.put(News::NotSaved);
+                    }
+                });
+                self.read_day(date);
+            }
+
+            Command::Capture => self.open_address(w!("ms-screenclip:")),
+            Command::Alerts => self.open_address(w!("ms-actioncenter:")),
+            Command::NetworkSettings => self.open_address(w!("ms-settings:network")),
+            Command::SoundSettings => self.open_address(w!("ms-settings:sound")),
+            Command::WatchLoad(on) => {
+                self.watched = on;
+                self.watch = if on { self.shell.load().watch().ok() } else { None };
+            }
+            _ => {}
+        }
+        if reply.changed.iter().any(|what| matches!(what, What::Settings | What::Weather | What::Scenery | What::Day)) {
+            state.settings.scenery = Some(state.scenery.clone());
+            self.kept.keep_settings(&state.settings);
+        }
+        if reply.changed.contains(&What::Notes) {
+            self.kept.keep_notes(&state.notes);
+        }
+        reply
+    }
+
+    fn take(&mut self, state: &mut State) -> Reply {
+        let mut reply = Reply::default();
+        for event in self.mail.take() {
+            self.shell_news(state, event, &mut reply);
+        }
+        for news in self.post.take() {
+            self.other_news(state, news, &mut reply);
+        }
+        if reply.changed.iter().any(|what| matches!(what, What::Windows | What::Icons)) {
+            self.list_apps(state);
+        }
+        if reply.changed.contains(&What::Icons) {
+            self.hear(state);
+        }
+        reply
+    }
+
+    fn minute(&mut self, state: &mut State) -> Reply {
+        let mut reply = Reply::default();
+        if self.screen_on {
+            self.ask_weather(&state.settings, false);
+        }
+        let before = state.weather.clone();
+        self.see_weather(state);
+        if state.weather != before {
+            reply.change(What::Weather);
+        }
+        reply
+    }
+
+    fn next_wake(&self) -> Option<Instant> {
+        self.screen_on.then(|| self.load_at.min(self.card_at))
+    }
+
+    fn wake(&mut self, state: &mut State) -> Reply {
+        let mut reply = Reply::default();
+        let now = Instant::now();
+        let shown = state.settings.gauges;
+        if self.load_at <= now {
+            self.load_at = now + LOAD_EVERY;
+            if shown && !self.watched && self.measure(state) {
+                reply.change(What::Load);
+            }
+        }
+        if self.card_at <= now {
+            self.card_at = now + CARD_EVERY;
+            if shown && self.watch.is_none() {
+                // Ends itself with the first answer.
+                self.watch = self.shell.load().watch().ok();
+            }
+        }
+        reply
+    }
+
+    fn rest(&mut self, state: &mut State) {
+        (self.files, self.preview, state.preview) = (None, None, None);
+        state.thumbnails = HashMap::new();
+        state.find.answer = None;
+        if !state.scenery.playing {
+            self.player = None;
+            state.level = Rc::new(|_| 0.0);
+        }
+    }
+
+    fn icon_side(&mut self, state: &mut State, side: u32) {
+        if self.side != side {
+            self.side = side;
+            self.asked.clear();
+            state.icons.clear();
+            self.list_apps(state);
+        }
+    }
+
+    fn own_window(&mut self, window: WindowId) {
+        // Windows may refuse it for a window that is not seen yet. Then it only appears in recordings.
+        let _ = self.shell.tidy().add_own_window(window);
+    }
+
+    fn bars(&mut self) -> Vec<BarChange> {
+        std::mem::take(&mut self.bars)
+    }
+
+    fn finish(&mut self, _: &State) {
+        self.kept.finish();
+    }
+}
+
+fn shell_open(address: &HSTRING) -> bool {
+    let opened = unsafe { ShellExecuteW(None, w!("open"), address, None, None, SW_SHOWNORMAL) };
+    opened.0 as usize > 32
+}
+
+fn shared(picture: &tsuta_shell::Picture) -> Arc<Picture> {
+    Arc::new(Picture { width: picture.width, height: picture.height, pixels: picture.pixels.to_vec() })
+}
+
+/// What Windows counts about the processor and the memory.
+#[derive(Clone, Copy)]
+struct Counters {
+    idle: u64,
+    all: u64,
+    used: u64,
+    whole: u64,
+}
+
+impl Counters {
+    fn now() -> Counters {
+        let mut times = [FILETIME::default(); 3];
+        let [idle, kernel, user] = &mut times;
+        let mut memory = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+        unsafe {
+            let _ = GetSystemTimes(Some(idle), Some(kernel), Some(user));
+            let _ = GlobalMemoryStatusEx(&mut memory);
+        }
+        let [idle, kernel, user] = times.map(|time| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime));
+        let used = memory.ullTotalPhys - memory.ullAvailPhys;
+        // The time of the kernel includes the idle one.
+        Counters { idle, all: kernel + user, used, whole: memory.ullTotalPhys }
+    }
+
+    fn busy_since(&self, before: &Counters) -> f32 {
+        let all = self.all.saturating_sub(before.all).max(1);
+        let idle = self.idle.saturating_sub(before.idle);
+        (all.saturating_sub(idle) as f64 / all as f64) as f32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// Engines without services. The window is nobody's, so no message arrives anywhere.
+    fn quiet() -> (Engines, State, PathBuf) {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let number = COUNT.fetch_add(1, Ordering::Relaxed);
+        let home = std::env::temp_dir().join(format!("tsuta-win-engines-{}-{number}", std::process::id()));
+        let (engines, state) = Engines::start(HWND::default(), 0, &home, Options::default(), false).unwrap();
+        (engines, state, home)
+    }
+
+    #[test]
+    fn notes_and_settings_reach_the_disk() {
+        let (mut engines, mut state, home) = quiet();
+        let reply = engines.carry_out(&mut state, Command::AddTodo("종이 두께 묻기".into()));
+        assert_eq!(reply.changed, [What::Notes]);
+        assert!(matches!(&reply.commands[..], [Command::Say(_)]));
+        engines.carry_out(&mut state, Command::Gauges(false));
+        engines.finish(&state);
+        drop(engines);
+        let (engines, state) = Engines::start(HWND::default(), 0, &home, Options::default(), false).unwrap();
+        assert_eq!((state.notes.todos.len(), state.settings.gauges), (1, false));
+        drop(engines);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn the_load_is_measured_without_a_thread() {
+        let (mut engines, mut state, home) = quiet();
+        assert!(!engines.measure(&mut state));
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(engines.measure(&mut state));
+        let load = state.load.unwrap();
+        assert!((0.0..=1.0).contains(&load.processor) && load.memory_used < load.memory && load.memory > 0);
+        drop(engines);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+}

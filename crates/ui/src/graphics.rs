@@ -2,12 +2,15 @@
 
 use crate::geometry::Rect;
 use crate::glass::{GlassShape, Light};
+use crate::layers::{self, Stage};
 use std::cell::{Cell, OnceCell};
 use std::mem::ManuallyDrop;
 use std::time::{Duration, Instant};
 use windows::System::DispatcherQueueController;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
-use windows::UI::Composition::{CompositionBackdropBrush, CompositionBrush, CompositionStretch, Compositor, SpriteVisual};
+use windows::UI::Composition::{
+    CompositionBackdropBrush, CompositionBrush, CompositionStretch, Compositor, ContainerVisual, SpriteVisual,
+};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, HWND, RECT, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -110,6 +113,9 @@ fn driver(kind: D3D_DRIVER_TYPE) -> Result<ID3D11Device> {
 pub struct Surface {
     pictures: Option<Pictures>,
     size: (u32, u32),
+    root: ContainerVisual,
+    /// Holds the backdrop and the content.
+    body: ContainerVisual,
     backdrop: SpriteVisual,
     desktop: CompositionBackdropBrush,
     content: SpriteVisual,
@@ -172,7 +178,7 @@ thread_local! {
     static QUEUE: OnceCell<ManuallyDrop<DispatcherQueueController>> = const { OnceCell::new() };
 }
 
-fn ensure_queue() -> Result<()> {
+pub(crate) fn ensure_queue() -> Result<()> {
     QUEUE.with(|queue| {
         if queue.get().is_none() {
             let made = unsafe {
@@ -280,7 +286,7 @@ impl Surface {
     pub fn without_pictures(window: HWND, size: (u32, u32)) -> Result<Surface> {
         unsafe {
             let size = (size.0.max(1), size.1.max(1));
-            ensure_queue()?;
+            let compositor = layers::compositor()?;
             let allow: BOOL = true.into();
             DwmSetWindowAttribute(
                 window,
@@ -289,7 +295,6 @@ impl Surface {
                 size_of::<BOOL>() as u32,
             )?;
 
-            let compositor = Compositor::new()?;
             let window_target = compositor.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(window, false)?;
             let root = compositor.CreateContainerVisual()?;
             root.SetRelativeSizeAdjustment(WHOLE)?;
@@ -298,13 +303,41 @@ impl Surface {
             let backdrop = compositor.CreateSpriteVisual()?;
             backdrop.SetRelativeSizeAdjustment(WHOLE)?;
             let desktop = compositor.CreateHostBackdropBrush()?;
-            root.Children()?.InsertAtBottom(&backdrop)?;
+            let body = compositor.CreateContainerVisual()?;
+            body.SetRelativeSizeAdjustment(WHOLE)?;
+            root.Children()?.InsertAtBottom(&body)?;
+            body.Children()?.InsertAtBottom(&backdrop)?;
             let content = compositor.CreateSpriteVisual()?;
             content.SetRelativeSizeAdjustment(WHOLE)?;
-            root.Children()?.InsertAtTop(&content)?;
+            body.Children()?.InsertAtTop(&content)?;
 
-            Ok(Surface { pictures: None, size, backdrop, desktop, content, _window_target: window_target, compositor })
+            Ok(Surface {
+                pictures: None,
+                size,
+                root,
+                body,
+                backdrop,
+                desktop,
+                content,
+                _window_target: window_target,
+                compositor,
+            })
         }
+    }
+
+    /// Room for moving layers around the painted picture. Ask once for each surface.
+    pub fn stage(&self, device: &Device) -> Result<Stage> {
+        let [behind, below, above] = [(); 3].map(|()| self.compositor.CreateContainerVisual());
+        let (behind, below, above) = (behind?, below?, above?);
+        self.root.Children()?.InsertAtBottom(&behind)?;
+        self.root.Children()?.InsertAtTop(&above)?;
+        self.body.Children()?.InsertBelow(&below, &self.content)?;
+        Stage::in_window(device, [&self.root, &behind, &self.body, &below, &self.content.cast()?, &above])
+    }
+
+    /// Everything in the window, for tests that look at what Windows makes of it.
+    pub fn root(&self) -> &ContainerVisual {
+        &self.root
     }
 
     /// Goes on with another device. The last picture stays in sight until the next one is ready.

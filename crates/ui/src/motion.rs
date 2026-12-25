@@ -25,6 +25,11 @@ impl Curve {
         Curve { x: (x1, x2), y: (y1, y2) }
     }
 
+    /// The two handles, for Windows composition.
+    pub(crate) fn pulls(self) -> ((f32, f32), (f32, f32)) {
+        ((self.x.0, self.y.0), (self.x.1, self.y.1))
+    }
+
     /// The part of the way that is done after a part of the time.
     pub fn at(self, time: f32) -> f32 {
         if time <= 0.0 {

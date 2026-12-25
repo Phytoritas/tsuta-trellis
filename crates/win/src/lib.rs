@@ -1,0 +1,28 @@
+//! Tsuta Win, a glass bar with screens that unfold from it. See docs/win/panels.md for how a screen is made.
+
+pub mod aloud;
+pub mod apply;
+pub mod assets;
+pub mod bar;
+pub mod deeds;
+pub mod demo;
+pub mod engine;
+pub mod engines;
+pub mod glass;
+pub mod host;
+pub mod menu;
+pub mod notes;
+pub mod notice;
+pub mod panel;
+pub mod parts;
+pub mod preview;
+pub mod program;
+pub mod scenery;
+pub mod screens;
+pub mod settings;
+pub mod shown;
+pub mod state;
+pub mod volume;
+pub mod weather;
+pub mod when;
+pub mod words;

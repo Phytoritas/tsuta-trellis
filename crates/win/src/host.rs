@@ -1,0 +1,691 @@
+//! The loop around everything. One thread sleeps until a window, an engine or a time wakes it, works through what
+//! happened, paints what changed and sleeps again.
+
+use crate::aloud::{self, Page};
+use crate::engine::Engine;
+use crate::glass::{self, Answers, Clicks, Frame, Glass, Heard, Made, WM_NEWS};
+use crate::panel::*;
+use crate::program::{Program, Site};
+use crate::screens::Screen;
+use crate::state::{Command, Part, State};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::Path;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tsuta_index::local_now;
+use tsuta_shell::bars::BarChange;
+use tsuta_shell::{Monitor, Rect as Pixels, monitors};
+use tsuta_ui::desk::BAR_HEIGHT;
+use tsuta_ui::geometry::{Point, Rect};
+use tsuta_ui::graphics::Device;
+use windows::Win32::Foundation::*;
+use windows::Win32::System::Diagnostics::ToolHelp::*;
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{HSTRING, PCWSTR, Result, w};
+
+/// Where the bars stand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stand {
+    /// Above other windows, on one monitor and without taking room from anybody.
+    Trial { at_bottom: bool },
+    /// Where the service of the shell keeps room, on every monitor.
+    Reserved,
+    /// Outside all screens, for measuring. The size and resolution are given.
+    Aside { width: i32, height: i32, dpi: u32 },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    pub stand: Stand,
+    /// Counted from 0 in the order of Windows. None for the main one.
+    pub monitor: Option<usize>,
+    /// Whether to take the key for 한 줄 찾기.
+    pub keys: bool,
+}
+
+const FIND_KEY: usize = 1;
+/// Several messages come for one change of the monitors.
+const CALM: Duration = Duration::from_millis(250);
+
+type Shared = Rc<RefCell<Program<Glass>>>;
+
+pub struct Host {
+    pub program: Shared,
+    options: Options,
+    listener: HWND,
+    pages: Rc<Pages>,
+    clicks: Clicks,
+    /// The first half of a letter that Windows sends in two.
+    half: Option<u16>,
+    minute_at: Instant,
+    monitors_at: Option<Instant>,
+    placed: Vec<(Monitor, Pixels, bool)>,
+    front: Front,
+}
+
+/// What windows say to programs that read the screen aloud.
+struct Pages {
+    program: Shared,
+    known: RefCell<HashMap<isize, Arc<Page>>>,
+}
+
+impl Pages {
+    fn write(&self, program: &Program<Glass>) {
+        let known = self.known.borrow();
+        if known.is_empty() {
+            return;
+        }
+        for pane in program.panes.iter().filter(|pane| pane.is_open()) {
+            if let Some(page) = known.get(&(pane.frame.window.0 as isize)) {
+                let view = pane.shown.view(&program.state);
+                page.write(pane.shown.panel.names(&view), pane.shown.scale);
+            }
+        }
+    }
+}
+
+/// Answers from within a window message. While the program works it cannot be asked.
+struct Direct(Rc<Pages>);
+
+impl Answers for Direct {
+    fn holds(&self, window: HWND, at: POINT) -> Option<bool> {
+        let program = self.0.program.try_borrow().ok()?;
+        let pane = program.panes.iter().find(|pane| pane.frame.window == window)?;
+        let scale = pane.shown.scale;
+        Some(pane.shown.panel.holds(Point { x: at.x as f32 / scale, y: at.y as f32 / scale }))
+    }
+
+    fn cursor(&self, window: HWND) -> Option<Cursor> {
+        let program = self.0.program.try_borrow().ok()?;
+        program.panes.iter().find(|pane| pane.frame.window == window)?.shown.cursor
+    }
+
+    fn aloud(&self, window: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+        let program = self.0.program.try_borrow().ok()?;
+        let pane = program.panes.iter().find(|pane| pane.frame.window == window)?;
+        let page = {
+            let mut known = self.0.known.borrow_mut();
+            known.entry(window.0 as isize).or_insert_with(|| Page::new(pane.shown.window)).clone()
+        };
+        self.0.write(&program);
+        aloud::answer(&page, wparam, lparam)
+    }
+}
+
+impl Host {
+    /// Shows the bars. The engine is made with the window its news go to.
+    pub fn start(
+        options: Options,
+        make: impl FnOnce(HWND) -> std::io::Result<(Box<dyn Engine>, State)>,
+    ) -> std::result::Result<Host, Box<dyn std::error::Error>> {
+        let listener = glass::listener()?;
+        let (engine, state) = make(listener)?;
+        // The hardware is only for comparing, because its driver takes more memory than the whole program.
+        let device = if std::env::var_os("TSUTA_GPU").is_some() { Device::new()? } else { Device::quick()? };
+        let aside = matches!(options.stand, Stand::Aside { .. });
+        let program = Rc::new(RefCell::new(Program::new(state, engine, device, Glass::new(listener, aside))?));
+        let pages = Rc::new(Pages { program: program.clone(), known: RefCell::default() });
+        glass::answer_with(Some(Box::new(Direct(pages.clone()))));
+        let mut host = Host {
+            program,
+            options,
+            listener,
+            pages,
+            clicks: Clicks::default(),
+            half: None,
+            minute_at: Instant::now(),
+            monitors_at: None,
+            placed: Vec::new(),
+            front: Front::default(),
+        };
+        host.look();
+        host.place_bars();
+        let mut guard = host.program.borrow_mut();
+        let program = &mut *guard;
+        program.engine.begin(&program.state);
+        if options.keys && !aside {
+            let taken = unsafe { RegisterHotKey(Some(listener), FIND_KEY as i32, MOD_ALT | MOD_NOREPEAT, VK_SPACE.0.into()) };
+            if taken.is_err() {
+                program.key_taken();
+            }
+        }
+        drop(guard);
+        Ok(host)
+    }
+
+    /// Runs until somebody ends it. The event does so from another process.
+    pub fn run(&mut self, quit: Option<HANDLE>) {
+        while self.turn(None, quit) {}
+        self.end();
+    }
+
+    fn end(&mut self) {
+        let mut program = self.program.borrow_mut();
+        let program = &mut *program;
+        program.engine.finish(&program.state);
+    }
+
+    /// Works through everything that waits, then sleeps until there is something new or the time has come.
+    /// Returns false at the end.
+    pub fn turn(&mut self, until: Option<Instant>, quit: Option<HANDLE>) -> bool {
+        self.messages();
+        self.times();
+        {
+            let mut program = self.program.borrow_mut();
+            program.paint();
+            self.pages.write(&program);
+            if program.trouble {
+                self.mend(&mut program);
+            }
+            if program.ended {
+                return false;
+            }
+        }
+        self.sleep(until, quit)
+    }
+
+    fn messages(&mut self) {
+        let mut message = MSG::default();
+        while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+            if matches!(message.message, WM_KEYDOWN | WM_SYSKEYDOWN) && self.key(&message) {
+                continue;
+            }
+            unsafe {
+                let _ = TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+            self.work_through(message.time);
+        }
+        // Windows sends some messages directly, for example while a window is being shown.
+        self.work_through(message.time);
+    }
+
+    /// The panel gets a key before Windows makes a letter of it.
+    fn key(&mut self, message: &MSG) -> bool {
+        let mods = glass::mods();
+        let Some(key) = glass::key_of(VIRTUAL_KEY(message.wParam.0 as u16), mods) else { return false };
+        let mut program = self.program.borrow_mut();
+        let pane = program.panes.iter().find(|pane| pane.frame.window == message.hwnd).map(|pane| pane.number);
+        pane.is_some_and(|pane| program.key(pane, key, mods))
+    }
+
+    fn work_through(&mut self, time: u32) {
+        while let Some((window, heard)) = glass::next_heard() {
+            let pane = {
+                let program = self.program.borrow();
+                let pane = program.panes.iter().find(|pane| pane.frame.window == window);
+                pane.map(|pane| (pane.number, pane.shown.scale))
+            };
+            match pane {
+                Some((number, scale)) => self.of_pane(window, number, scale, heard, time),
+                None => self.of_all(heard),
+            }
+        }
+    }
+
+    fn of_pane(&mut self, window: HWND, number: u64, scale: f32, heard: Heard, time: u32) {
+        let at = |at: POINT| Point { x: at.x as f32 / scale, y: at.y as f32 / scale };
+        let mods = glass::mods();
+        let mut program = self.program.borrow_mut();
+        match heard {
+            Heard::Move(place) => {
+                program.pointer(number, Pointer::Move(at(place)), mods);
+                glass::show_cursor(program.cursor(number));
+            }
+            Heard::Down(place, button) => {
+                let clicks = self.clicks.count(place, button, time);
+                program.pointer(number, Pointer::Down(at(place), button, clicks), mods);
+            }
+            Heard::Up(place, button) => program.pointer(number, Pointer::Up(at(place), button), mods),
+            Heard::Leave => program.pointer(number, Pointer::Leave, mods),
+            Heard::Wheel(place, notches) => program.pointer(number, Pointer::Wheel(at(place), notches), mods),
+            Heard::Press(place) => {
+                program.pointer(number, Pointer::Down(at(place), Button::Left, 1), Mods::default());
+                program.pointer(number, Pointer::Up(at(place), Button::Left), Mods::default());
+            }
+            Heard::Letter(unit) => {
+                let letters = match self.half.take() {
+                    Some(half) => char::decode_utf16(vec![half, unit]),
+                    None if (0xD800..0xDC00).contains(&unit) => {
+                        self.half = Some(unit);
+                        return;
+                    }
+                    None => char::decode_utf16(vec![unit]),
+                };
+                let letters: String = letters.flatten().collect();
+                program.write(number, |shown, state, canvas| shown.letters(state, canvas, &letters));
+            }
+            Heard::Compose(letters) => {
+                program.write(number, |shown, state, canvas| shown.compose(state, canvas, &letters));
+                self.show_input(&mut program, number, window);
+            }
+            Heard::Commit(letters) => {
+                program.write(number, |shown, state, canvas| shown.commit(state, canvas, &letters));
+                self.show_input(&mut program, number, window);
+            }
+            Heard::Left => {
+                program.leave_all();
+                program.settle();
+            }
+            Heard::Close => program.close_pane(number),
+            Heard::Monitors => {
+                // A window of ours that comes to another monitor says the same as Windows does.
+                self.monitors_at = Some(Instant::now() + CALM);
+            }
+            other => {
+                drop(program);
+                self.of_all(other);
+            }
+        }
+    }
+
+    fn show_input(&self, program: &mut Program<Glass>, number: u64, window: HWND) {
+        let Some(pane) = program.panes.iter_mut().find(|pane| pane.number == number) else { return };
+        if let Some(caret) = pane.shown.caret() {
+            glass::place_input_method(window, caret, pane.shown.scale);
+        }
+    }
+
+    fn of_all(&mut self, heard: Heard) {
+        match heard {
+            Heard::News => {
+                let changes = {
+                    let mut program = self.program.borrow_mut();
+                    program.news();
+                    program.engine.bars()
+                };
+                self.of_bars(changes);
+                self.look_in_front();
+            }
+            Heard::Result => {
+                let mut program = self.program.borrow_mut();
+                for made in program.frames.take() {
+                    match made {
+                        Made::Done(pane, result) => program.done(pane, result),
+                        Made::Pasted(pane, text) => program.pasted(pane, &text),
+                    }
+                }
+            }
+            Heard::Hotkey(FIND_KEY) => {
+                self.choose_home();
+                self.program.borrow_mut().command(Command::Toggle(Screen::Find, Part::Usual));
+            }
+            Heard::Monitors => self.monitors_at = Some(Instant::now() + CALM),
+            Heard::Look => self.look(),
+            Heard::End => {
+                self.end();
+                self.program.borrow_mut().ended = true;
+            }
+            _ => {}
+        }
+    }
+
+    // Time.
+
+    fn times(&mut self) {
+        let now = Instant::now();
+        if self.monitors_at.is_some_and(|time| time <= now) {
+            self.monitors_at = None;
+            self.place_bars();
+        }
+        let mut program = self.program.borrow_mut();
+        if self.minute_at <= now {
+            let seconds = unsafe { GetLocalTime() }.wSecond;
+            self.minute_at = now + Duration::from_secs(60 - u64::from(seconds.min(59))) + Duration::from_millis(5);
+            if !matches!(self.options.stand, Stand::Aside { .. }) {
+                program.minute(local_now());
+            }
+        }
+        if program.next_wake().is_some_and(|time| time <= now) {
+            program.wake();
+        }
+        if program.is_looked_at() && program.engine.next_wake().is_some_and(|time| time <= now) {
+            let program = &mut *program;
+            let reply = program.engine.wake(&mut program.state);
+            program.take_over(reply);
+            program.settle();
+        }
+    }
+
+    fn sleep(&mut self, until: Option<Instant>, quit: Option<HANDLE>) -> bool {
+        let program = self.program.borrow();
+        let engine = program.engine.next_wake().filter(|_| program.is_looked_at());
+        let times = [until, program.next_wake(), engine, self.monitors_at, Some(self.minute_at)];
+        let next = times.into_iter().flatten().min();
+        let time = next.map_or(INFINITE, |next| {
+            // Rounded up, so that the time has really come afterwards.
+            next.saturating_duration_since(Instant::now()).as_micros().div_ceil(1000).min(60_000) as u32
+        });
+        let waiting: Vec<(HANDLE, u64)> = program
+            .panes
+            .iter()
+            .filter(|pane| program.waits_to_paint(pane))
+            .filter_map(|pane| Some((pane.frame.surface.turn()?, pane.number)))
+            .collect();
+        let ready = program.panes.iter().any(|pane| program.waits_to_paint(pane) && pane.frame.surface.turn().is_none());
+        let mut handles: Vec<HANDLE> = waiting.iter().map(|(handle, _)| *handle).collect();
+        handles.extend(quit);
+        drop(program);
+        let time = if ready { 0 } else { time };
+        let woke = unsafe { MsgWaitForMultipleObjectsEx(Some(&handles), time, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+        let index = woke.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
+        if index < waiting.len() {
+            let program = self.program.borrow();
+            if let Some(pane) = program.pane(waiting[index].1) {
+                pane.frame.surface.turn_came();
+            }
+        }
+        !(quit.is_some() && index == waiting.len())
+    }
+
+    // Monitors and colours.
+
+    fn look(&mut self) {
+        let mut program = self.program.borrow_mut();
+        if matches!(self.options.stand, Stand::Aside { .. }) {
+            let dark = program.state.dark;
+            return program.windows_look(dark, true);
+        }
+        let dark = personal(w!("AppsUseLightTheme")) == 0;
+        let glass = personal(w!("EnableTransparency")) != 0 && program.canvas.device.has_card();
+        program.windows_look(dark, glass);
+    }
+
+    fn place_bars(&mut self) {
+        let sites = match self.options.stand {
+            Stand::Aside { width, height, dpi } => {
+                let area = Pixels::new(-30_000, -30_000, width, height);
+                let monitor = Monitor { handle: 1, name: String::new(), area, work: area, dpi, primary: true };
+                vec![site(&monitor, bar_at(&monitor, false), false, false)]
+            }
+            Stand::Trial { at_bottom } => {
+                let all = monitors();
+                let chosen = self.options.monitor.and_then(|number| all.get(number));
+                let chosen = chosen.or(all.iter().find(|monitor| monitor.primary)).or(all.first());
+                chosen.map(|monitor| site(monitor, bar_at(monitor, at_bottom), false, at_bottom)).into_iter().collect()
+            }
+            Stand::Reserved => {
+                let all = monitors();
+                let slim_ones = self.program.borrow().state.settings.slim_bars;
+                let chosen = self.options.monitor.and_then(|number| all.get(number)).map(|monitor| monitor.name.clone());
+                let is_main = |monitor: &Monitor| chosen.as_ref().map_or(monitor.primary, |name| *name == monitor.name);
+                let mut sites = Vec::new();
+                for (monitor, area, covered) in &self.placed {
+                    if is_main(monitor) || slim_ones {
+                        let site = site(monitor, *area, !is_main(monitor), false);
+                        sites.push(Site { covered: *covered, ..site });
+                    }
+                }
+                sites
+            }
+        };
+        let side = sites.iter().map(|site| site.scale).fold(1.0, f32::max) * 27.0;
+        let mut program = self.program.borrow_mut();
+        program.home = sites.iter().position(|site| !site.slim).unwrap_or(0);
+        program.set_sites(sites);
+        let program = &mut *program;
+        program.engine.icon_side(&mut program.state, side.ceil() as u32);
+    }
+
+    /// The service for the bars tells where they belong.
+    fn of_bars(&mut self, changes: Vec<BarChange>) {
+        for change in changes {
+            match change {
+                BarChange::Placed { monitor, area } => {
+                    let known = self.placed.iter().position(|(known, ..)| known.name == monitor.name);
+                    let covered = known.is_some_and(|known| self.placed.remove(known).2);
+                    self.placed.push((monitor, area, covered));
+                    self.monitors_at = Some(Instant::now());
+                }
+                BarChange::Gone { monitor } => {
+                    self.placed.retain(|(known, ..)| known.name != monitor);
+                    self.monitors_at = Some(Instant::now());
+                }
+                BarChange::Covered { monitor, covered } => {
+                    if let Some(place) = self.placed.iter_mut().find(|(known, ..)| known.name == monitor) {
+                        place.2 = covered;
+                        self.program.borrow_mut().cover(place.0.handle, covered);
+                    }
+                }
+                BarChange::ExplorerIsBack | BarChange::TaskbarStays => {}
+            }
+        }
+    }
+
+    /// A trial bar has nobody who tells it about programs that fill the screen, so it looks itself.
+    fn look_in_front(&mut self) {
+        if matches!(self.options.stand, Stand::Trial { .. }) {
+            self.front.follow(self.listener);
+            let monitor = self.program.borrow().sites.first().map(|site| site.room.monitor);
+            if let Some(monitor) = monitor {
+                self.program.borrow_mut().cover(monitor, self.front.fills(monitor));
+            }
+        }
+    }
+
+    /// Screens opened with a key appear where the pointer is, when a bar is there.
+    fn choose_home(&mut self) {
+        let mut at = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut at) };
+        let all = monitors();
+        let inside = |area: &Pixels| (area.left..area.right).contains(&at.x) && (area.top..area.bottom).contains(&at.y);
+        let mut program = self.program.borrow_mut();
+        if let Some(monitor) = all.iter().find(|monitor| inside(&monitor.area))
+            && let Some(place) = program.sites.iter().position(|site| site.room.monitor == monitor.handle)
+        {
+            program.home = place;
+        }
+    }
+
+    /// Something was refused while drawing. Mostly the device is gone, and everything is made again.
+    fn mend(&self, program: &mut Program<Glass>) {
+        program.trouble = false;
+        if program.canvas.device.is_lost()
+            && let Ok(device) = Device::quick()
+        {
+            let _ = program.change_device(device);
+        }
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        glass::answer_with(None);
+        self.pages.known.borrow_mut().clear();
+        {
+            let mut program = self.program.borrow_mut();
+            program.panes.clear();
+        }
+        unsafe {
+            let _ = UnregisterHotKey(Some(self.listener), FIND_KEY as i32);
+            let _ = DestroyWindow(self.listener);
+        }
+        while glass::next_heard().is_some() {}
+    }
+}
+
+/// The strip for the bar of a trial, below everything that is reserved at the top.
+fn bar_at(monitor: &Monitor, at_bottom: bool) -> Pixels {
+    let height = (BAR_HEIGHT * monitor.dpi as f32 / 96.0).round() as i32;
+    let work = monitor.work;
+    let top = if at_bottom { work.bottom - height } else { work.top };
+    Pixels::new(work.left, top, work.width(), height)
+}
+
+fn site(monitor: &Monitor, bar: Pixels, slim: bool, at_bottom: bool) -> Site {
+    let scale = monitor.dpi as f32 / 96.0;
+    let corner = (monitor.area.left, monitor.area.top);
+    let units = |area: Pixels| {
+        let length = |pixels: i32| pixels as f32 / scale;
+        Rect::new(length(area.left - corner.0), length(area.top - corner.1), length(area.width()), length(area.height()))
+    };
+    let room = Room {
+        screen: units(monitor.area),
+        work: units(monitor.work),
+        bar: units(bar),
+        at_bottom,
+        anchor: None,
+        monitor: monitor.handle,
+    };
+    Site { room, scale, corner, slim, covered: false }
+}
+
+/// A choice from the personal settings of Windows. All of them count as 1 when they are missing.
+fn personal(name: PCWSTR) -> u32 {
+    let (mut value, mut size) = (1u32, 4);
+    let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+    let place = (&raw mut value).cast();
+    let read = unsafe { RegGetValueW(HKEY_CURRENT_USER, key, name, RRF_RT_REG_DWORD, None, Some(place), Some(&mut size)) };
+    if read.is_ok() { value } else { 1 }
+}
+
+/// The window in front, whose size is followed while a trial runs.
+#[derive(Default)]
+struct Front {
+    window: HWND,
+    hook: Option<HWINEVENTHOOK>,
+}
+
+thread_local! {
+    static LISTENER: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
+}
+
+impl Front {
+    fn follow(&mut self, listener: HWND) {
+        let window = unsafe { GetForegroundWindow() };
+        if window == self.window {
+            return;
+        }
+        self.leave();
+        self.window = window;
+        LISTENER.set(listener);
+        unsafe {
+            let mut process = 0;
+            let thread = GetWindowThreadProcessId(window, Some(&mut process));
+            if thread != 0 && process != GetCurrentProcessId() {
+                let (moves, flags) = (EVENT_OBJECT_LOCATIONCHANGE, WINEVENT_OUTOFCONTEXT);
+                let hook = SetWinEventHook(moves, moves, None, Some(moved), process, thread, flags);
+                self.hook = (!hook.is_invalid()).then_some(hook);
+            }
+        }
+    }
+
+    fn leave(&mut self) {
+        if let Some(hook) = self.hook.take() {
+            let _ = unsafe { UnhookWinEvent(hook) };
+        }
+    }
+
+    /// Whether the window covers the whole monitor. An ordinary large window leaves the bar alone.
+    fn fills(&self, monitor: isize) -> bool {
+        unsafe {
+            let mut area = RECT::default();
+            if !IsWindowVisible(self.window).as_bool() || GetWindowRect(self.window, &mut area).is_err() {
+                return false;
+            }
+            let mut name = [0u16; 32];
+            let length = GetClassNameW(self.window, &mut name).max(0) as usize;
+            let name = String::from_utf16_lossy(&name[..length]);
+            let titled = GetWindowLongPtrW(self.window, GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0;
+            let shell = ["Progman", "WorkerW", "TsutaWin", "Shell_TrayWnd"].contains(&&*name);
+            let screen = monitors().into_iter().find(|known| known.handle == monitor).map(|known| known.area);
+            !shell && !titled && screen.is_some_and(|screen| Pixels::from(area).contains(&screen))
+        }
+    }
+}
+
+impl Drop for Front {
+    fn drop(&mut self) {
+        self.leave();
+    }
+}
+
+extern "system" fn moved(_: HWINEVENTHOOK, _: u32, window: HWND, object: i32, _: i32, _: u32, _: u32) {
+    if object == OBJID_WINDOW.0 && window == unsafe { GetForegroundWindow() } {
+        let _ = unsafe { PostMessageW(Some(LISTENER.get()), WM_NEWS, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// The right to be the one Tsuta Win of a data folder, and the event that ends it.
+pub struct Only {
+    mutex: HANDLE,
+    pub quit: HANDLE,
+}
+
+fn names(home: &Path) -> (HSTRING, HSTRING) {
+    let mut hasher = DefaultHasher::new();
+    home.to_string_lossy().to_lowercase().hash(&mut hasher);
+    let number = hasher.finish();
+    (format!("Local\\TsutaWin-{number:x}").into(), format!("Local\\TsutaWin-{number:x}-quit").into())
+}
+
+impl Only {
+    /// None when another one runs already.
+    pub fn claim(home: &Path) -> Result<Option<Only>> {
+        let (mutex, quit) = names(home);
+        unsafe {
+            let mutex = CreateMutexW(None, false, &mutex)?;
+            if !matches!(WaitForSingleObject(mutex, 0), WAIT_OBJECT_0 | WAIT_ABANDONED) {
+                CloseHandle(mutex)?;
+                return Ok(None);
+            }
+            Ok(Some(Only { mutex, quit: CreateEventW(None, false, false, &quit)? }))
+        }
+    }
+
+    /// Asks the one that runs to end and waits for it. Returns whether none runs any more.
+    pub fn end_the_other(home: &Path) -> bool {
+        let (mutex, quit) = names(home);
+        unsafe {
+            let Ok(quit) = OpenEventW(EVENT_MODIFY_STATE, false, &quit) else { return true };
+            let told = SetEvent(quit).is_ok();
+            let _ = CloseHandle(quit);
+            let Ok(mutex) = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &mutex) else { return true };
+            let ended = told && matches!(WaitForSingleObject(mutex, 5_000), WAIT_OBJECT_0 | WAIT_ABANDONED);
+            if ended {
+                let _ = ReleaseMutex(mutex);
+            }
+            let _ = CloseHandle(mutex);
+            ended
+        }
+    }
+}
+
+impl Drop for Only {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = ReleaseMutex(self.mutex);
+            let _ = CloseHandle(self.mutex);
+            let _ = CloseHandle(self.quit);
+        }
+    }
+}
+
+/// Whether a program with this name runs, without its ending and in any case.
+pub fn is_running(name: &str) -> bool {
+    unsafe {
+        let Ok(list) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return false };
+        let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut found = false;
+        let mut more = Process32FirstW(list, &mut entry).is_ok();
+        while more && !found {
+            let end = entry.szExeFile.iter().position(|letter| *letter == 0).unwrap_or(entry.szExeFile.len());
+            let file = String::from_utf16_lossy(&entry.szExeFile[..end]).to_lowercase();
+            found = file.strip_suffix(".exe").unwrap_or(&file) == name.to_lowercase();
+            more = Process32NextW(list, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(list);
+        found
+    }
+}
+
+/// For [Program::panes], whose windows the measurements look at.
+pub type Pane = crate::program::Pane<Frame>;

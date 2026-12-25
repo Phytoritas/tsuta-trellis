@@ -1,0 +1,121 @@
+//! What the user chose, and the folder everything is kept in.
+
+use crate::notes::Notes;
+use crate::scenery::Scenery;
+use crate::weather::City;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use trellis_words::Language;
+use tsuta_ui::store::Store;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeChoice {
+    /// As Windows is.
+    #[default]
+    Follow,
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub theme: ThemeChoice,
+    /// None for the language of Windows.
+    pub language: Option<String>,
+    /// The weather is asked for only after a city was chosen.
+    pub city: Option<City>,
+    pub gauges: bool,
+    /// Bars with windows, clock and bell on the other monitors.
+    pub slim_bars: bool,
+    pub record_day: bool,
+    /// None until something was changed.
+    pub scenery: Option<Scenery>,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            theme: ThemeChoice::Follow,
+            language: None,
+            city: None,
+            gauges: true,
+            slim_bars: true,
+            record_day: false,
+            scenery: None,
+        }
+    }
+}
+
+const SETTINGS: &str = "settings.json";
+const NOTES: &str = "notes.json";
+
+/// The settings and notes on the disk. They are written by a thread of their own.
+pub struct Files {
+    store: Store,
+}
+
+impl Files {
+    pub fn open(home: &Path, failed: impl Fn() + Send + 'static) -> (Files, Settings, Notes) {
+        let mut store = Store::open(Some(home.to_owned()), move |_| failed());
+        let settings: Settings = store.read(SETTINGS).unwrap_or_default();
+        let notes = store.read(NOTES).unwrap_or_default();
+        if let Some(language) = settings.language.as_deref().and_then(Language::from_code) {
+            language.select();
+        }
+        (Files { store }, settings, notes)
+    }
+
+    /// Sentences about files that could not be read.
+    pub fn troubles(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.store.troubles)
+    }
+
+    pub fn keep_settings(&self, settings: &Settings) {
+        self.store.write(SETTINGS, settings.clone());
+    }
+
+    pub fn keep_notes(&self, notes: &Notes) {
+        self.store.write(NOTES, notes.clone());
+    }
+
+    /// Waits until everything is on the disk.
+    pub fn finish(&self) -> bool {
+        self.store.flush(Duration::from_secs(3))
+    }
+}
+
+/// TSUTA_HOME, or the folder of the program below the local data of the user.
+pub fn home() -> PathBuf {
+    let own = |name| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    own("TSUTA_HOME").unwrap_or_else(|| own("LOCALAPPDATA").unwrap_or_else(std::env::temp_dir).join("Tsuta Win"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_and_notes_come_back() {
+        let home = std::env::temp_dir().join(format!("tsuta-win-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let (files, mut settings, mut notes) = Files::open(&home, || {});
+        assert_eq!((settings.clone(), notes.todos.len()), (Settings::default(), 0));
+        settings.gauges = false;
+        settings.city = Some(crate::weather::CITIES[0].city());
+        notes.add_todo("종이 두께 묻기");
+        files.keep_settings(&settings);
+        files.keep_notes(&notes);
+        assert!(files.finish());
+        drop(files);
+        // A file of an older version lacks some lines.
+        let (files, read, kept) = Files::open(&home, || {});
+        assert_eq!((read, kept), (settings, notes));
+        drop(files);
+        let short: Settings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        assert_eq!((short.theme, short.gauges), (ThemeChoice::Dark, true));
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+}

@@ -1,0 +1,284 @@
+//! Texts of Tsuta Win in Korean and English. A screen can keep texts nobody else needs in its own file with
+//! [either].
+
+use trellis_words::Language;
+use tsuta_index::{Date, Moment};
+
+/// The text in the language of the program.
+pub fn either(korean: &'static str, english: &'static str) -> &'static str {
+    if is_korean() { korean } else { english }
+}
+
+pub fn is_korean() -> bool {
+    Language::current() == Language::Korean
+}
+
+macro_rules! words {
+    ($($name:ident: $korean:literal, $english:literal;)+) => {
+        $(pub fn $name() -> &'static str { either($korean, $english) })+
+    };
+}
+
+words! {
+    // The bar.
+    start: "한 줄 찾기", "Find in one line";
+    weather: "날씨", "Weather";
+    pick_city: "날씨 도시 고르기", "Choose a city";
+    music: "지금 재생", "Now playing";
+    play: "재생", "Play";
+    pause: "멈추기", "Pause";
+    resume: "작업 이어하기", "Pick up work";
+    notes: "메모", "Notes";
+    clipboard: "클립보드", "Clipboard";
+    capture: "화면 캡처", "Capture the screen";
+    processor: "CPU", "CPU";
+    memory: "RAM", "RAM";
+    graphics: "GPU", "GPU";
+    menu: "메뉴", "Menu";
+    typing: "입력 언어", "Input language";
+    network: "네트워크", "Network";
+    battery: "배터리", "Battery";
+    sound: "풍경 소리", "Scenery sounds";
+    sheet: "가득 펼침", "Full sheet";
+    alerts: "알림", "Notifications";
+    sharing: "화면 공유 중", "Sharing screen";
+    tidy: "창 정리", "Tidy windows";
+
+    // Menus.
+    new_window: "새 창", "New window";
+    pin: "고정", "Pin";
+    unpin: "고정 해제", "Unpin";
+    close: "닫기", "Close";
+    close_all: "모두 닫기", "Close all";
+    light: "밝은 테마", "Light theme";
+    dark: "어두운 테마", "Dark theme";
+    follow: "Windows 테마 따르기", "Follow the theme of Windows";
+    gauges: "CPU, RAM, GPU 보기", "Show CPU, RAM and GPU";
+    share: "화면 공유 모드", "Screen sharing mode";
+    no_weather: "날씨 끄기", "Turn weather off";
+    weather_source: "날씨 자료 Open-Meteo.com", "Weather data by Open-Meteo.com";
+    quit: "Tsuta Win 끝내기", "Quit Tsuta Win";
+
+    // Messages at the lower edge.
+    key_taken: "Alt+Space는 다른 프로그램이 쓰고 있어요", "Another program uses Alt+Space";
+    copied: "복사했어요", "Copied";
+    not_saved: "설정을 저장하지 못했어요", "The settings could not be saved";
+    not_allowed: "Windows가 이 창을 바꾸지 못하게 했어요", "Windows did not let this window change";
+    not_started: "프로그램을 시작하지 못했어요", "The program did not start";
+    not_opened: "열지 못했어요", "It could not be opened";
+    noted: "할 일에 넣었어요", "Added to your tasks";
+    planned: "일정에 넣었어요", "Added to your plans";
+    put_away: "책상을 덮어 두었어요", "The desk is put away";
+    laid_out: "책상을 다시 펼쳤어요", "The desk is laid out again";
+    slept: "풍경 소리를 천천히 껐어요", "The scenery sounds faded out";
+    no_sound: "소리를 불러오지 못했어요", "The sound could not be read";
+    share_on: "화면 공유 모드를 켰어요", "Screen sharing mode is on";
+    share_off: "화면 공유 모드를 껐어요", "Screen sharing mode is off";
+    no_weather_now: "날씨를 불러오지 못했어요", "The weather could not be read";
+
+    // The sky.
+    clear: "맑음", "Clear";
+    partly: "구름 많음", "Partly cloudy";
+    overcast: "흐림", "Overcast";
+    fog: "안개", "Fog";
+    rain: "비", "Rain";
+    snow: "눈", "Snow";
+    storm: "천둥비", "Thunderstorm";
+    now: "지금", "Now";
+    all_day: "종일", "All day";
+    today: "오늘", "Today";
+    untitled: "이름 없는 창", "Window without a name";
+    windows_sounds: "알림", "Notifications";
+}
+
+/// 오후 6:24, from minutes since midnight.
+pub fn clock(minute: u16) -> String {
+    let (hour, rest) = (minute / 60 % 24, minute % 60);
+    let twelve = (hour + 11) % 12 + 1;
+    if is_korean() {
+        format!("{} {twelve}:{rest:02}", half(hour))
+    } else {
+        format!("{twelve}:{rest:02} {}", if hour < 12 { "AM" } else { "PM" })
+    }
+}
+
+/// 오후 3시 20분, for sentences.
+pub fn clock_words(minute: u16) -> String {
+    let (hour, rest) = (minute / 60 % 24, minute % 60);
+    if !is_korean() {
+        return clock(minute);
+    }
+    let twelve = (hour + 11) % 12 + 1;
+    let rest = if rest == 0 { String::new() } else { format!(" {rest}분") };
+    format!("{} {twelve}시{rest}", half(hour))
+}
+
+/// 5시, the hour alone.
+pub fn hour(hour: u16) -> String {
+    let twelve = (hour % 24 + 11) % 12 + 1;
+    if is_korean() { format!("{twelve}시") } else { format!("{twelve} {}", if hour % 24 < 12 { "AM" } else { "PM" }) }
+}
+
+fn half(hour: u16) -> &'static str {
+    if hour < 12 { "오전" } else { "오후" }
+}
+
+/// 1시간 13분.
+pub fn length(minutes: u32) -> String {
+    let (hours, rest) = (minutes / 60, minutes % 60);
+    let (hour, minute) = if is_korean() { ("시간", "분") } else { (" h", " min") };
+    match (hours, rest) {
+        (0, rest) => format!("{rest}{minute}"),
+        (hours, 0) => format!("{hours}{hour}"),
+        (hours, rest) => format!("{hours}{hour} {rest}{minute}"),
+    }
+}
+
+/// 목, or Thu. Weeks begin with Monday at 0 in [Date::weekday].
+pub fn weekday(date: Date) -> &'static str {
+    const KOREAN: [&str; 7] = ["월", "화", "수", "목", "금", "토", "일"];
+    const ENGLISH: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    let day = usize::from(date.weekday()) % 7;
+    if is_korean() { KOREAN[day] } else { ENGLISH[day] }
+}
+
+pub fn month(month: u8) -> String {
+    const NAMES: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    if is_korean() { format!("{month}월") } else { NAMES[usize::from(month.clamp(1, 12)) - 1].to_owned() }
+}
+
+/// 12월 24일.
+pub fn day(date: Date) -> String {
+    if is_korean() { format!("{}월 {}일", date.month, date.day) } else { format!("{} {}", &month(date.month)[..3], date.day) }
+}
+
+/// 12월 24일 목.
+pub fn day_short(date: Date) -> String {
+    if is_korean() { format!("{} {}", day(date), weekday(date)) } else { format!("{}, {}", weekday(date), day(date)) }
+}
+
+/// 12월 24일 목요일.
+pub fn day_long(date: Date) -> String {
+    if is_korean() { format!("{} {}요일", day(date), weekday(date)) } else { day_short(date) }
+}
+
+/// 12월 19일 토요일 오전 10:12.
+pub fn moment(moment: Moment) -> String {
+    format!("{} {}", day_long(moment.date), clock(moment.minute))
+}
+
+pub fn percent(part: f32) -> u32 {
+    (part.clamp(0.0, 1.0) * 100.0).round() as u32
+}
+
+/// 체감 4°.
+pub fn feels(degrees: i32) -> String {
+    if is_korean() { format!("체감 {degrees}°") } else { format!("Feels like {degrees}°") }
+}
+
+/// 창 3개.
+pub fn windows(count: usize) -> String {
+    if is_korean() { format!("창 {count}개") } else { format!("{count} windows") }
+}
+
+/// 5개 남음.
+pub fn left(count: usize) -> String {
+    if is_korean() { format!("{count}개 남음") } else { format!("{count} left") }
+}
+
+/// 음량 62 퍼센트.
+pub fn volume(part: f32, muted: bool) -> String {
+    let percent = percent(part);
+    match (is_korean(), muted) {
+        (true, true) => format!("음량 {percent}%, 음소거"),
+        (true, false) => format!("음량 {percent}%"),
+        (false, true) => format!("Volume {percent}%, muted"),
+        (false, false) => format!("Volume {percent}%"),
+    }
+}
+
+/// Which part of the day an hour belongs to.
+fn part_of_day(hour: u16) -> &'static str {
+    match hour % 24 {
+        0..=5 => either("새벽", "the early hours"),
+        6..=8 => either("아침", "the morning"),
+        9..=11 => either("오전", "late morning"),
+        12..=16 => either("낮", "the afternoon"),
+        17..=20 => either("저녁", "the evening"),
+        _ => either("밤", "the night"),
+    }
+}
+
+/// One sentence about rain or snow in the hours to come. The hours count from midnight of today.
+pub fn wet(thing: &str, from: Option<u16>, until: Option<u16>) -> String {
+    let (from, until) = (from.map(part_of_day), until.map(part_of_day));
+    match (is_korean(), from, until) {
+        (true, None, None) => format!("계속 {thing} 소식이 있어요"),
+        (true, None, Some(until)) => format!("{until}까지 {thing} 소식이 있고 그 뒤에 개요"),
+        (true, Some(from), Some(until)) if from != until => format!("{from}부터 {until}까지 {}", comes(thing)),
+        (true, Some(from), _) => format!("{from}에 {}", comes(thing)),
+        (false, None, None) => format!("{thing} all day"),
+        (false, None, Some(until)) => format!("{thing} until {until}, then it clears up"),
+        (false, Some(from), Some(until)) if from != until => format!("{thing} from {from} until {until}"),
+        (false, Some(from), _) => format!("{thing} in {from}"),
+    }
+}
+
+/// 비가 와요, 눈이 와요.
+fn comes(thing: &str) -> String {
+    let closed =
+        thing.chars().last().is_some_and(|last| ('가'..='힣').contains(&last) && !(last as u32 - 0xAC00).is_multiple_of(28));
+    format!("{thing}{} 와요", if closed { "이" } else { "가" })
+}
+
+pub fn dry(clear: bool) -> &'static str {
+    if clear {
+        either("오늘은 내내 맑아요", "Clear all day")
+    } else {
+        either("오늘은 구름이 지나가요", "Clouds pass by today")
+    }
+}
+
+/// Selecting a language is global, so tests that do it take turns.
+#[cfg(test)]
+pub(crate) fn speak(language: Language) -> std::sync::MutexGuard<'static, ()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let turn = TURN.lock().unwrap_or_else(|broken| broken.into_inner());
+    language.select();
+    turn
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_and_days_read_like_in_the_pictures() {
+        let _turn = speak(Language::Korean);
+        let date = Date { year: 2026, month: 12, day: 24 };
+        assert_eq!((clock(18 * 60 + 24), day_short(date)), ("오후 6:24".into(), "12월 24일 목".into()));
+        assert_eq!((clock(0), clock(12 * 60 + 5)), ("오전 12:00".into(), "오후 12:05".into()));
+        assert_eq!((clock_words(895), clock_words(540)), ("오후 2시 55분".into(), "오전 9시".into()));
+        assert_eq!((length(73), length(120), length(9)), ("1시간 13분".into(), "2시간".into(), "9분".into()));
+    }
+
+    #[test]
+    fn the_sky_gets_one_sentence() {
+        let _turn = speak(Language::Korean);
+        assert_eq!(wet("비", Some(18), Some(23)), "저녁부터 밤까지 비가 와요");
+        assert_eq!(wet("눈", Some(7), None), "아침에 눈이 와요");
+    }
+}

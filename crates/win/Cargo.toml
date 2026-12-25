@@ -1,0 +1,60 @@
+[package]
+name = "tsuta-win"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Tsuta Win, a glass bar with screens that unfold from it"
+
+[lib]
+name = "tsuta_win"
+
+[dependencies]
+trellis-words = { path = "../words" }
+trellis-files = { path = "../files" }
+trellis-actions = { path = "../actions" }
+tsuta-audio = { path = "../audio" }
+tsuta-index = { path = "../index" }
+tsuta-shell = { path = "../shell" }
+tsuta-ui = { path = "../ui" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+windows-core = "0.101.0"
+
+[build-dependencies]
+winresource = "0.1"
+
+[dependencies.windows]
+workspace = true
+features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
+    "Win32_Networking_WinHttp",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_System_Variant",
+    "Win32_System_WindowsProgramming",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_Ime",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]

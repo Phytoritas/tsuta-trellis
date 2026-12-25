@@ -1,0 +1,506 @@
+//! Everything the screens show, in one place, and everything they can ask for. A screen reads [State] and sends
+//! [Command]. Only the engines change the state, so all screens always agree.
+
+use crate::menu::Menu;
+use crate::notes::Notes;
+use crate::scenery::{Scene, Scenery};
+use crate::screens::Screen;
+use crate::settings::{Settings, ThemeChoice};
+use crate::weather::{City, Weather};
+use crate::words;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use trellis_files::api::{Picture, Preview, ThumbnailKey};
+use tsuta_index::{Answer, Date, Moment};
+use tsuta_shell::system::input::InputState;
+use tsuta_shell::system::load::LoadState;
+use tsuta_shell::system::media::{Buttons, MediaWish};
+use tsuta_shell::system::network::NetworkState;
+use tsuta_shell::system::power::PowerState;
+use tsuta_shell::system::quiet::Quiet;
+use tsuta_shell::system::sound::Output;
+use tsuta_shell::tidy::Layout;
+use tsuta_shell::windows::Start;
+use tsuta_shell::workspace::desks::Desk as PutAway;
+use tsuta_shell::{Rect as Pixels, WindowId};
+use tsuta_ui::desk::Ground;
+use tsuta_ui::icons::Icon;
+use tsuta_ui::theme::{DESK_DARK, DESK_LIGHT, Desk};
+
+/// A program in the bar, with its open windows.
+#[derive(Clone, Debug, Default)]
+pub struct App {
+    /// Windows and icons with the same key belong together.
+    pub key: String,
+    pub name: String,
+    pub icon: Option<Arc<Picture>>,
+    /// Its place among the pinned programs.
+    pub pin: Option<usize>,
+    /// In the order they were opened.
+    pub windows: Vec<Open>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Open {
+    pub id: WindowId,
+    pub title: String,
+    pub minimized: bool,
+    pub active: bool,
+    /// The program wants the user to look.
+    pub attention: bool,
+    /// On the virtual desktop that is shown.
+    pub here: bool,
+    /// The monitor by its handle.
+    pub monitor: isize,
+}
+
+impl App {
+    pub fn is_active(&self) -> bool {
+        self.windows.iter().any(|window| window.active)
+    }
+
+    pub fn wants_attention(&self) -> bool {
+        self.windows.iter().any(|window| window.attention)
+    }
+
+    /// Trellis is shown as a folder of its own look.
+    pub fn is_trellis(&self) -> bool {
+        self.key.ends_with("tsuta-trellis.exe")
+    }
+}
+
+/// What a media player plays.
+#[derive(Clone, Debug)]
+pub struct Song {
+    pub title: String,
+    pub artist: String,
+    pub app: String,
+    pub cover: Option<Arc<Picture>>,
+    pub playing: bool,
+    pub length: Duration,
+    pub can: Buttons,
+    /// Where it was at a moment. It goes on by the clock.
+    pub place: (Duration, Instant),
+}
+
+impl Song {
+    pub fn position(&self, now: Instant) -> Duration {
+        let moved = if self.playing { now.saturating_duration_since(self.place.1) } else { Duration::ZERO };
+        let position = self.place.0 + moved;
+        if self.length.is_zero() { position } else { position.min(self.length) }
+    }
+}
+
+/// How something is drawn that may have a picture of its own.
+#[derive(Clone, Debug)]
+pub enum Look {
+    Icon(Icon),
+    Picture(Arc<Picture>),
+}
+
+/// The volume of one program, from 0 to 1.
+#[derive(Clone, Debug)]
+pub struct Voice {
+    pub id: String,
+    pub name: String,
+    pub look: Look,
+    pub volume: f32,
+    pub muted: bool,
+    pub sounding: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Sounds {
+    /// None without any output.
+    pub output: Option<String>,
+    pub outputs: Vec<Output>,
+    pub volume: f32,
+    pub muted: bool,
+    pub voices: Vec<Voice>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Copied {
+    Text,
+    Link,
+    Colour([u8; 3]),
+    Files,
+    Picture(Arc<Picture>),
+}
+
+#[derive(Clone, Debug)]
+pub struct Clip {
+    pub id: u64,
+    pub kind: Copied,
+    /// One line.
+    pub title: String,
+    /// Where it was copied from.
+    pub from: String,
+    pub pinned: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Find {
+    /// The answer to the newest question that has one.
+    pub answer: Option<Arc<Answer>>,
+    /// Entries that are known.
+    pub known: usize,
+    /// Folders are still being read, so something may be missing.
+    pub reading: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Tidying {
+    /// The layout that was used last.
+    pub layout: Option<Layout>,
+    pub main_right: bool,
+    /// Windows that will be laid out on the monitor in use, the main window first.
+    pub windows: Vec<WindowId>,
+    /// Where they would go, in pixels of the screen. Answers [Command::TryLayout].
+    pub frames: Option<(Layout, Vec<Pixels>)>,
+    pub on_top: Vec<WindowId>,
+    /// Our own windows do not appear in recordings.
+    pub sharing: bool,
+    /// Arrangements that can be taken back.
+    pub undo: usize,
+}
+
+/// A day as pieces of work that go on in lanes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DayView {
+    pub lanes: Vec<String>,
+    /// In the order of time.
+    pub works: Vec<Work>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Work {
+    pub lane: usize,
+    /// Hours since midnight.
+    pub from: f32,
+    pub to: f32,
+    /// The key of the program, see [State::icon].
+    pub app: String,
+    pub label: String,
+    /// 3장 첫 문단을 쓰던 때.
+    pub sentence: String,
+    pub used: Vec<Used>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Used {
+    pub name: String,
+    pub path: Option<PathBuf>,
+    pub app: String,
+    pub minutes: u32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Days {
+    pub recording: bool,
+    /// The day that is shown.
+    pub date: Option<Date>,
+    pub view: Arc<DayView>,
+    /// Days with a record, oldest first.
+    pub days: Vec<Date>,
+}
+
+pub struct State {
+    pub now: Moment,
+    pub dark: bool,
+    pub ground: Ground,
+    pub settings: Settings,
+    /// The screens that are open.
+    pub open: Vec<Screen>,
+    /// The monitor whose bar has no ground of its own, because a sheet lies under it.
+    pub melted: Option<isize>,
+    /// Pinned programs first, then the others in the order they were opened.
+    pub apps: Vec<App>,
+    /// Icons by the key of their program.
+    pub icons: HashMap<String, Arc<Picture>>,
+    pub song: Option<Song>,
+    pub sounds: Sounds,
+    pub network: NetworkState,
+    pub power: Option<PowerState>,
+    pub input: Option<InputState>,
+    /// None until it was measured.
+    pub load: Option<LoadState>,
+    pub quiet: Quiet,
+    /// Pinned clips first, then the newest.
+    pub clips: Vec<Clip>,
+    pub notes: Notes,
+    pub weather: Option<Weather>,
+    pub scenery: Scenery,
+    pub find: Find,
+    /// None means that a file has no picture of its own.
+    pub thumbnails: HashMap<ThumbnailKey, Option<Arc<Picture>>>,
+    /// Answers [Command::Preview].
+    pub preview: Option<Arc<Preview>>,
+    pub tidying: Tidying,
+    /// Newest first.
+    pub desks: Vec<PutAway>,
+    pub day: Days,
+    /// What the menu, the message at the lower edge and the preview show.
+    pub menu: Menu,
+    pub notice: String,
+    pub hint: Option<Hint>,
+    /// The pointer is over the preview, so it stays.
+    pub hint_held: bool,
+    /// How loud a sound of the scene is right now, from 0 to 1, by its place in the scene.
+    pub level: Rc<dyn Fn(usize) -> f32>,
+}
+
+impl State {
+    pub fn new(now: Moment, settings: Settings, notes: Notes) -> State {
+        let scenery = settings.scenery.clone().unwrap_or_default().mended();
+        State {
+            now,
+            dark: false,
+            ground: Ground::Glass,
+            settings,
+            open: Vec::new(),
+            melted: None,
+            apps: Vec::new(),
+            icons: HashMap::new(),
+            song: None,
+            sounds: Sounds::default(),
+            network: NetworkState::default(),
+            power: None,
+            input: None,
+            load: None,
+            quiet: Quiet::Off,
+            clips: Vec::new(),
+            notes,
+            weather: None,
+            scenery,
+            find: Find::default(),
+            thumbnails: HashMap::new(),
+            preview: None,
+            tidying: Tidying::default(),
+            desks: Vec::new(),
+            day: Days::default(),
+            menu: Menu::default(),
+            notice: String::new(),
+            hint: None,
+            hint_held: false,
+            level: Rc::new(|_| 0.0),
+        }
+    }
+
+    pub fn desk(&self) -> &'static Desk {
+        if self.dark { &DESK_DARK } else { &DESK_LIGHT }
+    }
+
+    pub fn is_open(&self, screen: Screen) -> bool {
+        self.open.contains(&screen)
+    }
+
+    /// Whether the bar of this monitor is one piece with the sheet under it.
+    pub fn melts(&self, monitor: isize) -> bool {
+        self.melted == Some(monitor)
+    }
+
+    pub fn app(&self, key: &str) -> Option<&App> {
+        self.apps.iter().find(|app| app.key == key)
+    }
+
+    pub fn icon(&self, key: &str) -> Option<&Arc<Picture>> {
+        self.icons.get(key)
+    }
+
+    /// The title of a window, or a word for a window without one.
+    pub fn title(&self, window: WindowId) -> &str {
+        let title = self.apps.iter().flat_map(|app| &app.windows).find(|open| open.id == window).map(|open| &open.title[..]);
+        title.filter(|title| !title.is_empty()).unwrap_or_else(|| words::untitled())
+    }
+}
+
+/// What the small preview beside the bar shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Hint {
+    /// The windows of the program with this key.
+    App(String),
+    Words(String),
+}
+
+/// What changed, so that a screen paints only when it shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum What {
+    Clock,
+    Settings,
+    /// A screen opened or closed.
+    Screens,
+    Windows,
+    /// The icon of a program arrived.
+    Icons,
+    Song,
+    Sounds,
+    Network,
+    Power,
+    Input,
+    Load,
+    Quiet,
+    Clips,
+    Notes,
+    Weather,
+    Scenery,
+    Find,
+    /// Thumbnails or the preview.
+    Files,
+    Tidying,
+    Desks,
+    Day,
+}
+
+/// Which part of a screen to begin with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Part {
+    #[default]
+    Usual,
+    Weather,
+    Music,
+    Clips,
+    Notes,
+    Calendar,
+    Desks,
+    Day,
+}
+
+/// Everything a screen can ask for. Nothing here waits, the result comes as a change of the state.
+#[derive(Clone, Debug)]
+pub enum Command {
+    // Screens.
+    Open(Screen, Part),
+    /// Closes it when it shows this part already.
+    Toggle(Screen, Part),
+    Close(Screen),
+    CloseAll,
+    /// Opens a menu at the place that was pressed.
+    Menu(Menu),
+    /// Shows the windows of a program or a few words beside the bar. None takes it away, unless it is held.
+    Hint(Option<Hint>),
+    HoldHint,
+    /// A short message at the lower edge.
+    Say(String),
+
+    // Windows of all programs.
+    Bring(WindowId),
+    Minimize(WindowId),
+    CloseWindow(WindowId),
+    /// Every window of a program by its key.
+    CloseApp(String),
+    /// Another window of a program by its key.
+    NewWindow(String),
+    Start(Start),
+    /// Opens a file or a folder with the program that belongs to it.
+    OpenFile(PathBuf),
+    /// Opens the folder a file lies in.
+    OpenFolderOf(PathBuf),
+    Pin(String),
+    Unpin(String),
+    MovePin {
+        from: usize,
+        to: usize,
+    },
+
+    // Music and volume.
+    Media(MediaWish),
+    Volume(f32),
+    /// By so much, with a small display.
+    VolumeBy(f32),
+    Mute(bool),
+    VoiceVolume {
+        id: String,
+        volume: f32,
+    },
+    VoiceMute {
+        id: String,
+        muted: bool,
+    },
+    Output(String),
+
+    // Scenery.
+    PlayScenery(bool),
+    Scene(Scene),
+    SceneryVolume(u8),
+    /// By its place in the scene. A volume switches it on.
+    SpotVolume(usize, u8),
+    SpotOn(usize, bool),
+    Sleep(bool),
+    Duck(bool),
+
+    // Clipboard.
+    CopyAgain(u64),
+    CopyText(String),
+    PinClip(u64, bool),
+    RemoveClip(u64),
+    ClearClips,
+
+    // Notes.
+    AddTodo(String),
+    ChangeTodo(u64, String),
+    TickTodo(u64, bool),
+    RemoveTodo(u64),
+    AddPlan {
+        date: Date,
+        begin: Option<u16>,
+        length: u16,
+        title: String,
+    },
+    RemovePlan(u64),
+
+    // Weather.
+    City(Option<City>),
+    AskWeather,
+
+    // One line.
+    /// The answer appears in [State::find].
+    Find {
+        text: String,
+        limit: usize,
+    },
+    StopFinding,
+    /// Opens a hit and remembers it, so that it comes earlier next time.
+    OpenHit(PathBuf),
+    /// These appear in [State::thumbnails], and all others are called off.
+    Thumbnails(Vec<ThumbnailKey>),
+    /// Reads a file for [State::preview], with the longest side in pixels.
+    Preview(PathBuf, u32),
+
+    // Windows in order.
+    /// Fills [Tidying::frames].
+    TryLayout(Layout),
+    Arrange(Layout),
+    MainRight(bool),
+    UndoArrange,
+    KeepOnTop(WindowId, bool),
+    Share(bool),
+
+    // Desks and the day.
+    PutAway {
+        name: String,
+        note: String,
+    },
+    SaveDesk(PutAway),
+    RemoveDesk(u64),
+    /// Opens the chosen windows of a desk, counted in its list.
+    LayOut(u64, Vec<usize>),
+    Record(bool),
+    ShowDay(Date),
+    ForgetDay(Date),
+
+    // Windows itself.
+    Capture,
+    Alerts,
+    NetworkSettings,
+    SoundSettings,
+
+    Theme(ThemeChoice),
+    Gauges(bool),
+    /// Measure the load all the time, while somebody looks at it. Otherwise it is measured now and then.
+    WatchLoad(bool),
+    Quit,
+}

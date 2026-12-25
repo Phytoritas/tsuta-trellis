@@ -1,0 +1,106 @@
+//! Pictures and the font that come inside the program.
+
+use crate::scenery::Scene;
+use std::sync::Arc;
+use trellis_files::api::Picture;
+use windows::Win32::Foundation::{E_INVALIDARG, E_OUTOFMEMORY};
+use windows::Win32::Graphics::Imaging::*;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+use windows::Win32::UI::Shell::SHCreateMemStream;
+use windows::core::Result;
+
+/// Song Myung, cut down to the letters of the titles in 풍경 소리. SIL Open Font License 1.1, see
+/// assets/song-myung-OFL.txt.
+pub const TITLE_FONT: &[u8] = include_bytes!("../assets/song-myung.ttf");
+
+fn file(scene: Scene, small: bool) -> &'static [u8] {
+    match (scene, small) {
+        (Scene::Hill, false) => include_bytes!("../assets/hill.jpg"),
+        (Scene::Hill, true) => include_bytes!("../assets/hill-small.jpg"),
+        (Scene::Greenhouse, false) => include_bytes!("../assets/greenhouse.jpg"),
+        (Scene::Greenhouse, true) => include_bytes!("../assets/greenhouse-small.jpg"),
+        (Scene::Crossing, false) => include_bytes!("../assets/crossing.jpg"),
+        (Scene::Crossing, true) => include_bytes!("../assets/crossing-small.jpg"),
+        (Scene::Rooftop, false) => include_bytes!("../assets/rooftop.jpg"),
+        (Scene::Rooftop, true) => include_bytes!("../assets/rooftop-small.jpg"),
+    }
+}
+
+/// The wallpaper in exactly this many pixels, cut at the sides that are too long. Takes a while, so it belongs on a
+/// worker.
+pub fn wallpaper(scene: Scene, width: u32, height: u32) -> Result<Arc<Picture>> {
+    decoded(file(scene, false), Some((width, height)))
+}
+
+/// 480 by 270 pixels, ready in about a millisecond. For the choice of scenes, and for the first moment of a sheet.
+pub fn small(scene: Scene) -> Result<Arc<Picture>> {
+    decoded(file(scene, true), None)
+}
+
+/// Reads any picture format Windows knows. With a size, the picture fills it and is cut at the longer sides.
+pub fn decoded(bytes: &[u8], size: Option<(u32, u32)>) -> Result<Arc<Picture>> {
+    unsafe {
+        // Refused on a thread that already uses COM in another way, which serves as well.
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let stream = SHCreateMemStream(Some(bytes)).ok_or(E_OUTOFMEMORY)?;
+        let decoder = factory.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
+        let mut source: IWICBitmapSource = decoder.GetFrame(0)?.into();
+        let (mut width, mut height) = (0, 0);
+        source.GetSize(&mut width, &mut height)?;
+        if let Some(wanted) = size {
+            let wanted = (wanted.0.max(1), wanted.1.max(1));
+            let grow = (f64::from(wanted.0) / f64::from(width)).max(f64::from(wanted.1) / f64::from(height));
+            let across = ((f64::from(width) * grow).round() as u32).max(wanted.0);
+            let down = ((f64::from(height) * grow).round() as u32).max(wanted.1);
+            let scaler = factory.CreateBitmapScaler()?;
+            scaler.Initialize(&source, across, down, WICBitmapInterpolationModeHighQualityCubic)?;
+            let clipper = factory.CreateBitmapClipper()?;
+            let part = WICRect {
+                X: ((across - wanted.0) / 2) as i32,
+                Y: ((down - wanted.1) / 2) as i32,
+                Width: wanted.0 as i32,
+                Height: wanted.1 as i32,
+            };
+            clipper.Initialize(&scaler, &part)?;
+            source = clipper.into();
+            (width, height) = wanted;
+        }
+        let converter = factory.CreateFormatConverter()?;
+        let format = &GUID_WICPixelFormat32bppPBGRA;
+        converter.Initialize(&source, format, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
+        let line = width.checked_mul(4).ok_or(E_INVALIDARG)?;
+        let mut pixels = vec![0; line as usize * height as usize];
+        converter.CopyPixels(std::ptr::null(), line, &mut pixels)?;
+        Ok(Arc::new(Picture { width, height, pixels }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tsuta_ui::canvas::{Canvas, Style, Weight};
+    use tsuta_ui::graphics::Device;
+
+    #[test]
+    fn every_wallpaper_fills_the_screen() {
+        for scene in Scene::ALL {
+            let picture = wallpaper(scene, 640, 400).unwrap();
+            assert_eq!((picture.width, picture.height, picture.pixels.len()), (640, 400, 640 * 400 * 4));
+            assert_eq!(small(scene).unwrap().width, 480);
+        }
+        assert!(decoded(b"no picture", None).is_err());
+    }
+
+    #[test]
+    fn the_title_font_has_every_letter_of_the_titles() {
+        let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
+        canvas.use_title_font(TITLE_FONT).unwrap();
+        let letters: std::collections::BTreeSet<char> =
+            ["초여름 담쟁이 언덕", "비 오는 담쟁이 온실", "비 갠 뒤 건널목", "한낮의 옥상"].concat().chars().collect();
+        assert!(letters.into_iter().all(|letter| canvas.title_font_has(letter)));
+        assert!(!canvas.title_font_has('뷁'));
+        let (own, usual) = (Style::new(40.0, Weight::Regular).titled(), Style::new(40.0, Weight::Regular));
+        assert!((canvas.width("건널목", own) - canvas.width("건널목", usual)).abs() > 0.5);
+    }
+}

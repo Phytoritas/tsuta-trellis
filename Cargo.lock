@@ -2714,6 +2714,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "tsuta-win"
+version = "0.1.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "trellis-actions",
+ "trellis-files",
+ "trellis-words",
+ "tsuta-audio",
+ "tsuta-index",
+ "tsuta-shell",
+ "tsuta-ui",
+ "windows",
+ "windows-core 0.101.0",
+ "winresource",
+]
+
+[[package]]
 name = "ttf-parser"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
