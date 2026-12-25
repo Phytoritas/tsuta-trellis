@@ -5,6 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use tsuta_trellis::choosing::Question;
+use tsuta_trellis::system::{self, Setting};
 use tsuta_trellis::window::{self, Wish};
 
 /// What a start is for.
@@ -17,6 +18,18 @@ enum Asked {
 }
 
 fn main() -> ExitCode {
+    // Installer requests never open a window or go through the running instance.
+    if std::env::args_os().len() == 2 {
+        let result = match std::env::args_os().nth(1).as_deref().and_then(OsStr::to_str) {
+            Some("--take-folders") => Some(system::set(Setting::Folders, true)),
+            Some("--take-win-e") => Some(system::set(Setting::WinE, true)),
+            Some("--forget") => Some(system::forget()),
+            _ => None,
+        };
+        if let Some(result) = result {
+            return ExitCode::from(u8::from(result.is_err()));
+        }
+    }
     // Foreign documents are read in a process of their own.
     if trellis_files::serve_pages() {
         return ExitCode::SUCCESS;
@@ -60,6 +73,7 @@ fn asked() -> Asked {
     while let Some(part) = given.next() {
         let mut folder = || given.next().and_then(|folder| place(&folder)).map(PathBuf::from);
         match part.to_str() {
+            Some("--new-tab") => wish.new_tab = true,
             Some("--tray") => wish.hidden = true,
             Some("--last-tabs") => wish.last_tabs = true,
             Some("--quit") => return Asked::End,
@@ -81,10 +95,30 @@ fn asked() -> Asked {
 fn place(given: &OsStr) -> Option<String> {
     let text = given.to_string_lossy();
     // Windows turns "D:\" into D:" here.
-    let text = text.trim_matches('"');
+    let repaired;
+    let text = if let Some(path) = text.strip_suffix('"').filter(|_| !text.starts_with('"')) {
+        repaired = format!("{path}\\");
+        &repaired
+    } else {
+        text.trim_matches('"')
+    };
     if text.is_empty() || text.starts_with("shell:") || text.starts_with('%') {
         return Some(text.to_owned());
     }
     let whole = std::path::absolute(text).ok()?;
     Some(whole.to_string_lossy().into_owned())
+}
+
+#[test]
+fn shell_arguments_survive_the_quoting_of_roots_and_literal_names() {
+    for (given, expected) in [
+        ("D:\"", "D:\\"),
+        ("\\\\server\\share\"", "\\\\server\\share\\"),
+        (r"C:\가 나\[draft], %TEMP%\end", r"C:\가 나\[draft], %TEMP%\end"),
+        (r"\\server\share\한 글", r"\\server\share\한 글"),
+    ] {
+        assert_eq!(place(OsStr::new(given)).as_deref(), Some(expected));
+    }
+    let long = format!("C:\\{}열기", "wide\\".repeat(64));
+    assert_eq!(place(OsStr::new(&long)), Some(long));
 }

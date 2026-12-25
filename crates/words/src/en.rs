@@ -253,6 +253,13 @@ pub static WORDS: Words = Words {
     hide_tray: "Hide in system tray when closed",
     hotkey: "Show or hide with Win+Alt+E",
     start_windows: "Start with Windows",
+    open_folders: "Open folders in Trellis",
+    win_e: "Open Trellis with Win+E",
+    in_explorer: [
+        "This PC, Recycle Bin, Network and the",
+        "desktop still open in Explorer.",
+    ],
+    association_failed: "Couldn’t change how Windows opens folders.",
     quit: "Quit",
     quit_hint: "Exit the system tray too (Ctrl+Q)",
     glass: "Glass",

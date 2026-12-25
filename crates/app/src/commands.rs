@@ -607,7 +607,13 @@ impl App {
 
     /// Shows a folder or file another program asked for.
     pub fn open_outside(&mut self, text: &str) {
-        self.look_up(text, true);
+        // A path handed to us by the shell can contain literal pairs of percent signs.
+        let path = Path::new(text);
+        if !path.is_absolute() {
+            self.look_up(text, true);
+        } else if !self.find_goal(path.to_owned(), true, goal::of_path) {
+            self.say(words().paths_busy, None, true);
+        }
     }
 
     /// The same, with the line of a text the preview begins at.
@@ -844,6 +850,11 @@ impl App {
         Some(column_context(pane, shown, column))
     }
 
+    pub(crate) fn read_associations(&mut self) {
+        self.open_folders = system::active(system::Setting::Folders);
+        self.win_e = system::active(system::Setting::WinE);
+    }
+
     pub fn run(&mut self, command: Command) {
         if let Some(context) = self.context() {
             self.run_on(command, context);
@@ -1010,7 +1021,10 @@ impl App {
             Command::SplitView => self.set_split(true),
             Command::Settings => {
                 self.settings_open = if self.settings_open.is_some() { None } else { Some(self.now) };
-                self.starts_with_windows = system::starts_with_windows();
+                if self.settings_open.is_some() {
+                    self.starts_with_windows = system::starts_with_windows();
+                    self.read_associations();
+                }
             }
             Command::Find => self.begin_find(),
             Command::FindInside => {
@@ -1078,6 +1092,18 @@ impl App {
                 self.settings.hotkey = !self.settings.hotkey;
                 self.requests.push(Request::Hotkey);
                 self.settings_changed();
+            }
+            Command::OpenFolders | Command::WinE if !self.changing_associations => {
+                let (setting, on) = match command {
+                    Command::OpenFolders => (system::Setting::Folders, !self.open_folders),
+                    _ => (system::Setting::WinE, !self.win_e),
+                };
+                self.changing_associations = self.engine.ask(move |results| {
+                    results.push(Event::Associations(system::set(setting, on).is_ok()));
+                });
+                if !self.changing_associations {
+                    self.say(words().association_failed, None, true);
+                }
             }
             Command::StartWithWindows => {
                 if system::start_with_windows(!self.starts_with_windows).is_err() {

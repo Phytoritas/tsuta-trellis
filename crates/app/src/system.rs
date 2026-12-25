@@ -1,77 +1,17 @@
 //! What Windows knows about Trellis, and what programs that are opened from here inherit.
 
-use std::ffi::{OsString, c_void};
+use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
-use windows::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, HANDLE, WIN32_ERROR};
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Security::{TOKEN_DUPLICATE, TOKEN_QUERY};
 use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows::Win32::System::LibraryLoader::*;
-use windows::Win32::System::Registry::*;
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-use windows::core::{PCSTR, PCWSTR, Result, w};
+use windows::core::{PCSTR, w};
 
-/// Programs and the Run dialog of Windows find Trellis here by its name.
-const PATHS: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\tsuta-trellis.exe");
-const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-/// Where the task manager notes what it switched off.
-const APPROVED: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run");
-const NAME: PCWSTR = w!("Tsuta Trellis");
-
-/// Tells Windows where this program is now.
-pub fn make_known() {
-    let Some(program) = program() else { return };
-    if read(PATHS, PCWSTR::null()).as_ref() != Some(&program) {
-        let _ = write(PATHS, PCWSTR::null(), &program);
-    }
-    let start = start_line(&program);
-    if read(RUN, NAME).is_some_and(|known| known != start) {
-        let _ = write(RUN, NAME, &start);
-    }
-}
-
-pub fn starts_with_windows() -> bool {
-    let mut note = [0u8; 12];
-    let mut size = note.len() as u32;
-    let place = Some(note.as_mut_ptr().cast::<c_void>());
-    let known = unsafe { RegGetValueW(HKEY_CURRENT_USER, APPROVED, NAME, RRF_RT_REG_BINARY, None, place, Some(&mut size)) };
-    let switched_off = known.is_ok() && note[0] & 1 == 1;
-    read(RUN, NAME).is_some() && !switched_off
-}
-
-pub fn start_with_windows(on: bool) -> Result<()> {
-    let remove = |key: PCWSTR| match unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key, NAME) } {
-        ERROR_FILE_NOT_FOUND => Ok(()),
-        result => result.ok(),
-    };
-    remove(APPROVED)?;
-    match program().filter(|_| on) {
-        Some(program) => write(RUN, NAME, &start_line(&program)),
-        None => remove(RUN),
-    }
-}
-
-fn program() -> Option<String> {
-    std::env::current_exe().ok()?.into_os_string().into_string().ok()
-}
-
-fn start_line(program: &str) -> String {
-    format!("\"{program}\" --tray")
-}
-
-fn read(key: PCWSTR, name: PCWSTR) -> Option<String> {
-    let mut letters = vec![0u16; 1_024];
-    let mut size = letters.len() as u32 * 2;
-    let place = Some(letters.as_mut_ptr().cast::<c_void>());
-    let known = unsafe { RegGetValueW(HKEY_CURRENT_USER, key, name, RRF_RT_REG_SZ, None, place, Some(&mut size)) };
-    known.is_ok().then(|| String::from_utf16_lossy(&letters[..(size as usize / 2).saturating_sub(1)]))
-}
-
-fn write(key: PCWSTR, name: PCWSTR, text: &str) -> Result<()> {
-    let letters: Vec<u16> = text.encode_utf16().chain([0]).collect();
-    let (data, size) = (Some(letters.as_ptr().cast::<c_void>()), letters.len() as u32 * 2);
-    let written: WIN32_ERROR = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key, name, REG_SZ.0, data, size) };
-    written.ok()
-}
+mod folders;
+mod registry;
+pub use folders::*;
 
 /// Whoever started Trellis may have handed over an environment of its own, and a window that lives for days
 /// misses what was installed meanwhile. Programs opened from here get what Windows itself would give them.

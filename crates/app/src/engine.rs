@@ -40,6 +40,7 @@ pub enum Event {
     NoWindow(trellis_actions::api::ActionId, u32),
     Changed(trellis_actions::api::ActionId),
     LookedUp(LookedUp),
+    Associations(bool),
     /// The files on the clipboard, for a folder.
     Pasted {
         files: Result<Option<ClipboardFiles>, Failure>,
