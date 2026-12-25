@@ -1,6 +1,7 @@
 //! The real engines. They work on threads of their own and leave their news in mailboxes, and here the news become
 //! the state. Nothing in this file waits for a disk, a network or another program.
 
+mod alerts;
 mod tasks;
 mod wallpaper;
 use crate::engine::{Attention, Engine, Reply};
@@ -60,7 +61,7 @@ pub const MOST_WORDS: usize = 4_000;
 const LETTERS: usize = 200;
 
 /// Services that listen from the start. The others begin when somebody needs them.
-const SERVICES: [Service; 10] = [
+const SERVICES: [Service; 11] = [
     Service::Windows,
     Service::Media,
     Service::Sound,
@@ -68,6 +69,7 @@ const SERVICES: [Service; 10] = [
     Service::Power,
     Service::Input,
     Service::Clipboard,
+    Service::Alerts,
     Service::Quiet,
     Service::Downloads,
     Service::Trellis,
@@ -80,6 +82,7 @@ enum News {
     Wallpaper(usize, Result<bool, ()>),
     Files(FilesEvent),
     Weather(Option<Forecast>),
+    AlertIcon(u64, String, Option<Arc<Picture>>),
     Look {
         key: String,
         look: Seen,
@@ -694,6 +697,7 @@ impl Engines {
                 state.clips.sort_by_key(|clip| !clip.pinned);
                 reply.change(What::Clips);
             }
+            Event::Alerts(change) => self.alert_news(state, change, reply),
             Event::Quiet(quiet) => {
                 state.quiet = quiet;
                 if state.moments.quiet_hours(quiet != tsuta_shell::system::quiet::Quiet::Off) {
@@ -891,6 +895,15 @@ impl Engines {
                 self.weather_wanted = false;
                 self.see_weather(state);
                 reply.change(What::Weather);
+            }
+            News::AlertIcon(visit, app, icon) => {
+                if visit == state.alerts.visit
+                    && let Some(icon) = icon
+                    && let Some(slot) = state.alerts.icons.get_mut(&app)
+                {
+                    *slot = Some(icon);
+                    reply.change(What::Icons);
+                }
             }
             News::Look { key, look } => {
                 let icon = look.icon.as_ref().map(shared);
@@ -1249,7 +1262,10 @@ impl Engine for Engines {
 
             Command::Tray(wish) => self.look_at_tray(wish),
             Command::Capture => self.open_address(w!("ms-screenclip:")),
-            Command::Alerts => self.open_address(w!("ms-actioncenter:")),
+            Command::AlertSettings => self.open_address(w!("ms-settings:notifications")),
+            Command::AlertAccess => self.open_address(w!("ms-settings:privacy-notifications")),
+            Command::VisitAlerts(open) => self.visit_alerts(state, open, &mut reply),
+            Command::Alert(wish) => self.ask_alerts(state, wish, &mut reply),
             Command::NetworkSettings => self.open_address(w!("ms-settings:network")),
             Command::SoundSettings => self.open_address(w!("ms-settings:sound")),
             Command::WatchLoad(on) => {
@@ -1493,6 +1509,36 @@ mod tests {
         let home = std::env::temp_dir().join(format!("tsuta-win-engines-{}-{number}", std::process::id()));
         let (engines, state) = Engines::start(HWND::default(), 0, &home, Options::default(), false).unwrap();
         (engines, state, home)
+    }
+
+    #[test]
+    fn alerts_ignore_a_late_answer_and_only_a_visible_visit_counts_as_read() {
+        use trellis_words::Language;
+        use tsuta_shell::system::alerts::{Change, Wish};
+        let _turn = crate::words::speak(Language::Korean);
+        let (engines, mut state, home) = quiet();
+        let mut reply = Reply::default();
+        engines.alert_news(&mut state, Change::Added, &mut reply);
+        assert!(state.alerts.unread && state.alerts.pending.is_none());
+        state.open.push(Screen::Alerts);
+        engines.visit_alerts(&mut state, true, &mut reply);
+        let visit = state.alerts.visit;
+        state.alerts.pending = Some(Wish::Read);
+        let rows = crate::demo::state_of(Some(Screen::Alerts), Part::Usual, false).alerts.rows;
+        let read = |visit| Change::Answer(visit, Wish::Read, Ok(rows.clone()));
+        engines.alert_news(&mut state, read(visit - 1), &mut reply);
+        assert!(state.alerts.rows.is_empty() && state.alerts.unread);
+        state.tidying.sharing = true;
+        engines.alert_news(&mut state, read(visit), &mut reply);
+        assert!(state.alerts.rows.is_empty() && state.alerts.unread);
+        state.tidying.sharing = false;
+        engines.alert_news(&mut state, read(visit), &mut reply);
+        assert_eq!(state.alerts.rows.len(), rows.len());
+        assert!(!state.alerts.unread);
+        engines.visit_alerts(&mut state, false, &mut reply);
+        assert!(state.alerts.rows.is_empty());
+        drop(engines);
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

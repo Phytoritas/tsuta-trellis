@@ -34,6 +34,10 @@ use crate::pump::{Pump, lock};
 use crate::{Event, Sink, Trouble, WindowId};
 use std::sync::{Arc, Mutex};
 
+pub(crate) fn bring_now(window: WindowId) -> ::windows::core::Result<()> {
+    act::carry_out(Action::Bring, window.handle())
+}
+
 pub struct Windows {
     list: Arc<Mutex<List>>,
     sink: Sink,

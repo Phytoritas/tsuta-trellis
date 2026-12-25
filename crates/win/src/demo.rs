@@ -127,11 +127,53 @@ pub fn path_of(name: &str) -> PathBuf {
     Path::new(folder()).join(parent).join(name)
 }
 
+fn alerts(state: &mut State) {
+    let now = when::seconds(state.now) as u64;
+    use tsuta_shell::system::alerts::{Alert, Key};
+    let mut add = |name: &str, title: &str, body: &str, age, icon| {
+        let key = Key { id: state.alerts.rows.len() as u32 + 1, stamp: ((now - age) as i64 + 11_644_473_600) * 10_000_000 };
+        state.alerts.symbols.insert(name.into(), icon);
+        state.alerts.rows.push(Alert { key, app: name.into(), name: name.into(), title: title.into(), body: body.into() });
+    };
+    add(
+        either("잎새 우편", "Leaf Mail"),
+        either("겨울 온실 세미나", "Winter greenhouse seminar"),
+        either("내일 발표 순서와 자료를 보내드려요.", "Here are the slides and the schedule for tomorrow."),
+        20u64,
+        Icon::LeafLine,
+    );
+    add(
+        either("잎새 우편", "Leaf Mail"),
+        either("토마토 안내서 교정본", "Tomato guide proofs"),
+        either(
+            "표지 사진을 바꿨어요. 인쇄 전에 한번 확인해 주세요.",
+            "I changed the cover photo. Could you check it before we go to print?",
+        ),
+        480u64,
+        Icon::LeafLine,
+    );
+    add(
+        either("하루 달력", "Day Calendar"),
+        either("온실 점검", "Greenhouse check"),
+        either("오후 7시 · 실습 온실", "7 PM · Teaching greenhouse"),
+        1200u64,
+        Icon::Calendar,
+    );
+    add(
+        either("구름 저장소", "Cloud Drive"),
+        either("사진 12장 업로드 완료", "12 photos uploaded"),
+        either("관찰 기록 폴더에 저장했어요.", "Saved to Field notes."),
+        3700u64,
+        Icon::CloudDrive,
+    );
+}
+
 /// The state of the picture that shows this screen. The dark ones are in the evening.
 pub fn state_of(screen: Option<Screen>, part: Part, dark: bool) -> State {
     let mut state = state(dark);
     match (screen, part) {
         (Some(Screen::Drawer), _) => drawer(&mut state),
+        (Some(Screen::Alerts), _) => alerts(&mut state),
         (Some(Screen::Moments), _) => moments(&mut state),
         (Some(Screen::Resume), Part::Day) => run(&mut state, &[TRELLIS, "word", "excel", "ppt", "code"]),
         (Some(Screen::Resume), _) => {
@@ -874,6 +916,13 @@ impl Engine for Demo {
             reply.change(what);
         }
         match command {
+            Command::VisitAlerts(true) if !state.tidying.sharing => {
+                state.alerts.unread = false;
+                reply.change(What::Alerts);
+            }
+            Command::Alert(wish) if !state.tidying.sharing => {
+                state.alerts.finish(wish, Ok(Vec::new()), &mut reply);
+            }
             Command::ClearDrawer => {
                 state.drawer.clear();
                 reply.change(What::Drawer);

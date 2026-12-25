@@ -15,12 +15,13 @@ pub enum Woke {
     Sound,
     Network,
     Power,
+    Alerts,
     Quiet,
     Clipboard,
     Tray,
 }
 
-const ALL: [Woke; 12] = [
+const ALL: [Woke; 13] = [
     Woke::Key,
     Woke::Typing,
     Woke::Hook,
@@ -30,6 +31,7 @@ const ALL: [Woke; 12] = [
     Woke::Sound,
     Woke::Network,
     Woke::Power,
+    Woke::Alerts,
     Woke::Quiet,
     Woke::Clipboard,
     Woke::Tray,

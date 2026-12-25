@@ -47,6 +47,7 @@ pub enum Event {
     Load(system::load::LoadState),
     /// The whole history, newest first.
     Clipboard(Arc<[system::clipboard::Clip]>),
+    Alerts(system::alerts::Change),
     Quiet(system::quiet::Quiet),
     Tray(system::tray::TrayState),
     /// A file arrived completely in the folder for downloads.

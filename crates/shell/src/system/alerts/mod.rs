@@ -1,0 +1,334 @@
+//! A closed panel needs just a signal. Enumerating toasts can cause substantial writes by WpnUserService.
+mod published;
+#[cfg(test)]
+mod tests;
+
+use crate::counts::Woke;
+use crate::courier::{Courier, Reader, Teller};
+use crate::windows::{self as apps, Program, Target};
+use crate::{Event, Sink, Trouble, WindowId};
+use std::time::Duration;
+use windows::Foundation::TypedEventHandler;
+use windows::UI::Notifications::Management::{
+    UserNotificationListener as Listener, UserNotificationListenerAccessStatus as Access,
+};
+use windows::UI::Notifications::{
+    KnownNotificationBindings, NotificationKinds, UserNotification, UserNotificationChangedKind,
+};
+use windows::core::Result;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Key {
+    pub id: u32,
+    /// Windows ticks. A new toast can reuse an old id.
+    pub stamp: i64,
+}
+
+#[derive(Clone)]
+pub struct Alert {
+    pub key: Key,
+    pub app: String,
+    pub name: String,
+    pub title: String,
+    pub body: String,
+}
+
+impl Alert {
+    pub fn seconds(&self) -> u64 {
+        (self.key.stamp / 10_000_000 - 11_644_473_600).max(0) as u64
+    }
+}
+
+// Even a debug dump of a shell event must never include the sender or message.
+impl std::fmt::Debug for Alert {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Alert")
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wish {
+    Read,
+    Open(Key, Option<WindowId>),
+    Remove(Key),
+    Clear,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Problem {
+    Access,
+    Read,
+    Open,
+    Remove,
+    Clear,
+}
+
+#[derive(Clone, Debug)]
+pub enum Change {
+    Added,
+    Removed(u32),
+    Answer(u64, Wish, std::result::Result<Vec<Alert>, Problem>),
+}
+
+enum News {
+    Request(u64, Wish),
+    Added,
+    Removed(u32),
+}
+
+pub struct Alerts {
+    courier: Courier<News>,
+}
+
+impl Alerts {
+    pub(crate) fn start(sink: Sink, trouble: Trouble) -> std::io::Result<Self> {
+        let courier = Courier::start(
+            "notifications",
+            move |teller| {
+                let mut watch = Watch {
+                    sink,
+                    teller,
+                    subscription: None,
+                };
+                // Permission can change while the bar runs. Try again on the next visit.
+                let _ = watch.connect();
+                Ok(watch)
+            },
+            trouble,
+        )?;
+        Ok(Self { courier })
+    }
+    pub fn ask(&self, visit: u64, wish: Wish) {
+        self.courier.tell(News::Request(visit, wish))
+    }
+}
+
+struct Subscription {
+    listener: Listener,
+    token: Option<i64>,
+    _published: Option<published::Signal>,
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        if let Some(token) = self.token {
+            let _ = self.listener.RemoveNotificationChanged(token);
+        }
+    }
+}
+
+struct Watch {
+    sink: Sink,
+    teller: Teller<News>,
+    subscription: Option<Subscription>,
+}
+
+impl Watch {
+    fn connect(&mut self) -> std::result::Result<&Listener, Problem> {
+        let listener = match self.subscription.as_ref() {
+            Some(sub) => sub.listener.clone(),
+            None => Listener::Current().map_err(|_| Problem::Access)?,
+        };
+        if listener.GetAccessStatus().ok() != Some(Access::Allowed) {
+            self.subscription = None;
+            return Err(Problem::Access);
+        }
+        let sub = self.subscription.get_or_insert_with(|| {
+            let own = self.teller.clone();
+            let token = listener
+                .NotificationChanged(&TypedEventHandler::<
+                    Listener,
+                    windows::UI::Notifications::UserNotificationChangedEventArgs,
+                >::new(move |_, args| {
+                    if let Some(args) = args.as_ref() {
+                        match args.ChangeKind()? {
+                            UserNotificationChangedKind::Added => own.tell(News::Added),
+                            UserNotificationChangedKind::Removed => {
+                                own.tell(News::Removed(args.UserNotificationId()?))
+                            }
+                            _ => {}
+                        }
+                    }
+                    Ok(())
+                }))
+                .ok();
+            // Unpackaged Windows 11 apps can read the list but get 0x80070490 registering the event.
+            let fallback = if token.is_none() {
+                published::Signal::new(self.teller.clone())
+            } else {
+                None
+            };
+            Subscription {
+                listener,
+                token,
+                _published: fallback,
+            }
+        });
+        Ok(&sub.listener)
+    }
+
+    fn answer(&mut self, visit: u64, wish: Wish) {
+        let mut result = self.connect().and_then(|listener| apply(listener, wish));
+        if let Err(Problem::Read) = result {
+            self.subscription = None;
+            if self.connect().is_err() {
+                result = Err(Problem::Access)
+            }
+        }
+        (self.sink)(Event::Alerts(Change::Answer(visit, wish, result)));
+    }
+}
+
+impl Reader for Watch {
+    type News = News;
+    const KIND: Woke = Woke::Alerts;
+    fn pause(news: &News) -> Duration {
+        if matches!(news, News::Added) {
+            Duration::from_millis(100)
+        } else {
+            Duration::ZERO
+        }
+    }
+    fn read(&mut self, news: Vec<News>) {
+        let mut added = false;
+        for n in news {
+            match n {
+                News::Added => added = true,
+                News::Removed(id) => (self.sink)(Event::Alerts(Change::Removed(id))),
+                News::Request(visit, wish) => {
+                    if wish == Wish::Read {
+                        added = false;
+                    }
+                    self.answer(visit, wish)
+                }
+            }
+        }
+        if added {
+            (self.sink)(Event::Alerts(Change::Added))
+        }
+    }
+}
+
+fn key(n: &UserNotification) -> Result<Key> {
+    Ok(Key {
+        id: n.Id()?,
+        stamp: n.CreationTime()?.universal_time,
+    })
+}
+
+fn words(n: &UserNotification) -> Result<(String, String)> {
+    let binding = n
+        .Notification()?
+        .Visual()?
+        .GetBinding(&KnownNotificationBindings::ToastGeneric()?)?;
+    let mut lines = binding
+        .GetTextElements()?
+        .into_iter()
+        .filter_map(|text| text.Text().ok())
+        .map(|text| {
+            text.to_string_lossy()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .filter(|text| !text.is_empty());
+    Ok((
+        lines.next().unwrap_or_default(),
+        lines.collect::<Vec<_>>().join(" "),
+    ))
+}
+
+fn read(n: UserNotification) -> Result<Alert> {
+    let key = key(&n)?;
+    let app = n
+        .AppInfo()
+        .and_then(|a| a.AppUserModelId())
+        .map(|s| s.to_string_lossy())
+        .unwrap_or_default();
+    let name = n
+        .AppInfo()
+        .and_then(|a| a.DisplayInfo())
+        .and_then(|d| d.DisplayName())
+        .map(|s| s.to_string_lossy())
+        .unwrap_or_default();
+    let (title, body) = words(&n).unwrap_or_default();
+    Ok(Alert {
+        key,
+        app,
+        name,
+        title,
+        body,
+    })
+}
+
+fn grouped(mut rows: Vec<Alert>) -> Vec<Alert> {
+    rows.sort_by_key(|a| std::cmp::Reverse((a.key.stamp, a.key.id)));
+    let mut groups = std::collections::HashMap::new();
+    let mut ordered: Vec<Vec<Alert>> = Vec::new();
+    for a in rows {
+        let group = if a.app.is_empty() {
+            a.name.clone()
+        } else {
+            a.app.clone()
+        };
+        let index = *groups.entry(group).or_insert_with(|| {
+            ordered.push(Vec::new());
+            ordered.len() - 1
+        });
+        ordered[index].push(a);
+    }
+    ordered.into_iter().flatten().collect()
+}
+
+trait Source {
+    fn list(&self) -> Result<Vec<Alert>>;
+    fn launch(&self, key: Key, window: Option<WindowId>) -> Result<()>;
+    fn remove(&self, key: Key) -> Result<()>;
+    fn clear(&self) -> Result<()>;
+}
+
+impl Source for Listener {
+    fn list(&self) -> Result<Vec<Alert>> {
+        let all = self
+            .GetNotificationsAsync(NotificationKinds::Toast)?
+            .join()?;
+        Ok(grouped(
+            all.into_iter().filter_map(|n| read(n).ok()).collect(),
+        ))
+    }
+    fn launch(&self, expected: Key, window: Option<WindowId>) -> Result<()> {
+        let n = self.GetNotification(expected.id)?;
+        let id = n.AppInfo()?.AppUserModelId()?.to_string_lossy();
+        if key(&n)? != expected || id.is_empty() {
+            return Err(windows::Win32::Foundation::E_FAIL.into());
+        }
+        if let Some(window) = window
+            && Program::of(window.handle()).app_id.as_deref() == Some(&id)
+        {
+            return apps::bring_now(window);
+        }
+        apps::start_now(&Target::app(&id).into())
+    }
+    fn remove(&self, expected: Key) -> Result<()> {
+        if key(&self.GetNotification(expected.id)?)? != expected {
+            return Err(windows::Win32::Foundation::E_FAIL.into());
+        }
+        self.RemoveNotification(expected.id)
+    }
+    fn clear(&self) -> Result<()> {
+        self.ClearNotifications()
+    }
+}
+
+fn apply(source: &impl Source, wish: Wish) -> std::result::Result<Vec<Alert>, Problem> {
+    match wish {
+        Wish::Read => return source.list().map_err(|_| Problem::Read),
+        Wish::Open(key, window) => {
+            source.launch(key, window).map_err(|_| Problem::Open)?;
+            source.remove(key).map_err(|_| Problem::Remove)?
+        }
+        Wish::Remove(key) => source.remove(key).map_err(|_| Problem::Remove)?,
+        Wish::Clear => source.clear().map_err(|_| Problem::Clear)?,
+    }
+    Ok(Vec::new())
+}

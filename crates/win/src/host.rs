@@ -169,16 +169,17 @@ struct Pages {
 
 impl Pages {
     fn write(&self, program: &Program<Glass>) {
-        let known = self.known.borrow();
-        if known.is_empty() {
-            return;
-        }
-        for pane in program.panes.iter().filter(|pane| pane.is_open()) {
-            if let Some(page) = known.get(&(pane.frame.window.0 as isize)) {
+        self.known.borrow_mut().retain(|window, page| {
+            let pane = program.panes.iter().find(|pane| pane.frame.window.0 as isize == *window);
+            if let Some(pane) = pane.filter(|pane| pane.is_open()) {
                 let view = pane.shown.view(&program.state);
                 page.write(pane.shown.panel.names(&view), pane.shown.scale);
+            } else {
+                // Screen readers can hold a provider after its window closes, including private messages.
+                page.write(Vec::new(), 1.);
             }
-        }
+            pane.is_some()
+        });
     }
 }
 
