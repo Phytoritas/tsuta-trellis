@@ -6,6 +6,7 @@ use crate::screens::Screen;
 use crate::settings::{Files as Kept, Settings};
 use crate::state::*;
 use crate::weather::{self, Forecast};
+use crate::when;
 use crate::{deeds, words};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -22,6 +23,7 @@ use tsuta_shell::system::clipboard::{self, Content};
 use tsuta_shell::system::load::{CardMeter, LoadState, LoadWatch};
 use tsuta_shell::system::media::{MediaChange, Progress, Track};
 use tsuta_shell::system::sound::{SoundState, SoundWish};
+use tsuta_shell::system::tray::{self, TrayWish};
 use tsuta_shell::tidy::{Order, TidyChange, is_held};
 use tsuta_shell::windows::{Action, Look as Seen, Pin, Pins, Program, Start, Target, WindowChange};
 use tsuta_shell::workspace::day;
@@ -45,7 +47,9 @@ const CARD_EVERY: Duration = Duration::from_secs(60);
 const FIRST_CARD: Duration = Duration::from_secs(3);
 /// After a question without an answer the weather waits so long.
 const WEATHER_AGAIN: Duration = Duration::from_secs(10 * 60);
-/// Letters of a clip that are shown.
+/// Letters of a clip that a screen gets at most.
+pub const MOST_WORDS: usize = 4_000;
+/// Letters of a clip that are shown in one line.
 const LETTERS: usize = 200;
 
 /// Services that listen from the start. The others begin when somebody needs them.
@@ -131,6 +135,11 @@ pub struct Engines {
     side: u32,
     track: Option<Track>,
     cover: Option<Arc<Picture>>,
+    tray: Vec<tray::TrayIcon>,
+    /// A window opened or closed since the icons beside the clock were read.
+    programs_moved: bool,
+    /// Nobody can see the bar.
+    away: bool,
     progress: Option<Progress>,
     sound: SoundState,
     player: Option<Rc<Player>>,
@@ -139,8 +148,9 @@ pub struct Engines {
     preview: Option<PreviewId>,
     preview_edge: u32,
     bars: Vec<BarChange>,
-    /// Windows of the desk being laid out that did not come back.
+    /// Windows of the desk being laid out that did not come back, and those Windows did not let us move.
     missed: usize,
+    held_back: usize,
     forecast: Option<Forecast>,
     weather_asked: Option<Instant>,
     /// The user has just chosen a city and wants to know when that fails.
@@ -198,6 +208,9 @@ impl Engines {
             side: 32,
             track: None,
             cover: None,
+            tray: Vec::new(),
+            programs_moved: false,
+            away: false,
             progress: None,
             sound: SoundState::default(),
             player: None,
@@ -207,6 +220,7 @@ impl Engines {
             preview_edge: 0,
             bars: Vec::new(),
             missed: 0,
+            held_back: 0,
             forecast: weather::kept(home),
             weather_asked: None,
             weather_wanted: false,
@@ -494,13 +508,16 @@ impl Engines {
                 reply.say(if action == Action::Start { words::not_started() } else { words::not_allowed() });
             }
             // Several of these come together, so the list is made once afterwards.
-            Event::Windows(_) => reply.change(What::Windows),
+            Event::Windows(change) => {
+                self.programs_moved |= matches!(change, WindowChange::Opened(_) | WindowChange::Closed(_));
+                reply.change(What::Windows);
+            }
             Event::Tidy(change) => {
                 match change {
-                    TidyChange::Arranged { refused } => {
-                        state.tidying.undo += 1;
-                        if !refused.is_empty() {
-                            reply.say(words::not_allowed());
+                    TidyChange::Arranged { refused, gone, left } => {
+                        state.tidying.undo = left;
+                        if !refused.is_empty() || !gone.is_empty() {
+                            reply.say(&words::arranged_but(refused.len(), gone.len()));
                         }
                     }
                     TidyChange::Undone { left } => state.tidying.undo = left,
@@ -550,6 +567,12 @@ impl Engines {
                 state.input = Some(input);
                 reply.change(What::Input);
             }
+            Event::Tray(tray) => {
+                state.tray = tray.icons.iter().map(|icon| self.tray_icon(state, icon)).collect();
+                state.hides_icons = tray.hidden;
+                self.tray = tray.icons;
+                reply.change(What::Tray);
+            }
             Event::Load(load) => {
                 state.load = Some(load);
                 self.counters = None;
@@ -582,16 +605,41 @@ impl Engines {
                     DeskChange::NotSaved(_) => reply.say(words::not_saved()),
                     DeskChange::All(desks) => state.desks = desks,
                     DeskChange::Window { outcome, .. } => {
-                        self.missed += usize::from(outcome != Outcome::Placed);
+                        self.held_back += usize::from(outcome == Outcome::Refused);
+                        self.missed += usize::from(matches!(outcome, Outcome::NotSeen | Outcome::Failed));
                         return;
                     }
-                    DeskChange::LaidOut { .. } => reply.say(&words::laid_out_but(std::mem::take(&mut self.missed))),
+                    DeskChange::LaidOut { .. } => {
+                        let (refused, gone) = (std::mem::take(&mut self.held_back), std::mem::take(&mut self.missed));
+                        reply.say(&words::laid_out_but(refused, gone));
+                    }
                 }
                 reply.change(What::Desks);
             }
             Event::Bars(change) => self.bars.push(change),
             Event::Received(_) | Event::Trellis(_) | Event::Refused { .. } => {}
         }
+    }
+
+    /// A picture that is known already stays the same one, so that nothing is painted for it.
+    fn tray_icon(&self, state: &State, icon: &tray::TrayIcon) -> TrayIcon {
+        let same = |known: &&tray::TrayIcon| known.id == icon.id && known.picture == icon.picture;
+        let known = self.tray.iter().find(same).and_then(|_| state.tray.iter().find(|known| known.id == icon.id));
+        let look = match (known, &icon.picture) {
+            (Some(known), _) => known.look.clone(),
+            (None, Some(picture)) => Look::Picture(shared(picture)),
+            (None, None) => Look::Icon(Icon::Program),
+        };
+        TrayIcon { id: icon.id.clone(), name: icon.name.clone(), look, plain: icon.plain }
+    }
+
+    /// The icons beside the clock of Windows tell nothing by themselves.
+    fn look_at_tray(&mut self, wish: TrayWish) {
+        match self.shell.tray() {
+            Some(tray) => tray.wish(wish),
+            None => self.shell.start(Service::Tray),
+        }
+        self.programs_moved = false;
     }
 
     fn clip(&self, clip: &clipboard::Clip) -> Clip {
@@ -614,7 +662,25 @@ impl Engines {
         };
         let from =
             clip.source.as_ref().map(|program| self.names.get(&program.key).cloned().unwrap_or_else(|| program.short_name()));
-        Clip { id: clip.id, kind, title, from: from.unwrap_or_default(), pinned: clip.pinned }
+        let words = match &clip.content {
+            Content::Text(text) | Content::Link { address: text, .. } => match text.char_indices().nth(MOST_WORDS) {
+                Some((end, _)) => Arc::from(&text[..end]),
+                None => text.clone(),
+            },
+            _ => Arc::default(),
+        };
+        let copied = clip.copied.duration_since(std::time::UNIX_EPOCH).ok().map(|time| when::moment(time.as_secs() as i64));
+        Clip {
+            id: clip.id,
+            kind,
+            title,
+            from: from.unwrap_or_default(),
+            pinned: clip.pinned,
+            copied,
+            words,
+            files: if let Content::Files(files) = &clip.content { files.to_vec() } else { Vec::new() },
+            size: if let Content::Picture(picture) = &clip.content { Some((picture.width, picture.height)) } else { None },
+        }
     }
 
     fn other_news(&mut self, state: &mut State, news: News, reply: &mut Reply) {
@@ -933,6 +999,7 @@ impl Engine for Engines {
                 self.read_day(date);
             }
 
+            Command::Tray(wish) => self.look_at_tray(wish),
             Command::Capture => self.open_address(w!("ms-screenclip:")),
             Command::Alerts => self.open_address(w!("ms-actioncenter:")),
             Command::NetworkSettings => self.open_address(w!("ms-settings:network")),
@@ -996,6 +1063,9 @@ impl Engine for Engines {
             if shown && !self.watched && self.measure(state) {
                 reply.change(What::Load);
             }
+            if !self.away {
+                self.look_at_tray(if self.programs_moved { TrayWish::Look } else { TrayWish::Check });
+            }
         }
         if self.card_at <= now {
             self.card_at = now + CARD_EVERY;
@@ -1007,6 +1077,10 @@ impl Engine for Engines {
     }
 
     fn attend(&mut self, attention: Attention) {
+        self.away = attention == Attention::Away;
+        if attention == Attention::Near && self.shell.is_running(Service::Tray) {
+            self.look_at_tray(TrayWish::Look);
+        }
         if let Some(windows) = self.shell.windows() {
             windows.follow_titles(attention == Attention::Near);
         }

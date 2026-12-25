@@ -135,6 +135,30 @@ pub struct Weather {
     pub hours: Vec<Hour>,
     /// One sentence about the hours to come.
     pub outlook: String,
+    /// None while only an old answer without them is there.
+    pub day: Option<DayFacts>,
+}
+
+/// What is worth knowing about today.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DayFacts {
+    pub high: i32,
+    pub low: i32,
+    /// In percent, and in kilometres per hour. Both were measured with the last answer.
+    pub humidity: u8,
+    pub wind: u16,
+    /// Minutes since midnight.
+    pub sunrise: u16,
+    pub sunset: u16,
+}
+
+/// A day of the forecast.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+struct Daily {
+    high: f32,
+    low: f32,
+    sunrise: u16,
+    sunset: u16,
 }
 
 /// An answer of the service, as it is kept on the disk.
@@ -148,6 +172,11 @@ pub struct Forecast {
     current: (Sky, f32, f32),
     /// Every hour from midnight on.
     hours: Vec<(Sky, f32, f32)>,
+    #[serde(default)]
+    days: Vec<Daily>,
+    /// Humidity and wind.
+    #[serde(default)]
+    air: Option<(f32, f32)>,
 }
 
 /// How long an answer is good for.
@@ -183,7 +212,15 @@ impl Forecast {
         let first = if recent { measured } else { expected };
         let hours: Vec<Hour> = std::iter::once(first).chain((1..6).filter_map(|step| hour(this + step * 3))).collect();
         let ahead: Vec<Hour> = std::iter::once(first).chain((1..15).filter_map(|step| hour(this + step))).collect();
-        Some(Weather { city: self.city.name.clone(), now: first, hours, outlook: outlook(&ahead) })
+        let day = self.days.get(passed / 24).zip(self.air).map(|(day, (humidity, wind))| DayFacts {
+            high: day.high.round() as i32,
+            low: day.low.round() as i32,
+            humidity: humidity.round() as u8,
+            wind: wind.round() as u16,
+            sunrise: day.sunrise,
+            sunset: day.sunset,
+        });
+        Some(Weather { city: self.city.name.clone(), now: first, hours, outlook: outlook(&ahead), day })
     }
 }
 
@@ -230,11 +267,26 @@ fn read(text: &[u8], city: City) -> Option<Forecast> {
         Some((sky(at("weather_code")?, at("is_day")?)?, number(at("temperature_2m")?)?, number(at("apparent_temperature")?)?))
     };
     let hours: Vec<_> = (0..).map_while(row).collect();
+    let air = number(&now["relative_humidity_2m"]).zip(number(&now["wind_speed_10m"]));
+    let daily = |index: usize| {
+        let at = |name: &str| whole.get("daily")?.get(name)?.get(index);
+        let minute = |name: &str| {
+            let (hour, minute) = at(name)?.as_str()?.split_once('T')?.1.split_once(':')?;
+            Some(hour.parse::<u16>().ok()? * 60 + minute.parse::<u16>().ok()?)
+        };
+        Some(Daily {
+            high: number(at("temperature_2m_max")?)?,
+            low: number(at("temperature_2m_min")?)?,
+            sunrise: minute("sunrise")?,
+            sunset: minute("sunset")?,
+        })
+    };
+    let days = (0..).map_while(daily).collect();
     let day = list.get("time")?.get(0)?.as_str()?;
     let mut parts = day.split('T').next()?.split('-');
     let date = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
     Date::new(date.0, date.1, date.2)?;
-    (!hours.is_empty()).then_some(Forecast { city, asked: seconds(), date, current, hours })
+    (!hours.is_empty()).then_some(Forecast { city, asked: seconds(), date, current, hours, days, air })
 }
 
 /// Closes with the last user.
@@ -256,7 +308,8 @@ fn fetch(city: &City) -> Result<Vec<u8>> {
     const MOST: usize = 256 * 1024;
     let fields = "temperature_2m,apparent_temperature,weather_code,is_day";
     let path = HSTRING::from(format!(
-        "/v1/forecast?latitude={:.2}&longitude={:.2}&current={fields}&hourly={fields}&forecast_days=3&timezone=auto",
+        "/v1/forecast?latitude={:.2}&longitude={:.2}&current={fields},relative_humidity_2m,wind_speed_10m&hourly={fields}\
+         &daily=temperature_2m_max,temperature_2m_min,sunrise,sunset&forecast_days=3&timezone=auto",
         city.latitude, city.longitude
     ));
     unsafe {
@@ -300,9 +353,10 @@ mod tests {
         let degrees = list(&|at| hour(at).1.to_string());
         let feels = list(&|at| (hour(at).1 - 2.0).to_string());
         let days = list(&|at| u8::from((7..18).contains(&(at % 24))).to_string());
-        let current = r#""current":{"temperature_2m":9.2,"apparent_temperature":7.1,"weather_code":0,"is_day":1}"#;
+        let current = r#""current":{"temperature_2m":9.2,"apparent_temperature":7.1,"weather_code":0,"is_day":1,"relative_humidity_2m":48,"wind_speed_10m":7.2}"#;
+        let daily = r#""daily":{"temperature_2m_max":[9.4,3.1],"temperature_2m_min":[2.0,-1.2],"sunrise":["2026-12-24T07:43","2026-12-25T07:44"],"sunset":["2026-12-24T17:20","2026-12-25T17:21"]}"#;
         format!(
-            r#"{{{current},"hourly":{{"time":[{times}],"weather_code":[{codes}],"temperature_2m":[{degrees}],"apparent_temperature":[{feels}],"is_day":[{days}]}}}}"#
+            r#"{{{current},{daily},"hourly":{{"time":[{times}],"weather_code":[{codes}],"temperature_2m":[{degrees}],"apparent_temperature":[{feels}],"is_day":[{days}]}}}}"#
         )
         .into_bytes()
     }
@@ -316,6 +370,7 @@ mod tests {
         assert_eq!((weather.now.degrees, weather.now.feels, weather.now.sky), (9, 7, Sky::Clear));
         assert_eq!(weather.hours.iter().map(|hour| hour.hour).collect::<Vec<_>>(), [14, 17, 20, 23, 26, 29]);
         assert_eq!(weather.outlook, "저녁부터 밤까지 비가 와요");
+        assert_eq!(weather.day, Some(DayFacts { high: 9, low: 2, humidity: 48, wind: 7, sunrise: 463, sunset: 1040 }));
         // The next day is still known, a week later it is not.
         assert!(forecast.at(Moment { date: now.date.plus(1), ..now }).is_some());
         assert_eq!(forecast.at(Moment { date: now.date.plus(7), ..now }), None);
@@ -327,6 +382,7 @@ mod tests {
     #[ignore = "needs the internet"]
     fn the_service_answers() {
         let forecast = read(&fetch(&CITIES[0].city()).unwrap(), CITIES[0].city()).unwrap();
-        assert_eq!(forecast.hours.len(), 72);
+        assert_eq!((forecast.hours.len(), forecast.days.len()), (72, 3));
+        assert!(forecast.air.is_some());
     }
 }

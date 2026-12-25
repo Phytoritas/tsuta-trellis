@@ -22,6 +22,7 @@ use tsuta_shell::system::network::NetworkState;
 use tsuta_shell::system::power::PowerState;
 use tsuta_shell::system::quiet::Quiet;
 use tsuta_shell::system::sound::Output;
+use tsuta_shell::system::tray::TrayWish;
 use tsuta_shell::tidy::Layout;
 use tsuta_shell::windows::Start;
 use tsuta_shell::workspace::desks::Desk as PutAway;
@@ -70,6 +71,16 @@ impl App {
     pub fn is_trellis(&self) -> bool {
         self.key.ends_with("tsuta-trellis.exe")
     }
+}
+
+/// An icon that a program without a window keeps beside the clock.
+#[derive(Clone, Debug)]
+pub struct TrayIcon {
+    pub id: String,
+    pub name: String,
+    pub look: Look,
+    /// Its picture has only one grey tone, so it is shown in the colour of the text.
+    pub plain: bool,
 }
 
 /// What a media player plays.
@@ -140,6 +151,12 @@ pub struct Clip {
     /// Where it was copied from.
     pub from: String,
     pub pinned: bool,
+    pub copied: Option<Moment>,
+    /// The whole text or the address of a link, up to [crate::engines::MOST_WORDS] letters. Empty for others.
+    pub words: Arc<str>,
+    pub files: Vec<PathBuf>,
+    /// Of a picture, in pixels.
+    pub size: Option<(u32, u32)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -227,6 +244,10 @@ pub struct State {
     pub apps: Vec<App>,
     /// Icons by the key of their program.
     pub icons: HashMap<String, Arc<Picture>>,
+    /// The icons Windows shows beside its clock, in its order.
+    pub tray: Vec<TrayIcon>,
+    /// Windows has more of them behind an arrow.
+    pub hides_icons: bool,
     pub song: Option<Song>,
     pub sounds: Sounds,
     pub network: NetworkState,
@@ -271,6 +292,8 @@ impl State {
             melted: None,
             apps: Vec::new(),
             icons: HashMap::new(),
+            tray: Vec::new(),
+            hides_icons: false,
             song: None,
             sounds: Sounds::default(),
             network: NetworkState::default(),
@@ -342,6 +365,7 @@ pub enum What {
     Windows,
     /// The icon of a program arrived.
     Icons,
+    Tray,
     Song,
     Sounds,
     Network,
@@ -500,6 +524,7 @@ pub enum Command {
     ForgetDay(Date),
 
     // Windows itself.
+    Tray(TrayWish),
     Capture,
     Alerts,
     NetworkSettings,

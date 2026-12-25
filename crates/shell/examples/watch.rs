@@ -118,6 +118,7 @@ fn kind(event: &Event) -> String {
         Event::Load(_) => "Load",
         Event::Clipboard(_) => "Clipboard",
         Event::Quiet(_) => "Quiet",
+        Event::Tray(_) => "Tray",
         Event::Received(_) => "Received",
         Event::Trellis(_) => "Trellis",
         Event::Bars(_) | Event::Tidy(_) | Event::Day(_) | Event::Desk(_) => "Other",

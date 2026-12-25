@@ -9,3 +9,4 @@ pub mod power;
 pub mod quiet;
 pub mod reading;
 pub mod sound;
+pub mod tray;

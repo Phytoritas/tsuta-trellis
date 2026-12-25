@@ -55,8 +55,12 @@ fn windows_go_to_their_places_and_back() {
         &[Smallest::default(); 3],
     );
     let places: Vec<_> = ids.iter().copied().zip(wanted.clone()).collect();
-    let (known, refused) = move_all(&places, &monitor);
-    assert!(refused.is_empty());
+    let gone = (WindowId(0x7fff_fff0), wanted[0]);
+    let places: Vec<_> = places.into_iter().chain([gone]).collect();
+    let moved = move_all(&places, &monitor);
+    assert!(moved.refused.is_empty());
+    assert_eq!(moved.gone, [gone.0]);
+    let known = moved.before;
     let now: Vec<_> = ids
         .iter()
         .map(|id| seen_frame(id.handle()).unwrap())

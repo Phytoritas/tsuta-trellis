@@ -21,6 +21,7 @@ fn main() -> ExitCode {
     }
     let given: Vec<String> = std::env::args().skip(1).collect();
     let has = |name: &str| given.iter().any(|word| word == name);
+    trellis_files::keep_shell_apart();
     let value = |name: &str| given.iter().position(|word| word == name).and_then(|place| given.get(place + 1));
     let home = settings::home();
     if has("--quit") {

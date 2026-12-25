@@ -268,4 +268,4 @@ impl Files {
 #[cfg(test)]
 mod tests;
 
-pub use host::serve_pages;
+pub use host::{keep_shell_apart, serve_pages};

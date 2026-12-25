@@ -25,6 +25,8 @@ use windows::core::Result;
 
 /// How long a closed panel is kept, in case it is opened again.
 const RESTS: Duration = Duration::from_secs(6);
+/// How long the things all panels share stay after the last one went. Together with [RESTS] below ten seconds.
+const SHARED_RESTS: Duration = Duration::from_secs(2);
 
 /// The windows of the panels. All areas are pixels of the screen.
 pub trait Frames {
@@ -425,6 +427,7 @@ impl<F: Frames> Program<F> {
 
     fn drop_pane(&mut self, mut pane: Pane<F::Frame>) {
         self.frames.hide(&mut pane.frame);
+        self.warm = Cooldown::new(SHARED_RESTS);
         self.warm.rest(layers::now());
     }
 
@@ -782,15 +785,12 @@ impl<F: Frames> Program<F> {
                 _ => {}
             }
         }
-        if self.warm.is_over(now) {
-            if self.is_busy() {
-                self.warm.rest(now);
-            } else {
-                self.engine.rest(&mut self.state);
-                self.canvas.cool();
-                self.canvas.device.trim();
-                give_back();
-            }
+        // While another panel is open its own end starts the time again.
+        if self.warm.is_over(now) && !self.is_busy() {
+            self.engine.rest(&mut self.state);
+            self.canvas.cool();
+            self.canvas.device.trim();
+            give_back();
         }
         self.settle();
     }
