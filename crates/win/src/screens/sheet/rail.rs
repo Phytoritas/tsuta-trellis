@@ -90,7 +90,7 @@ impl Sheet {
             if canvas.width(&note, pen::small(view)) <= room {
                 pen::ending(canvas, &note, inside, pen::small(view), desk.ink_soft);
             }
-            canvas.text(section.name(), Rect { w: inside.w + 5.0, ..inside }, style, desk.ink);
+            pen::label(canvas, section.name(), Rect { w: inside.w + 5.0, ..inside }, style, desk.ink);
         }
         self.paint_rail_ring(canvas, view);
     }
@@ -124,7 +124,7 @@ impl Sheet {
         let degrees = format!("{}°", weather.now.degrees);
         let large = Style::new(32.0, Weight::Semibold).tabular().tracked(-0.02);
         let wide = canvas.width(&degrees, large);
-        canvas.text(&degrees, Rect { w: wide + 4.0, ..line }, large, desk.ink);
+        pen::label(canvas, &degrees, Rect { w: wide + 4.0, ..line }, large, desk.ink);
         let beside = Rect::new(line.x + wide + 10.0, line.y, line.w - wide - 4.0, 18.0);
         canvas.text(weather.now.sky.name(), beside, parts::strong(), desk.ink);
         canvas.text(&words::feels(weather.now.feels), beside.moved(0.0, 17.0), pen::small(view), desk.ink_soft);
@@ -132,10 +132,10 @@ impl Sheet {
         for (index, hour) in weather.hours.iter().skip(1).take(3).enumerate() {
             let place = Rect::new(line.x - 7.0 + step * index as f32, line.bottom() + 16.0, 40.0, 18.0);
             let middle = |style: Style| style.aligned(Align::Center);
-            canvas.text(&super::sky::hour_name(1, hour), place, middle(pen::small(view)), desk.ink_soft);
+            pen::label(canvas, &super::sky::hour_name(1, hour), place, middle(pen::small(view)), desk.ink_soft);
             let center = Point { x: place.center().x, y: place.bottom() + 11.0 };
             pen::sign(canvas, hour.sky.icon(), center, 17.0, pen::color_of(hour.sky, view));
-            canvas.text(&format!("{}°", hour.degrees), place.moved(0.0, 40.0), middle(pen::fact(view)), desk.ink);
+            pen::label(canvas, &format!("{}°", hour.degrees), place.moved(0.0, 40.0), middle(pen::fact(view)), desk.ink);
         }
     }
 

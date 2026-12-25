@@ -244,7 +244,7 @@ impl Sheet {
             (either("시간", "Time"), span(plan)),
             (either("남은 때", "Until then"), distance(plan, view.state.now)),
         ];
-        Some(Card { title: plan.title.clone(), facts, ..Card::default() })
+        Some(Card { title: plan.title.clone(), note: plan.memo.clone(), facts, ..Card::default() })
     }
 
     pub(super) fn plan_deeds(&self) -> Vec<(Deed, Button)> {
@@ -301,12 +301,13 @@ impl Sheet {
         for (line, words, hint) in [
             (Line::Title, either("제목", "Title"), either("무엇을 하나요", "What is it")),
             (Line::When, either("때", "When"), either("12월 28일 오후 4시", "Dec 28 4 PM")),
+            (Line::Memo, either("메모", "Memo"), either("기억할 내용", "What to remember")),
         ] {
-            let Some(place) = self.area_of(&Spot::Line(line)) else { continue };
-            canvas.text(words, Rect::new(area.x + 2.0, place.y - 21.0, area.w, 18.0), pen::fact(view), desk.ink_soft);
-            self.paint_field(canvas, view, line, hint);
+            self.paint_field(canvas, view, line, words, hint);
         }
-        if let Some(place) = self.area_of(&Spot::Line(Line::When)) {
+        if !self.frame.flat
+            && let Some(place) = self.area_of(&Spot::Line(Line::When))
+        {
             let below = Rect::new(area.x + 2.0, place.bottom() + 7.0, area.w - 4.0, 40.0);
             let shown = self.plan(view).map_or(view.state.now.date, |plan| plan.date);
             match read_when(self.when.text(), view.state.now, shown) {
@@ -348,7 +349,7 @@ impl Sheet {
             self.show_day(written.date, now.date);
             self.want_new(&cx.view);
             let Written { date, begin, length, title, .. } = written;
-            cx.send(Command::AddPlan { date, begin, length, title });
+            cx.send(Command::AddAppointment { date, begin, length, title, memo: String::new() });
         }
         self.new_plan = TextField::default();
         self.repaint_columns(cx);
@@ -357,6 +358,8 @@ impl Sheet {
     pub(super) fn change_plan(&mut self, id: u64, cx: &mut Cx) {
         let Some(plan) = cx.view.state.notes.plans.iter().find(|plan| plan.id == id) else { return };
         (self.editing, self.misread) = (true, false);
+        self.loaded = Some(id);
+        self.memo = TextField::new(&plan.memo);
         self.title = TextField::new(&plan.title);
         let time = plan.begin.map_or(words::all_day().to_owned(), words::clock_words);
         self.when = TextField::new(&format!("{} {time}", words::day(plan.date)));
@@ -364,20 +367,25 @@ impl Sheet {
         self.repaint(Zone::Details, cx);
     }
 
-    /// Takes over what was changed. The notes know no change of an appointment, so a new one takes its place.
+    /// Keep the appointment ID and the exact day when only the title or memo changed.
     pub(super) fn keep_plan(&mut self, id: u64, cx: &mut Cx) {
         let state = cx.view.state;
         let Some(plan) = state.notes.plans.iter().find(|plan| plan.id == id) else { return };
-        let Some((date, begin)) = read_when(self.when.text(), state.now, plan.date) else {
+        let time = plan.begin.map_or(words::all_day().to_owned(), words::clock_words);
+        let when = if self.when.text() == format!("{} {time}", words::day(plan.date)) {
+            Some((plan.date, plan.begin))
+        } else {
+            read_when(self.when.text(), state.now, plan.date)
+        };
+        let Some((date, begin)) = when else {
             self.misread = true;
             return self.write_in(Line::When, cx);
         };
         let title = Some(self.title.text().trim()).filter(|title| !title.is_empty()).unwrap_or(&plan.title).to_owned();
-        if (date, begin, &title) != (plan.date, plan.begin, &plan.title) {
+        let changed = Plan { date, begin, title, memo: self.memo.text().to_owned(), ..*plan };
+        if changed != *plan {
             self.show_day(date, state.now.date);
-            self.want_new(&cx.view);
-            cx.send(Command::RemovePlan(id));
-            cx.send(Command::AddPlan { date, begin, length: plan.length, title });
+            cx.send(Command::ChangePlan(changed));
         }
         self.go_to_choice(cx);
     }
@@ -488,7 +496,7 @@ impl Sheet {
             // Three letters are too much for a small month.
             let short =
                 if Sheet::names_year(week) { name.len() } else { name.char_indices().nth(1).map_or(name.len(), |next| next.0) };
-            canvas.text(&name[..short], across(area, index as usize, area.y, 20.0), middle(pen::small(view)), ink);
+            pen::label(canvas, &name[..short], across(area, index as usize, area.y, 20.0), middle(pen::small(view)), ink);
         }
         for (date, cell) in days(month, area, week) {
             let place = cell.centered(cell.w.min(28.0), week - 1.0);
@@ -504,7 +512,7 @@ impl Sheet {
                 false => desk.ink,
             };
             let style = if now || picked { Style { size, ..parts::strong() } } else { Style { size, ..pen::fact(view) } };
-            canvas.text(&date.day.to_string(), cell, middle(style), ink);
+            pen::label(canvas, &date.day.to_string(), cell, middle(style), ink);
             if hot && view.state.notes.plans_of(date).next().is_some() {
                 let dot = Point { x: cell.center().x, y: cell.bottom() - 2.4 };
                 canvas.circle(dot, 1.4, if now { desk.chosen_ink } else { desk.accent });

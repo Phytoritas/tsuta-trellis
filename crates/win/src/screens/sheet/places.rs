@@ -33,6 +33,9 @@ pub enum Line {
     NewPlan,
     /// The words of the chosen task.
     Todo,
+    Date,
+    Minute,
+    Memo,
     /// Title and time of the chosen appointment.
     Title,
     When,
@@ -41,6 +44,7 @@ pub enum Line {
 /// What the buttons beside the details do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Deed {
+    Paste,
     Copy,
     Pin,
     Remove,
@@ -79,6 +83,7 @@ pub enum Spot {
     RemoveTodo(u64),
     /// Leads to the line for a new task.
     WriteTodo,
+    WriteMemo,
     Month(i8),
     Day(Date),
     Plan(u64),
@@ -178,6 +183,8 @@ pub struct Scroll {
     pub to: f32,
     pub most: f32,
     pub room: Rect,
+    /// Fractions of a row from a precision wheel.
+    remainder: f32,
 }
 
 impl Scroll {
@@ -190,6 +197,22 @@ impl Scroll {
     /// Returns whether there is anything to move.
     pub fn by(&mut self, length: f32) -> bool {
         let to = (self.to + length).clamp(0.0, self.most);
+        std::mem::replace(&mut self.to, to) != to
+    }
+
+    /// Rest with a whole row at either edge, keeping small touchpad movements between events.
+    pub fn by_rows(&mut self, length: f32, pitch: f32) -> bool {
+        let distance = length + self.remainder;
+        let rows = (distance / pitch).round() * pitch;
+        self.remainder = distance - rows;
+        self.by(rows)
+    }
+
+    /// The first and last visible rows fade, so leave a whole row beside the choice when possible.
+    pub fn show_row(&mut self, y: f32, pitch: f32) -> bool {
+        let margin = if self.room.h >= 3.0 * pitch { pitch } else { 0.0 };
+        let to = self.to.max(y + pitch + margin - self.room.h).min(y - margin).clamp(0.0, self.most);
+        self.remainder = 0.0;
         std::mem::replace(&mut self.to, to) != to
     }
 
@@ -237,6 +260,21 @@ mod tests {
         assert_eq!(from(1, Way::Right), Some(Spot::Clip(3)));
         assert_eq!(from(2, Way::Left), Some(Spot::Clip(2)));
         assert_eq!(from(0, Way::Up), None);
+    }
+
+    #[test]
+    fn a_list_stops_at_a_row_after_page_and_precision_wheel_moves() {
+        let mut list = Scroll::default();
+        list.fit(Rect::new(0.0, 64.0, 400.0, 360.0), 72.0 * 40.0);
+        assert!(list.show_row(360.0, 40.0));
+        assert_eq!(list.to, 80.0);
+        for _ in 0..4 {
+            list.by_rows(10.0, 40.0);
+        }
+        while list.step(0.016) {}
+        assert_eq!((list.at, list.rows(40.0, 72)), (120.0, 3..12));
+        list.show_row(71.0 * 40.0, 40.0);
+        assert_eq!(list.to, list.most);
     }
 
     #[test]

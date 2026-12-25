@@ -152,7 +152,7 @@ impl Sheet {
         let large = Style::new(44.0, Weight::Semibold).tabular().tracked(-0.03);
         let degrees = format!("{}°", hour.degrees);
         let place = Rect::new(above.x + 14.0, above.y - 2.0, above.w - 28.0, 52.0);
-        canvas.text(&degrees, place, large, desk.ink);
+        pen::label(canvas, &degrees, place, large, desk.ink);
         let left = place.x + canvas.width(&degrees, large) + 14.0;
         let beside = Rect::new(left, above.y + 5.0, place.right() - left, 20.0);
         let name =
@@ -190,9 +190,15 @@ impl Sheet {
             let middle = |style: Style| style.aligned(Align::Center);
             let style = if on { parts::strong() } else { pen::fact(view) };
             let degrees = Rect::new(point.x - 22.0, point.y - 26.0, 46.0, 18.0);
-            canvas.text(&format!("{}°", hour.degrees), degrees, middle(style), desk.ink);
+            pen::label(canvas, &format!("{}°", hour.degrees), degrees, middle(style), desk.ink);
             let name = Rect::new(point.x - 28.0, area.y + LOW + 15.0, 56.0, 18.0);
-            canvas.text(&hour_name(index, hour), name, middle(pen::small(view)), if on { desk.ink } else { desk.ink_soft });
+            pen::label(
+                canvas,
+                &hour_name(index, hour),
+                name,
+                middle(pen::small(view)),
+                if on { desk.ink } else { desk.ink_soft },
+            );
         }
     }
 
@@ -205,7 +211,7 @@ impl Sheet {
         let color = if look.chosen { look.ink } else { pen::color_of(hour.sky, view) };
         pen::sign(canvas, hour.sky.icon(), Point { x: row.x + 24.0, y: middle }, 17.0, color);
         let name = Rect::new(row.x + 49.0, row.y, 62.0, row.h);
-        canvas.text(&hour_name(key as usize, hour), name, look.style(view), look.ink);
+        pen::label(canvas, &hour_name(key as usize, hour), name, look.style(view), look.ink);
         let from_now = hour.hour.saturating_sub(weather.now.hour);
         let sky = Rect::new(name.right() + 6.0, row.y, row.w - 240.0, row.h);
         let words = if key > 0 && hour.hour >= 24 && from_now > 0 {

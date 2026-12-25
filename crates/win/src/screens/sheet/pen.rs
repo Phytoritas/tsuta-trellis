@@ -6,7 +6,7 @@ use crate::parts;
 use crate::weather::Sky;
 use std::sync::Arc;
 use trellis_files::api::Picture;
-use tsuta_ui::canvas::{Align, Canvas, Style, Weight};
+use tsuta_ui::canvas::{Align, Canvas, Keep, Style, Weight};
 use tsuta_ui::desk::{BUTTON_HEIGHT, BUTTON_RADIUS};
 use tsuta_ui::geometry::{Color, Point, Rect};
 use tsuta_ui::icons::Icon;
@@ -76,13 +76,30 @@ pub fn sign(canvas: &mut Canvas, icon: Icon, center: Point, side: f32, color: Co
     canvas.icon(icon, area, if icon == Icon::Pause { side * 0.125 } else { (side * 0.078).max(1.2) }, color);
 }
 
+/// Canvas::width shapes an unconstrained line. Draw that layout again at the measured position
+/// wherever it fits, even when the same words appear in columns of different widths.
+pub fn label(canvas: &mut Canvas, words: &str, area: Rect, style: Style, ink: Color) -> f32 {
+    const MEASURED: f32 = 100_000.0;
+    let width = canvas.width(words, style);
+    if width > area.w {
+        canvas.text(words, area, style, ink);
+    } else {
+        let x = match style.align {
+            Align::Left => area.x,
+            Align::Right => area.right() - width,
+            Align::Center => area.center().x - width / 2.0,
+        };
+        canvas.text(words, Rect { x, w: MEASURED, ..area }, style.aligned(Align::Left).keeping(Keep::Start), ink);
+    }
+    width
+}
+
 /// A text that ends at the right side of the area. Gives its width.
 pub fn ending(canvas: &mut Canvas, words: &str, area: Rect, style: Style, color: Color) -> f32 {
     if words.is_empty() {
         return 0.0;
     }
-    canvas.text(words, area, style.aligned(Align::Right), color);
-    canvas.width(words, style)
+    label(canvas, words, area, style.aligned(Align::Right), color)
 }
 
 /// The name of a part, with a quiet note at its right end.
@@ -161,9 +178,8 @@ pub fn tick(canvas: &mut Canvas, view: &View, center: Point, done: bool, look: L
 pub fn task(canvas: &mut Canvas, view: &View, words: &str, area: Rect, done: bool, look: Look) {
     let color = if done { look.soft } else { look.ink };
     let style = look.style(view);
-    canvas.text(words, area, style, color);
-    if done {
-        let width = canvas.width(words, style).min(area.w);
+    let width = label(canvas, words, area, style, color).min(area.w);
+    if done && width > 0.0 {
         canvas.fill(Rect::new(area.x, canvas.snap(area.center().y), width, 1.0), color.fade(0.8));
     }
 }
@@ -185,6 +201,29 @@ pub fn facts(canvas: &mut Canvas, view: &View, area: Rect, facts: &[(&str, Strin
         y += FACT;
     }
     y - area.y
+}
+
+/// Keep the last visible baseline above the facts, including when the whole text has just one extra line.
+pub fn excerpt(canvas: &mut Canvas, text: &str, area: Rect, style: Style, ink: Color) -> f32 {
+    let pitch = style.line_height();
+    let room = Rect { h: (area.h / pitch).floor() * pitch, ..area };
+    if room.h < pitch {
+        return 0.0;
+    }
+    let whole = canvas.paragraph_height(text, room.w, style);
+    if whole <= room.h + 0.01 {
+        return canvas.paragraph(text, room, style, ink);
+    }
+    canvas.clipped(room, |canvas| {
+        if room.h < 78.0 {
+            let last = Rect { y: room.bottom() - pitch, h: pitch, ..room };
+            canvas.clipped(Rect { h: room.h - pitch, ..room }, |canvas| canvas.paragraph(text, room, style, ink));
+            canvas.clipped(last, |canvas| canvas.paragraph(text, room, style, ink.fade(0.5)));
+        } else {
+            canvas.soft_ends(room, 0.0, 26.0, |canvas| canvas.paragraph(text, room, style, ink));
+        }
+    });
+    room.h
 }
 
 /// A button with words, and perhaps the key that does the same.
@@ -224,9 +263,9 @@ impl Button {
         };
         canvas.round(area, BUTTON_RADIUS, if held { ground.mix(theme.ink.alpha(ground.a), 0.12) } else { ground });
         let x = area.x + (area.w - wide - tail) / 2.0;
-        canvas.text(self.words, Rect::new(x, area.y, wide + 2.0, area.h), style, ink);
+        label(canvas, self.words, Rect::new(x, area.y, wide + 2.0, area.h), style, ink);
         if tail > 0.0 {
-            canvas.text(self.key, Rect::new(x + wide + 9.0, area.y, tail, area.h), small(view), soft);
+            label(canvas, self.key, Rect::new(x + wide + 9.0, area.y, tail, area.h), small(view), soft);
         }
     }
 }
@@ -257,9 +296,9 @@ pub fn digits(canvas: &mut Canvas, words: &str, area: Rect, style: Style, ink: C
     while let Some(first) = rest.chars().next() {
         let same = |letter: char| letter.is_ascii_digit() == first.is_ascii_digit() || letter == ':';
         let (run, after) = rest.split_at(rest.find(|letter| !same(letter)).unwrap_or(rest.len()));
-        canvas.text(run, Rect::new(area.x + left, area.y, area.w - left, area.h), style, ink);
-        let spaces = run.len() - run.trim_end().len();
-        left += canvas.width(run.trim_end(), style) + canvas.advance(' ', style) * spaces as f32;
+        let shown = run.trim_end();
+        left += label(canvas, shown, Rect::new(area.x + left, area.y, area.w - left, area.h), style, ink);
+        left += canvas.advance(' ', style) * (run.len() - shown.len()) as f32;
         rest = after;
     }
 }

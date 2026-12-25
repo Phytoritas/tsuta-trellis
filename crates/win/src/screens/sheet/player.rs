@@ -225,7 +225,7 @@ impl Sheet {
 
     fn paint_seek(&self, canvas: &mut Canvas, view: &View, song: &Song) {
         let (place, line, style) = (self.song_place(song, view.now), self.seek_line(), pen::small(view));
-        canvas.text(&length(place), line, style, view.desk.ink_soft);
+        pen::label(canvas, &length(place), line, style, view.desk.ink_soft);
         if song.length.is_zero() {
             return;
         }
@@ -248,7 +248,7 @@ impl Sheet {
             && let Some(place) = self.area_of(&Spot::Outputs)
         {
             let ink = if self.is_hovered(&Spot::Outputs) { desk.ink } else { desk.ink_soft };
-            canvas.text(name, Rect::new(place.x + 8.0, place.y, place.w - 31.0, place.h), pen::small(view), ink);
+            pen::label(canvas, name, Rect::new(place.x + 8.0, place.y, place.w - 31.0, place.h), pen::small(view), ink);
             pen::sign(canvas, Icon::Down, Point { x: place.right() - 14.0, y: place.center().y }, 12.0, ink);
         }
         let whole = row(column, head.y + UNDER, self.voice_name);
@@ -282,7 +282,7 @@ impl Sheet {
                 canvas.picture(picture, Rect::new(line.x, center.y - 9.0, 18.0, 18.0), 0.0, 1.0);
             }
         }
-        canvas.text(name, Rect::new(line.x + NAME, line.y, self.voice_name - 6.0, line.h), pen::body(view), ink);
+        pen::label(canvas, name, Rect::new(line.x + NAME, line.y, self.voice_name - 6.0, line.h), pen::body(view), ink);
         pen::volume(canvas, view, row.track, volume, muted);
         pen::ending(canvas, &words::percent(volume).to_string(), line, pen::fact(view), desk.ink_soft);
     }
@@ -305,8 +305,7 @@ impl Sheet {
                 if area.x < foot.seek.x - ROOM_OF_KNOB - 1.0 {
                     self.paint_cover(canvas, view, song, foot.cover, 6.0);
                     let title = if song.title.is_empty() { &song.app } else { &song.title };
-                    canvas.text(title, foot.words, parts::strong(), desk.ink);
-                    let wide = canvas.width(title, parts::strong()) + 8.0;
+                    let wide = pen::label(canvas, title, foot.words, parts::strong(), desk.ink) + 8.0;
                     if wide + 24.0 < foot.words.w {
                         let artist = Rect { x: foot.words.x + wide, w: foot.words.w - wide, ..foot.words };
                         canvas.text(&song.artist, artist, pen::small(view), desk.ink_soft);

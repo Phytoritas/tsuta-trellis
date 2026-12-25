@@ -77,8 +77,9 @@ impl Band {
 }
 
 /// The words of a row in the colours of the band, seen only where the band is.
+#[derive(Default)]
 struct Words {
-    layer: Layer,
+    layer: Option<Layer>,
     key: Option<u64>,
 }
 
@@ -93,7 +94,7 @@ struct Layers {
     below: Layer,
     /// The band of a list whose first row is only open.
     open: Layer,
-    stems: [Layer; 2],
+    stems: [Option<Layer>; 2],
     list: Layer,
     chosen: Layer,
     words: [Words; 2],
@@ -125,7 +126,7 @@ impl Vine {
     }
 
     /// Makes all layers anew. The bands stay where they are.
-    pub fn make(&mut self, cx: &mut Cx, frame: Frame) {
+    pub fn make(&mut self, cx: &mut Cx, frame: Frame, rail_text: impl Fn(&mut Canvas, &View, usize)) {
         (self.frame, self.scale, self.drawn, self.touched) = (frame, cx.view.scale, [None; 2], None);
         self.joined = [false; 2];
         let (stage, view) = (cx.stage, cx.view);
@@ -158,28 +159,25 @@ impl Vine {
         let below = hidden(frame.list);
         let open = plate(frame.list.w, SOUND, theme.open);
         below.add(&open);
-        let strip = |canvas: &mut Canvas, area: Rect| {
-            let layer = stage.painted(canvas, whole(area.w), whole(area.h), |_| {});
-            layer.move_to(corner(area), Motion::AT_ONCE);
-            layer
-        };
-        let stems = self.strips().map(|area| strip(cx.canvas, area));
         let touch = stage.plate(10.0, 10.0, ROW_RADIUS, view.desk.fill_strong);
         touch.fade_to(0.0, Motion::AT_ONCE);
-        let rail = frame.rail_halves().map(|area| strip(cx.canvas, area));
-        for layer in [&glass, &shine, &first, &branches, &below, &stems[0], &stems[1], &touch, &rail[0], &rail[1]] {
+        let rail = [0, 1].map(|half| {
+            let area = frame.rail_halves()[half];
+            let layer = stage.painted(cx.canvas, whole(area.w), whole(area.h), |canvas| {
+                canvas.moved(-area.x, -area.y, |canvas| rail_text(canvas, &view, half));
+            });
+            layer.move_to(corner(area), Motion::AT_ONCE);
+            layer
+        });
+        for layer in [&glass, &shine, &first, &branches, &below, &touch, &rail[0], &rail[1]] {
             stage.below.add(layer);
         }
-        stems.iter().for_each(|stem| stem.fade_to(0.0, Motion::AT_ONCE));
 
         let list = hidden(frame.list);
         let chosen = plate(frame.list.w, 30.0, theme.chosen);
         list.add(&chosen);
-        let words = [0, 1].map(|_| {
-            let layer = strip(cx.canvas, Rect::new(0.0, 0.0, frame.list.w, 42.0));
-            list.add(&layer);
-            Words { layer, key: None }
-        });
+        let words = Default::default();
+        let stems = Default::default();
         stage.above.add(&list);
         let home = shine;
         self.layers = Some(Layers { glass, rail, home, touch, first, branch, below, open, stems, list, chosen, words });
@@ -283,7 +281,14 @@ impl Vine {
         let words = &mut layers.words[self.front];
         words.key = Some(key);
         let view = cx.view;
-        cx.stage.paint_again(&words.layer, cx.canvas, |canvas| paint(canvas, &view, key));
+        let draw = |canvas: &mut Canvas| paint(canvas, &view, key);
+        if let Some(layer) = &words.layer {
+            cx.stage.paint_again(layer, cx.canvas, draw);
+        } else {
+            let layer = cx.stage.painted(cx.canvas, self.frame.list.w, 42.0, draw);
+            layers.list.add(&layer);
+            words.layer = Some(layer);
+        }
     }
 
     /// Forgets the words of rows, because another list is shown.
@@ -306,7 +311,8 @@ impl Vine {
     pub fn place(&mut self, cx: &mut Cx, lists: Lists, row_of: impl Fn(u64) -> Option<f32>) {
         let snap = |length: f32| (length * self.scale).round() / self.scale;
         let resting = |band: &Band, y: f32| if band.is_moving() { y } else { snap(y) };
-        let Some(layers) = &self.layers else { return };
+        let strips = self.strips();
+        let Some(layers) = &mut self.layers else { return };
         let frame = &self.frame;
         let room = lists.room;
         let side = frame.pane.x + RAIL_SIDE;
@@ -326,9 +332,10 @@ impl Vine {
             band.size_to(frame.list.w, high, Motion::AT_ONCE);
         }
         for (index, words) in layers.words.iter().enumerate() {
+            let Some(layer) = &words.layer else { continue };
             let row = if index == self.front { self.goal.entry.map(|entry| entry.y) } else { words.key.and_then(&row_of) };
             let Some(row) = row.filter(|_| words.key.is_some()) else {
-                words.layer.fade_to(0.0, Motion::AT_ONCE);
+                layer.fade_to(0.0, Motion::AT_ONCE);
                 continue;
             };
             let top = snap(room.y + row - lists.list) - room.y;
@@ -336,9 +343,9 @@ impl Vine {
             let above = (y - top).max(0.0);
             let below = (top + 42.0 - y - high).max(0.0);
             let seen = above + below < 42.0;
-            words.layer.fade_to(if seen { 1.0 } else { 0.0 }, Motion::AT_ONCE);
-            words.layer.move_to(Point { x: 0.0, y: top }, Motion::AT_ONCE);
-            words.layer.cut_to([0.0, above, 0.0, below], Motion::AT_ONCE);
+            layer.fade_to(if seen { 1.0 } else { 0.0 }, Motion::AT_ONCE);
+            layer.move_to(Point { x: 0.0, y: top }, Motion::AT_ONCE);
+            layer.cut_to([0.0, above, 0.0, below], Motion::AT_ONCE);
         }
 
         let first = self.rail.middle();
@@ -351,11 +358,13 @@ impl Vine {
             (second_seen && self.entry.shown && seen(room, third)).then_some((second, third)),
         ];
         let color = cx.view.desk.theme.open;
-        for (index, area) in self.strips().into_iter().enumerate() {
+        for (index, area) in strips.into_iter().enumerate() {
             let joined = ends[index].is_some();
-            if std::mem::replace(&mut self.joined[index], joined) != joined {
+            if std::mem::replace(&mut self.joined[index], joined) != joined
+                && let Some(stem) = &layers.stems[index]
+            {
                 let motion = if self.rail.shown { APPEAR } else { Motion::AT_ONCE };
-                layers.stems[index].fade_to(if joined { 1.0 } else { 0.0 }, motion);
+                stem.fade_to(if joined { 1.0 } else { 0.0 }, motion);
             }
             let Some((from, to)) = ends[index] else { continue };
             let still = |known: (f32, f32)| (known.0 - from).abs() < 0.05 && (known.1 - to).abs() < 0.05;
@@ -363,10 +372,18 @@ impl Vine {
                 continue;
             }
             self.drawn[index] = Some((from, to));
-            cx.stage.paint_again(&layers.stems[index], cx.canvas, |canvas| {
+            let draw = |canvas: &mut Canvas| {
                 let end = |x: f32, y: f32| Point { x, y: y - area.y };
                 canvas.branch(end(0.0, from), end(area.w, to), STEM_WIDTH, color);
-            });
+            };
+            if let Some(stem) = &layers.stems[index] {
+                cx.stage.paint_again(stem, cx.canvas, draw);
+            } else {
+                let stem = cx.stage.painted(cx.canvas, area.w, area.h, draw);
+                stem.move_to(corner(area), Motion::AT_ONCE);
+                cx.stage.below.add(&stem);
+                layers.stems[index] = Some(stem);
+            }
         }
     }
 

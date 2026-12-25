@@ -106,11 +106,16 @@ impl Sheet {
         let near = || self.entries.get(self.row.min(self.entries.len().saturating_sub(1))).copied();
         self.entry[index] = wanted.or(known).or_else(first).or_else(near);
         self.row = self.entries.iter().position(|key| Some(*key) == self.entry[index]).unwrap_or(0);
+        if self.editing && !self.creating_memo && self.loaded != self.chosen() {
+            self.drop_lines();
+            self.focus = None;
+        }
         self.load_lines(view);
     }
 
     pub(super) fn row_high(&self) -> f32 {
         match self.section {
+            Section::Notes if self.memos() => TALL_ROW_HEIGHT,
             Section::Notes | Section::Sky => ROW_HEIGHT,
             _ => TALL_ROW_HEIGHT,
         }
@@ -119,7 +124,7 @@ impl Sheet {
     /// What stands above the rows of the list and does not scroll.
     fn head_high(&self, view: &View) -> f32 {
         match self.section {
-            Section::Notes if self.branch() > 0 => 0.0,
+            Section::Notes if self.branch() == 1 => 0.0,
             Section::Notes | Section::Plans | Section::Desks => FIELD + FIELD_BELOW,
             Section::Sky => self.sky_high(view),
             Section::Scenery => self.frame.list.h,
@@ -186,8 +191,8 @@ impl Sheet {
         let top = room.y + self.branch() as f32 * BRANCH;
         let mut moved = self.branch_scroll.show(top, top + BRANCH);
         if let Some(y) = self.chosen().and_then(|key| self.row_of(key)) {
-            let top = self.list.room.y + y;
-            moved |= self.list.show(top, top + self.row_high());
+            let pitch = self.row_high();
+            moved |= self.list.show_row(y, pitch);
         }
         if moved && at_once {
             (self.branch_scroll.at, self.list.at) = (self.branch_scroll.to, self.list.to);
@@ -200,12 +205,12 @@ impl Sheet {
 
     /// Chooses an entry. The outline goes there and the details follow.
     pub(super) fn choose(&mut self, key: u64, cx: &mut Cx) {
-        if self.chosen() == Some(key) {
+        if self.chosen() == Some(key) && !self.creating_memo {
             return;
         }
         self.keep_todo(cx);
         self.entry[self.section.index()] = Some(key);
-        self.editing = false;
+        self.drop_lines();
         self.gather(&cx.view);
         self.lay(cx.canvas, &cx.view);
         self.join(cx, false, false);
@@ -257,6 +262,7 @@ impl Sheet {
         let head = self.head_high(view).min(frame.list.h);
         let (above, room) = split(frame.list, head);
         match self.section {
+            Section::Notes if self.memos() => self.put(Zone::List, Spot::WriteMemo, Rect { h: FIELD, ..above }),
             Section::Notes if head > 0.0 => self.put(Zone::List, Spot::Line(Line::NewTodo), Rect { h: FIELD, ..above }),
             Section::Plans => self.put(Zone::List, Spot::Line(Line::NewPlan), Rect { h: FIELD, ..above }),
             Section::Desks => self.lay_desk_head(Rect { h: FIELD, ..above }),
@@ -264,11 +270,16 @@ impl Sheet {
             _ => {}
         }
         // The band of the first sounds lies in the head.
+        let mut room = room;
+        let pitch = self.row_high();
+        if self.entries.len() as f32 * pitch > room.h && room.h >= pitch {
+            room.h = (room.h / pitch).floor() * pitch;
+        }
         let rows_room = if self.section == Section::Scenery { frame.list } else { room };
         self.list.fit(rows_room, self.entries.len() as f32 * self.row_high());
         for (row, key) in self.entries.clone().into_iter().enumerate() {
             let area = self.entry_row(canvas, row);
-            if self.section == Section::Notes {
+            if self.section == Section::Notes && !self.memos() {
                 self.put_in(Zone::List, Spot::Tick(key), Rect { w: 34.0, ..area }, room);
             }
             self.put_in(Zone::List, Spot::Entry(key), area, room);
@@ -276,7 +287,14 @@ impl Sheet {
         self.lay_lines(canvas, view);
         let deeds = self.deeds(view);
         let buttons: Vec<&Button> = deeds.iter().map(|(_, button)| button).collect();
-        let places = pen::row_of(canvas, view, frame.details, &buttons);
+        let places = if self.section == Section::Clips && !frame.flat && buttons.len() == 4 {
+            let top = frame.details.moved(0.0, -39.0);
+            let mut places = pen::row_of(canvas, view, top, &buttons[..2]);
+            places.extend(pen::row_of(canvas, view, frame.details, &buttons[2..]));
+            places
+        } else {
+            pen::row_of(canvas, view, frame.details, &buttons)
+        };
         for ((deed, _), area) in deeds.iter().zip(places) {
             self.put(Zone::Details, Spot::Deed(*deed), area);
         }
@@ -436,14 +454,19 @@ impl Sheet {
         if self.frame.flat {
             let line = Rect::new(area.x + 10.0, area.y, area.w - 20.0, 24.0);
             let words = if let Top::Words(words) = &card.top { words } else { &card.title };
-            canvas.text(words, line, parts::strong(), desk.ink);
+            canvas.text(words.lines().next().unwrap_or_default(), line, parts::strong(), desk.ink);
+            if self.section == Section::Plans && !card.note.is_empty() {
+                canvas.text(card.note.lines().next().unwrap_or_default(), line.moved(0.0, 22.0), pen::small(view), desk.ink_soft);
+                return;
+            }
             let facts: Vec<&str> =
                 card.facts.iter().skip(1).take(2).map(|fact| &*fact.1).filter(|fact| !fact.is_empty()).collect();
             canvas.text(&facts.join(", "), line.moved(0.0, 22.0), pen::small(view), desk.ink_soft);
             return;
         }
         // A low pane gives up some of the preview first.
-        let end = area.bottom() - ROW_HEIGHT - 10.0;
+        let rows = if self.section == Section::Clips { 39.0 } else { 0.0 };
+        let end = area.bottom() - ROW_HEIGHT - 10.0 - rows;
         let high = (end - area.y - 41.0 - FACT * 4.0).clamp(0.0, PREVIEW);
         let preview = Rect { h: high, ..area };
         let mut line = Rect::new(area.x + 2.0, area.y + high + TITLE - PREVIEW, area.w - 4.0, 24.0);
@@ -460,10 +483,7 @@ impl Sheet {
             Top::Words(words) => {
                 let room = Rect::new(line.x, area.y - 2.0, line.w, line.bottom() - area.y);
                 let style = parts::plain(15.0, desk.theme.dark);
-                let whole = canvas.paragraph_height(words, room.w, style);
-                canvas.soft_ends(room, 0.0, whole - room.h, |canvas| {
-                    canvas.paragraph(words, room, style, desk.ink);
-                });
+                pen::excerpt(canvas, words, room, style, desk.ink);
             }
         }
         if !matches!(card.top, Top::Words(_)) {
@@ -473,12 +493,8 @@ impl Sheet {
         below.h = end - below.y;
         if !card.note.is_empty() {
             let style = pen::fact(view);
-            let room = Rect { h: (below.h - FACT * card.facts.len() as f32).max(20.0), ..below };
-            let high = canvas.paragraph_height(&card.note, room.w, style);
-            canvas.soft_ends(room, 0.0, high - room.h, |canvas| {
-                canvas.paragraph(&card.note, room, style, desk.ink);
-            });
-            let high = high.min(room.h);
+            let room = Rect { h: (below.h - FACT * card.facts.len() as f32 - 6.0).max(0.0), ..below };
+            let high = pen::excerpt(canvas, &card.note, room, style, desk.ink);
             (below.y, below.h) = (below.y + high + 6.0, below.h - high - 6.0);
         }
         pen::facts(canvas, view, below, &card.facts);
@@ -514,8 +530,8 @@ pub(super) fn two_lines(canvas: &mut Canvas, view: &View, row: Rect, (name, belo
     let wide = pen::ending(canvas, note, inside, pen::small(view), look.soft);
     let room = inside.w - if wide > 0.0 { wide + 12.0 } else { 0.0 };
     let words = Rect::new(inside.x, row.center().y - 18.0, room, 19.0);
-    canvas.text(name, words, look.style(view), look.ink);
-    canvas.text(below, words.moved(0.0, 17.0), pen::small(view), look.soft);
+    pen::label(canvas, name, words, look.style(view), look.ink);
+    pen::label(canvas, below.lines().next().unwrap_or_default(), words.moved(0.0, 17.0), pen::small(view), look.soft);
 }
 
 /// A field with a sign in front of it, in which something new is written.
@@ -543,6 +559,8 @@ pub(super) fn paint_line(
     }
     // The press that begins writing already looks for its place in here.
     field.area = area;
+    field.stops = canvas.stops_of(field.text(), pen::body(view));
+    field.scroll = 0.0;
     let words = if field.text().is_empty() { hint } else { field.text() };
     canvas.text(words, area, pen::body(view), desk.ink_soft);
 }
