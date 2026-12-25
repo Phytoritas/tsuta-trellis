@@ -292,6 +292,9 @@ impl Layer {
         tracks.y.go(place.y, now, motion);
         // A ring is placed by its middle, its picture by the corner.
         let back = self.middle();
+        self.at_once(motion, |visual, unit| {
+            visual.SetOffset(Vector3 { x: (place.x - back) * unit, y: (place.y - back) * unit, z: 0.0 })
+        });
         self.shift(h!("Offset.X"), &tracks.x, -back);
         self.shift(h!("Offset.Y"), &tracks.y, -back);
     }
@@ -299,12 +302,14 @@ impl Layer {
     pub fn fade_to(&self, opacity: f32, motion: Motion) {
         let mut tracks = self.0.tracks.borrow_mut();
         tracks.opacity.go(opacity, self::now(), motion);
+        self.at_once(motion, |visual, _| visual.SetOpacity(opacity));
         self.start(h!("Opacity"), &tracks.opacity);
     }
 
     pub fn scale_to(&self, scale: f32, motion: Motion) {
         let mut tracks = self.0.tracks.borrow_mut();
         tracks.scale.go(scale, self::now(), motion);
+        self.at_once(motion, |visual, _| visual.SetScale(Vector3 { x: scale, y: scale, z: 1.0 }));
         self.start(h!("Scale.X"), &tracks.scale);
         self.start(h!("Scale.Y"), &tracks.scale);
     }
@@ -395,6 +400,15 @@ impl Layer {
 
     fn middle(&self) -> f32 {
         if let Kind::Ring(ring, _) = &self.0.kind { ring.room() } else { 0.0 }
+    }
+
+    /// An animation shows its first value one picture later, so a new layer would appear at its old place for a moment.
+    fn at_once(&self, motion: Motion, set: impl FnOnce(&ContainerVisual, f32) -> Result<()>) {
+        if motion == Motion::AT_ONCE
+            && let Some(visual) = &self.0.visual
+        {
+            let _ = set(visual, self.0.unit.get());
+        }
     }
 
     fn start(&self, name: &HSTRING, track: &Track) {
@@ -531,6 +545,9 @@ struct Fold {
     /// The soft shadow under the edge, and how far down it lies when the sheet is open.
     shadow: Option<(Layer, f32)>,
     opens: bool,
+    /// Where this way began, how far open and with how much sway, and how far open it ends.
+    from: (f32, f32),
+    goal: f32,
     start: Option<Instant>,
     time: Duration,
 }
@@ -539,7 +556,16 @@ impl Fold {
     /// How far it is open and how much it sways.
     fn at(&self, now: Instant) -> (f32, f32) {
         let since = self.start.map_or(self.time, |start| now.saturating_duration_since(start));
-        unfolding(self.opens, if self.time.is_zero() { 1.0 } else { since.as_secs_f32() / self.time.as_secs_f32() })
+        self.step(if self.time.is_zero() { 1.0 } else { since.as_secs_f32() / self.time.as_secs_f32() })
+    }
+
+    /// The same after a part of the way. A way that begins in the middle takes the sway along and lets it fade.
+    fn step(&self, part: f32) -> (f32, f32) {
+        let (open, sway) = unfolding(self.opens, part);
+        let done = if self.opens { open } else { 1.0 - open };
+        let way = self.goal - self.from.0;
+        let rest = 1.0 - part.clamp(0.0, 1.0);
+        (self.from.0 + way * done, sway * way.abs().min(1.0) + self.from.1 * rest * rest * rest)
     }
 }
 
@@ -789,8 +815,19 @@ impl Stage {
     /// Gives the body a wavy lower edge with a line of light on it. It is folded until [Stage::unfold].
     pub fn hang(&self, wave: Wave, rim: Option<(f32, Color)>) {
         let still = Duration::ZERO;
-        let mut fold =
-            Fold { wave, path: None, clip: None, rim, line: None, shadow: None, opens: false, start: None, time: still };
+        let mut fold = Fold {
+            wave,
+            path: None,
+            clip: None,
+            rim,
+            line: None,
+            shadow: None,
+            opens: false,
+            from: (0.0, 0.0),
+            goal: 0.0,
+            start: None,
+            time: still,
+        };
         if let Some(compositor) = &self.compositor {
             let mut make = || -> Result<()> {
                 let geometry = compositor.CreatePathGeometryWithPath(&self.path(&wave, 0.0, 0.0)?)?;
@@ -883,13 +920,31 @@ impl Stage {
         });
     }
 
-    /// Unfolds the sheet, or folds it up. A layer can ride with its middle on the lowest place of the edge, like the
-    /// handle.
+    /// How far the sheet is open now, from 0 to 1.
+    pub fn openness(&self) -> f32 {
+        self.fold.borrow().as_ref().map_or(0.0, |fold| fold.at(self::now()).0)
+    }
+
+    /// Holds the sheet at a height, for example while its handle is dragged. A little more than 1 stretches it.
+    pub fn hold(&self, open: f32, rider: Option<&Layer>) {
+        self.go(open >= 1.0, open, Duration::ZERO, rider);
+    }
+
+    /// Unfolds the sheet, or folds it up, from wherever it is now. A layer can ride with its middle on the lowest
+    /// place of the edge, like the handle.
     pub fn unfold(&self, opens: bool, time: Duration, rider: Option<&Layer>) {
+        self.go(opens, f32::from(opens), time, rider);
+    }
+
+    fn go(&self, opens: bool, goal: f32, time: Duration, rider: Option<&Layer>) {
         let mut kept = self.fold.borrow_mut();
         let Some(fold) = &mut *kept else { return };
-        (fold.opens, fold.start, fold.time) = (opens, Some(self::now()), time);
-        let steps: Vec<(f32, f32)> = (0..=STEPS).map(|step| unfolding(opens, step as f32 / STEPS as f32)).collect();
+        fold.from = fold.at(self::now());
+        (fold.opens, fold.goal, fold.start, fold.time) = (opens, goal, Some(self::now()), time);
+        // Without a time there is only the place where it ends.
+        let count = if time.is_zero() { 0 } else { STEPS };
+        let steps: Vec<(f32, f32)> = (0..=count).map(|step| fold.step(step as f32 / count.max(1) as f32)).collect();
+        let steps = if count == 0 { vec![(goal, 0.0)] } else { steps };
         if let Some(rider) = rider {
             let (width, height) = rider.size();
             let place = |open: f32, sway: f32| {
@@ -897,19 +952,26 @@ impl Stage {
                 Point { x: middle.x - width / 2.0, y: middle.y - height / 2.0 }
             };
             rider.move_to(place(steps[0].0, steps[0].1), Motion::AT_ONCE);
-            let heights = steps.iter().map(|(open, sway)| place(*open, *sway).y).collect();
-            rider.sink_through(heights, Motion::new(time.as_millis() as u64, Curve::STEADY));
+            if count > 0 {
+                let heights = steps.iter().map(|(open, sway)| place(*open, *sway).y).collect();
+                rider.sink_through(heights, Motion::new(time.as_millis() as u64, Curve::STEADY));
+            }
         }
         if let Some((shadow, top)) = &fold.shadow {
             let lowest = fold.wave.handle(1.0, 0.0).y;
-            let heights = steps.iter().map(|(open, sway)| top - lowest + fold.wave.handle(*open, *sway).y).collect();
-            shadow.sink_through(heights, Motion::new(time.as_millis() as u64, Curve::STEADY));
+            let height = |(open, sway): &(f32, f32)| top - lowest + fold.wave.handle(*open, *sway).y;
+            if count > 0 {
+                let heights = steps.iter().map(height).collect();
+                shadow.sink_through(heights, Motion::new(time.as_millis() as u64, Curve::STEADY));
+            } else {
+                shadow.move_to(Point { x: 0.0, y: height(&steps[0]) }, Motion::AT_ONCE);
+            }
         }
         let (Some(compositor), Some(path)) = (&self.compositor, &fold.path) else { return };
         let begin = || -> Result<()> {
             if time.is_zero() {
                 path.StopAnimation(h!("Path"))?;
-                return path.SetPath(&self.path(&fold.wave, f32::from(opens), 0.0)?);
+                return path.SetPath(&self.path(&fold.wave, goal, 0.0)?);
             }
             let (animation, even) = (compositor.CreatePathKeyFrameAnimation()?, compositor.CreateLinearEasingFunction()?);
             for (index, (open, sway)) in steps.iter().enumerate() {
@@ -1003,6 +1065,25 @@ mod tests {
         track = Track::still(0.0);
         track.go(1.0, start, motion.forever());
         assert!((track.at(after(start, 500)) - 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_sheet_turns_back_and_can_be_held() {
+        let stage = Stage::without_window(&Device::quick().unwrap(), 1.0);
+        stage.hang(Wave { width: 800.0, bar: 44.0, lowest: 400.0 }, None);
+        assert_eq!(stage.openness(), 0.0);
+        stage.unfold(true, Duration::from_millis(600), None);
+        pass(Duration::from_millis(150));
+        let open = stage.openness();
+        assert!(open > 0.05 && open < 0.95, "{open}");
+        stage.unfold(false, Duration::from_millis(400), None);
+        assert!((stage.openness() - open).abs() < 0.05);
+        pass(Duration::from_millis(400));
+        assert!(stage.openness().abs() < 0.001);
+        stage.hold(0.4, None);
+        assert!((stage.openness() - 0.4).abs() < 0.001);
+        stage.unfold(true, Duration::ZERO, None);
+        assert!((stage.openness() - 1.0).abs() < 0.001);
     }
 
     #[test]
