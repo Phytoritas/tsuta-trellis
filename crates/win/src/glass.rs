@@ -68,6 +68,30 @@ thread_local! {
     /// Answers whether a window has something at a place, and what the pointer looks like there.
     static ANSWERS: RefCell<Option<Box<dyn Answers>>> = const { RefCell::new(None) };
     static TRACKED: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
+    static PRESS: Cell<Option<Press>> = const { Cell::new(None) };
+}
+
+/// A late worker result must not attach itself to another press in the same window.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Press {
+    window: WindowId,
+    started: std::time::Instant,
+}
+
+impl Press {
+    pub fn begin(window: HWND) {
+        PRESS.set(Some(Self { window: window.into(), started: std::time::Instant::now() }));
+    }
+
+    pub fn carry(self, offer: drag::Offer, quit: Option<HANDLE>) -> Result<()> {
+        if PRESS.get() != Some(self) || unsafe { GetCapture() } != self.window.handle() {
+            drag::trace("press ended before preparation");
+            return Ok(());
+        }
+        // DoDragDrop takes over the capture and pumps messages on this thread.
+        unsafe { ReleaseCapture()? };
+        offer.carry(quit)
+    }
 }
 
 /// Questions that Windows wants answered at once.
@@ -138,6 +162,11 @@ fn receive(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option
         }
         WM_MOUSELEAVE => {
             TRACKED.set(HWND::default());
+            // The final captured move outside the pane starts the export. A
+            // leave notification can arrive before that move.
+            if PRESS.get().is_some_and(|press| press.window.handle() == window) && unsafe { GetCapture() } == window {
+                return DONE;
+            }
             Heard::Leave
         }
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
@@ -145,12 +174,25 @@ fn receive(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option
             Heard::Down(halves(lparam), button(message))
         }
         WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => {
+            if message == WM_LBUTTONUP {
+                PRESS.set(None);
+            }
             if wparam.0 as u32 & (MK_LBUTTON.0 | MK_RBUTTON.0 | MK_MBUTTON.0) == 0 {
                 let _ = unsafe { ReleaseCapture() };
             }
             Heard::Up(halves(lparam), button(message))
         }
-        WM_CANCELMODE => Heard::Leave,
+        WM_CAPTURECHANGED | WM_CANCELMODE => {
+            let held = PRESS.get().is_some_and(|press| press.window.handle() == window);
+            if held {
+                PRESS.set(None);
+            }
+            if held || message == WM_CANCELMODE {
+                note(window, Heard::Leave);
+            }
+            // DefWindowProc releases any capture on WM_CANCELMODE.
+            return None;
+        }
         WM_MOUSEWHEEL => {
             let mut at = halves(lparam);
             let _ = unsafe { ScreenToClient(window, &mut at) };
@@ -207,6 +249,9 @@ fn receive(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option
         WM_ENDSESSION if wparam.0 != 0 => Heard::End,
         _ => return None,
     };
+    if matches!(heard, Heard::Close | Heard::End | Heard::Locked(true)) {
+        drag::cancel();
+    }
     note(window, heard);
     DONE
 }
@@ -289,6 +334,42 @@ fn candidates_follow_the_caret_in_client_pixels() {
     }
 }
 
+#[test]
+#[ignore = "Only prepares a private file and cancels the gesture before OLE. No desktop input."]
+fn an_export_returns_to_the_press_thread_and_expires_with_capture() {
+    use crate::{drawer::Drawer, state::Command};
+    use std::time::{Duration, Instant};
+    let home = std::env::temp_dir().join(format!("tsuta-offer-{}", std::process::id()));
+    std::fs::create_dir(&home).unwrap();
+    let mut drawer = Drawer::default();
+    drawer.change(&home, Command::AddContent(Content::Text("leaf".into()), "notes".into())).unwrap();
+    // No window is created. The listener is null and the host takes the result directly.
+    let mut glass = Glass::new(HWND::default(), false);
+    let window = HWND(std::ptr::dangling_mut());
+    Press::begin(window);
+    let original = PRESS.get().unwrap();
+    glass.drag(drawer.things);
+    receive(window, WM_CAPTURECHANGED, WPARAM(0), LPARAM(0));
+    assert!(matches!(next_heard(), Some((_, Heard::Leave))));
+    assert!(PRESS.get().is_none());
+    let start = Instant::now();
+    let mut results = glass.take();
+    while results.is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(5));
+        results = glass.take();
+    }
+    assert_eq!(results.len(), 1);
+    let Made::Carry(press, offer) = results.pop().unwrap() else { panic!("missing prepared drag") };
+    assert!(original == press);
+    Press::begin(window);
+    let next = PRESS.get();
+    assert!(next != Some(press));
+    press.carry(offer, None).unwrap();
+    assert!(PRESS.take() == next);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
 const CLASS: PCWSTR = w!("TsutaWin");
 
 fn make_class() {
@@ -321,6 +402,7 @@ pub fn listener() -> Result<HWND> {
 
 /// What other threads made for a panel.
 pub enum Made {
+    Carry(Press, drag::Offer),
     Dropped(Option<(Content, String)>),
     /// Something is dragged over this window, or no longer.
     Over(WindowId, bool),
@@ -506,7 +588,8 @@ impl Frames for Glass {
         if self.aside || things.is_empty() {
             return;
         }
-        let _ = unsafe { ReleaseCapture() };
+        let Some(press) = PRESS.get() else { return };
+        drag::trace("preparing");
         self.send(move || {
             let paths = match crate::drawer::sources(&things) {
                 Ok(paths) => paths,
@@ -529,7 +612,7 @@ impl Frames for Glass {
                     _ => {}
                 }
             }
-            drag::carry(&paths, text.as_deref(), png).err().map(|_| Made::Dropped(None))
+            Some(Made::Carry(press, drag::prepare(&paths, text.as_deref(), png)))
         });
     }
     fn recipient(&self) -> Destination {

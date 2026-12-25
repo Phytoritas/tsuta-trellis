@@ -145,6 +145,7 @@ impl Preparation {
 }
 
 pub struct Host {
+    quit: Option<HANDLE>,
     preparation: Preparation,
     pub program: Shared,
     options: Options,
@@ -232,6 +233,7 @@ impl Host {
         let pages = Rc::new(Pages { program: program.clone(), known: RefCell::default() });
         glass::answer_with(Some(Box::new(Direct(pages.clone()))));
         let mut host = Host {
+            quit: None,
             preparation: Preparation::default(),
             program,
             options,
@@ -275,7 +277,9 @@ impl Host {
     /// Works through everything that waits, then sleeps until there is something new or the time has come.
     /// Returns false at the end.
     pub fn turn(&mut self, until: Option<Instant>, quit: Option<HANDLE>) -> bool {
+        self.quit = quit;
         self.messages();
+        self.quit = None;
         self.times();
         {
             let mut program = self.program.borrow_mut();
@@ -342,6 +346,12 @@ impl Host {
                 glass::show_cursor(program.cursor(number));
             }
             Heard::Down(place, button) => {
+                if button == Button::Left
+                    && let Some(pane) = program.pane(number)
+                    && pane.shown.screen == Some(Screen::Drawer)
+                {
+                    glass::Press::begin(pane.frame.window);
+                }
                 let clicks = self.clicks.count(place, button, time);
                 program.pointer(number, Pointer::Down(at(place), button, clicks), mods);
             }
@@ -398,9 +408,17 @@ impl Host {
                 self.look_in_front();
             }
             Heard::Result => {
-                let mut program = self.program.borrow_mut();
-                for made in program.frames.take() {
+                let results = self.program.borrow().frames.take();
+                for made in results {
+                    let mut program = self.program.borrow_mut();
                     match made {
+                        Made::Carry(press, offer) => {
+                            // OLE dispatches window messages, including accessibility requests.
+                            drop(program);
+                            if press.carry(offer, self.quit).is_err() {
+                                self.program.borrow_mut().command(Command::Say(crate::words::gather_failed().into()));
+                            }
+                        }
                         Made::Dropped(Some((content, source))) => program.command(Command::AddContent(content, source)),
                         Made::Dropped(None) => program.command(Command::Say(crate::words::gather_failed().into())),
                         Made::Over(window, on) => {

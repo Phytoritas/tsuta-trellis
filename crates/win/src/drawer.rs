@@ -121,6 +121,15 @@ fn thumbnail(path: &Path, data: &WIN32_FIND_DATAW) -> Option<Arc<Picture>> {
 
 impl Thing {
     pub(crate) fn refresh(&mut self) {
+        // Drops used to record whichever app had focus at mouse-up. Repair
+        // those captions on reload, too. Private copies belong to their app.
+        if self.stamp.is_none()
+            && let Some(folder) = self.paths.first().and_then(|p| p.parent())
+        {
+            self.source = folder.to_string_lossy().into_owned();
+        } else if ["tsuta-win", "tsuta-win.exe", "Tsuta Win"].iter().any(|name| self.source.eq_ignore_ascii_case(name)) {
+            self.source.clear();
+        }
         self.missing = false;
         self.pictures.clear();
         for (i, path) in self.paths.iter().enumerate() {
@@ -170,8 +179,8 @@ impl Drawer {
     pub fn change(&mut self, home: &Path, command: Command) -> io::Result<Vec<Thing>> {
         let mut removed = Vec::new();
         match command {
-            Command::AddToDrawer(paths) => self.add_files(paths, String::new())?,
-            Command::AddContent(Content::Files(paths), source) => self.add_files(paths.to_vec(), source)?,
+            Command::AddToDrawer(paths) => self.add_files(paths)?,
+            Command::AddContent(Content::Files(paths), _) => self.add_files(paths.to_vec())?,
             Command::AddContent(content, source) => self.add_copy(home, content, source)?,
             Command::RemoveThing(id) => {
                 if let Some(at) = self.things.iter().position(|t| t.id == id) {
@@ -202,7 +211,7 @@ impl Drawer {
         }
     }
 
-    fn add_files(&mut self, paths: Vec<PathBuf>, source: String) -> io::Result<()> {
+    fn add_files(&mut self, paths: Vec<PathBuf>) -> io::Result<()> {
         let mut fresh = Vec::new();
         for path in paths {
             if !path.is_absolute() || path.file_name().is_none() {
@@ -223,14 +232,12 @@ impl Drawer {
             } else {
                 Kind::File
             };
-            let from =
-                if source.is_empty() { path.parent().unwrap_or(&path).to_string_lossy().into_owned() } else { source.clone() };
             let title = if grouped {
                 format!("{} {}", words::drawer_picture(), paths.len() + 1)
             } else {
                 path.file_name().unwrap_or_default().to_string_lossy().into_owned()
             };
-            let mut item = self.make(kind, title, from);
+            let mut item = self.make(kind, title, String::new());
             item.paths.push(path);
             if grouped {
                 item.paths.extend(paths.by_ref());
@@ -323,6 +330,27 @@ pub(crate) fn available(things: &[Thing]) -> io::Result<(Vec<PathBuf>, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_name_their_folders_and_only_private_copies_name_an_app() {
+        let home = std::env::temp_dir().join(format!("tsuta-drawer-origin-{}", std::process::id()));
+        fs::create_dir(&home).unwrap();
+        let paths = vec![home.join("one").join("leaf.txt"), home.join("two").join("leaf.png")];
+        let mut drawer = Drawer::default();
+        drawer.change(&home, Command::AddContent(Content::Files(paths.clone().into()), "tsuta-win".into())).unwrap();
+        for (item, path) in drawer.things.iter().zip(&paths) {
+            assert_eq!(item.source, path.parent().unwrap().to_string_lossy());
+        }
+        drawer.things[0].source = "tsuta-win".into();
+        for (text, app) in [("a", "Editor"), ("b", "Tsuta Win")] {
+            drawer.change(&home, Command::AddContent(Content::Text(text.into()), app.into())).unwrap();
+        }
+        drawer.change(&home, Command::RefreshDrawer).unwrap();
+        assert_eq!(drawer.things[0].source, home.join("one").to_string_lossy());
+        assert_eq!(drawer.things[2].source, "Editor");
+        assert!(drawer.things[3].source.is_empty());
+        fs::remove_dir_all(home).unwrap();
+    }
 
     #[test]
     fn a_group_can_be_collected_without_a_vanished_photo() {
