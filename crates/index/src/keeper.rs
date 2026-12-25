@@ -279,22 +279,39 @@ impl<'a> Keeper<'a> {
 
     fn folder(&mut self, source: usize, path: &[u16], listing: &Listing, alone: bool) {
         let mut pass = self.passes.get_mut(&source);
-        self.shelf.write(|index| {
-            let Some(folder) = find_folder(index, path) else {
-                return;
-            };
-            index.shut(folder, false);
-            if alone && let Some(pass) = &mut pass {
-                pass.looked.set(folder);
-            }
-            for (name, details) in listing.iter() {
-                let (id, _) =
-                    index.put(folder, name, details.folder, details.size, details.modified);
-                if let Some(pass) = &mut pass {
-                    pass.seen.set(id);
+        // Only the keeper writes. The folder number survives a reader's turn, even
+        // in a directory large enough to take many milliseconds in one go.
+        let mut items = listing.iter();
+        let mut folder = None;
+        loop {
+            let more = self.shelf.write(|index| {
+                if folder.is_none() {
+                    let Some(id) = find_folder(index, path) else {
+                        return false;
+                    };
+                    index.shut(id, false);
+                    if alone && let Some(pass) = &mut pass {
+                        pass.looked.set(id);
+                    }
+                    folder = Some(id);
                 }
+                let folder = folder.unwrap();
+                for _ in 0..256 {
+                    let Some((name, details)) = items.next() else {
+                        return false;
+                    };
+                    let (id, _) =
+                        index.put(folder, name, details.folder, details.size, details.modified);
+                    if let Some(pass) = &mut pass {
+                        pass.seen.set(id);
+                    }
+                }
+                true
+            });
+            if !more {
+                break;
             }
-        });
+        }
     }
 
     /// Removes what a source has not seen again.
@@ -530,7 +547,13 @@ impl<'a> Keeper<'a> {
             return;
         }
         // While everything is read for the first time, the file would claim to be complete.
-        if self.is_reading() && self.saved.is_none() {
+        if self.is_reading()
+            && self.saved.is_none()
+            && !self
+                .bookmarks
+                .iter()
+                .any(|(_, bytes)| bytes.starts_with(crate::journal::PARTIAL))
+        {
             return;
         }
         let result = self.shelf.read(|index| {

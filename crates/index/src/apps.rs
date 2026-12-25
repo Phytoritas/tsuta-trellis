@@ -87,13 +87,16 @@ impl Source for Apps {
                     let print = fingerprint();
                     if known.as_ref() != Some(&print) {
                         known = None;
-                        if let Some((apps, whole)) = read() {
+                        if let Some((apps, whole)) = read(&desk) {
                             desk.deliver(Delivery::Apps(PathBuf::from(APPS), apps));
                             if whole {
                                 desk.deliver(Delivery::Bookmark(print.clone()));
                                 known = Some(print);
                             }
                         }
+                    }
+                    if desk.closed() {
+                        return;
                     }
                     complete(&desk);
                 }
@@ -158,19 +161,25 @@ impl Drop for Apartment {
 }
 
 /// All apps, and whether none of them can be missing.
-fn read() -> Option<(Vec<App>, bool)> {
+fn read(desk: &Desk) -> Option<(Vec<App>, bool)> {
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
         .ok()
         .ok()?;
     let _apartment = Apartment;
     let mut apps = Found::default();
     // The folder of apps has the names in the language of Windows.
-    let complete = shell_apps(&mut apps).is_ok();
+    let complete = shell_apps(&mut apps, desk).is_ok();
+    if desk.closed() {
+        return None;
+    }
     let mut links = Vec::new();
     for menu in menus() {
         find_links(&menu, 0, &mut links);
     }
     for (link, _) in links {
+        if !desk.can_scan() {
+            return None;
+        }
         apps.add_link(&link);
     }
     (complete || !apps.list.is_empty()).then_some((apps.list, complete))
@@ -232,12 +241,15 @@ fn taken(text: PWSTR) -> OsString {
     }
 }
 
-fn shell_apps(apps: &mut Found) -> windows::core::Result<()> {
+fn shell_apps(apps: &mut Found, desk: &Desk) -> windows::core::Result<()> {
     unsafe {
         let folder: IShellItem =
             SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DONT_VERIFY, None)?;
         let items: IEnumShellItems = folder.BindToHandler(None, &BHID_EnumItems)?;
         loop {
+            if !desk.can_scan() {
+                return Err(windows::core::Error::empty());
+            }
             let mut next = [None];
             // The end of the list is a success that brings nothing.
             if items.Next(&mut next, None).is_err() {

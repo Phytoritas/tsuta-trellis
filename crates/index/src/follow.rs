@@ -125,7 +125,10 @@ impl Follower {
             }
         }
         let (was_lost, safe) = match desk.bookmark() {
-            Some(bookmark) if !desk.is_fresh() => journal::read(plan.number(), bookmark),
+            Some(bookmark) if !desk.is_fresh() => journal::read(
+                plan.number(),
+                bookmark.strip_prefix(journal::PARTIAL).unwrap_or(bookmark),
+            ),
             _ => (0, Vec::new()),
         };
         Follower {
@@ -151,7 +154,11 @@ impl Follower {
 
     pub fn follow(&mut self) {
         let _returns = Returns::new(&self.port);
-        self.recent.push_back((Instant::now(), self.marks()));
+        let marks = self.marks();
+        if self.desk.is_fresh() {
+            self.wanted.first = marks.clone();
+        }
+        self.recent.push_back((Instant::now(), marks));
         for root in 0..self.plan.roots.len() {
             self.begin(root);
         }
@@ -219,6 +226,9 @@ impl Follower {
                 }
             }
             Wake::Release(root) => self.release(root),
+            // A cancelled scan can only vouch for its own checkpoint. Leave the handle
+            // in place until shutdown so settle cannot advance the journal past it.
+            Wake::Done if self.desk.closed() => {}
             Wake::Done => {
                 if let Some(scan) = self.scan.take() {
                     let _ = scan.join();
@@ -321,6 +331,7 @@ impl Follower {
             }
         }
         self.known[number] = true;
+        self.wanted.gone.retain(|path| *path != root);
         // A root that was away may have become another one. Only at the start the journal can tell.
         if !self.begun && self.was_lost & bit(number) == 0 {
             self.catch_up(root);
@@ -580,9 +591,9 @@ impl Follower {
             return;
         }
         for number in std::mem::take(&mut self.forget) {
-            self.desk
-                .deliver(Delivery::Begin(vec![path_buf(&self.plan.roots[number])]));
-            self.desk.deliver(Delivery::End);
+            if !self.known[number] {
+                self.wanted.gone.push(self.plan.roots[number].clone());
+            }
         }
         // While changes still pour in, reading would have to be repeated.
         if self.wanted.is_empty() || self.gathered.due.is_some() {

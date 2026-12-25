@@ -16,6 +16,8 @@ use tsuta_ui::theme::Desk;
 /// The strips of a soft end and the height of each.
 const STRIPS: usize = 4;
 const STRIP: f32 = 5.0;
+/// A screen of recent rows plus the next and previous selection.
+const SPARES: usize = 14;
 /// Height of a soft end. What is chosen never rests in it.
 pub const EDGE: f32 = STRIPS as f32 * STRIP;
 
@@ -72,6 +74,8 @@ pub struct Band {
     ends: Vec<Strip>,
     bar: Layer,
     pub rows: BTreeMap<usize, (Layer, Face)>,
+    /// Recent pictures for rows that moved or return with Backspace.
+    spare: Vec<(Layer, Face)>,
 }
 
 impl Band {
@@ -94,7 +98,7 @@ impl Band {
         let ends = (0..2 * STRIPS).map(|index| strip(index % STRIPS, index < STRIPS)).collect();
         let bar = stage.plate(3.0, 28.0, 1.5, desk.ink_faint.fade(0.6));
         stage.above.add(&bar);
-        Band { middle, ends, bar, rows: BTreeMap::new() }
+        Band { middle, ends, bar, rows: BTreeMap::new(), spare: Vec::new() }
     }
 
     fn slices(&self) -> impl Iterator<Item = &Slice> {
@@ -149,36 +153,58 @@ impl Band {
     pub fn show(&mut self, list: &List, height: f32, (from, to): (f32, f32), face: impl Fn(usize) -> Face, cx: &mut Cx) {
         let (view, stage) = (cx.view, cx.stage);
         let seen = list.between(from, to + height);
-        let gone: Vec<usize> = self.rows.keys().copied().filter(|index| !seen.contains(index)).collect();
-        for index in seen {
-            let face = face(index);
+        let faces = seen.clone().map(face).collect::<Vec<_>>();
+        let gone: Vec<usize> = self
+            .rows
+            .iter()
+            .filter_map(|(&index, (_, before))| {
+                let now = index.checked_sub(seen.start).and_then(|at| faces.get(at));
+                (now != Some(before)).then_some(index)
+            })
+            .collect();
+        for index in gone {
+            self.forget(index);
+        }
+        for (index, face) in seen.zip(faces) {
             let place = Point { x: 0.0, y: cx.canvas.snap(list.span(index).0) };
-            if let Some((layer, before)) = self.rows.get_mut(&index)
-                && before.height == face.height
-            {
-                if *before != face {
-                    stage.paint_again(layer, cx.canvas, |canvas| paint_row(canvas, &face, &view));
-                    *before = face;
-                    self.ends.iter_mut().for_each(|end| end.forget(index));
-                }
+            if let Some((layer, _)) = self.rows.get(&index) {
                 put(layer, place, cx.now);
                 continue;
             }
-            self.forget(index);
-            let layer = stage.painted(cx.canvas, L.list, face.height, |canvas| paint_row(canvas, &face, &view));
+            let layer = if let Some(at) = self.spare.iter().position(|(_, known)| *known == face) {
+                self.spare.remove(at).0
+            } else {
+                stage.painted(cx.canvas, L.list, face.height, |canvas| paint_row(canvas, &face, &view))
+            };
             layer.move_to(place, Motion::AT_ONCE);
             self.middle.rows.add(&layer);
             self.rows.insert(index, (layer, face));
         }
-        gone.into_iter().for_each(|index| self.forget(index));
+        self.spare.drain(..self.spare.len().saturating_sub(SPARES));
         for end in &mut self.ends {
             end.show(list, from..to, &self.rows, cx);
         }
     }
 
+    /// When browsing stops long enough for a preview, prepare the two possible
+    /// single steps. Only visible rows need another ink colour.
+    pub fn prepare(&mut self, list: &List, at: usize, cx: &mut Cx) {
+        for index in [Some(at), list.step(at, -1), list.step(at, 1)].into_iter().flatten() {
+            let Some((_, shown)) = self.rows.get(&index) else { continue };
+            let face = Face { chosen: !shown.chosen, ..shown.clone() };
+            if self.spare.iter().any(|(_, known)| *known == face) {
+                continue;
+            }
+            let layer = cx.stage.painted(cx.canvas, L.list, face.height, |canvas| paint_row(canvas, &face, &cx.view));
+            self.spare.push((layer, face));
+        }
+        self.spare.drain(..self.spare.len().saturating_sub(SPARES));
+    }
+
     fn forget(&mut self, index: usize) {
-        if let Some((layer, _)) = self.rows.remove(&index) {
+        if let Some((layer, face)) = self.rows.remove(&index) {
             self.middle.rows.remove(&layer);
+            self.spare.push((layer, face));
         }
         self.ends.iter_mut().for_each(|end| end.forget(index));
     }

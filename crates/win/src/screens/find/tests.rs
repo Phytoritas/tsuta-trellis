@@ -203,3 +203,96 @@ fn the_chosen_row_never_rests_in_a_soft_end() {
         assert!(below >= EDGE - 0.5 || find.scroll == furthest && below >= 0.0, "{by} {below}");
     }
 }
+
+#[test]
+fn the_drawer_keeps_the_chosen_file_and_the_search_open() {
+    let _turn = words::speak(Language::Korean);
+    let mut desk = Desk::open();
+    desk.letters("지난주 온실 사진");
+    desk.settle();
+    desk.key(Key::Down, false);
+    assert_eq!(desk.key(Key::Letter('D'), true), Pressed::Done);
+    desk.settle();
+    let area = desk.shown.inside();
+    desk.shown.paint(&desk.state, &mut desk.canvas, area);
+    let button =
+        desk.shown.panel.names(&desk.shown.view(&desk.state)).into_iter().find(|named| named.name == "서랍에 담기").unwrap();
+    let at = button.area.center();
+    for pointer in [Pointer::Down(at, Button::Left, 1), Pointer::Up(at, Button::Left)] {
+        desk.shown.pointer(&desk.state, &mut desk.canvas, pointer, Mods::default());
+    }
+    desk.settle();
+    assert!(!desk.closed);
+    assert_eq!(desk.done.len(), 2);
+    assert!(desk.done.iter().all(|command| matches!(command, Command::AddToDrawer(files)
+        if files.len() == 1 && files[0].ends_with("익어 가는 화방.jpg"))));
+}
+
+#[test]
+fn all_four_file_actions_fit_beside_the_results() {
+    for language in [Language::English, Language::Korean] {
+        let _turn = words::speak(language);
+        let mut desk = Desk::open();
+        let area = desk.shown.inside();
+        desk.shown.paint(&desk.state, &mut desk.canvas, area);
+        let side = Places::of(area).side;
+        let buttons = desk.shown.panel.names(&desk.shown.view(&desk.state));
+        let actions: Vec<_> =
+            buttons.iter().filter(|item| matches!(item.role, Role::Button) && side.contains(item.area.center())).collect();
+        assert_eq!(actions.len(), 4);
+        for action in actions {
+            assert!(action.area.right() <= side.right(), "{}", action.name);
+        }
+    }
+}
+
+#[test]
+fn the_drawer_waits_for_a_new_question_and_ignores_non_files() {
+    let _turn = words::speak(Language::Korean);
+    let mut desk = Desk::open();
+    desk.letters("3840 / 2.4");
+    desk.key(Key::Letter('D'), true);
+    desk.settle();
+    assert!(desk.done.is_empty());
+    desk.letters(" + 2");
+    desk.key(Key::Escape, false);
+    desk.letters("온실");
+    desk.key(Key::Letter('D'), true);
+    desk.settle();
+    assert!(matches!(&desk.done[..], [Command::AddToDrawer(files)] if files[0].ends_with("온실")));
+    // Clearing the field must not put the stale, still visible result in the drawer.
+    desk.key(Key::Escape, false);
+    desk.key(Key::Letter('D'), true);
+    desk.settle();
+    assert!(matches!(&desk.done[1..], [Command::AddToDrawer(files)] if files[0].ends_with("토마토 안내서.docx")));
+}
+
+#[test]
+fn unchanged_rows_follow_a_new_answer_and_the_details_stay_put() {
+    let _turn = words::speak(Language::Korean);
+    let mut desk = Desk::open();
+    desk.letters("지난주 온실 사진");
+    desk.settle();
+    let mut find = Find { sent: "지난주 온실 사진".to_owned(), limit: FIRST, ..Find::default() };
+    let mut orders = Orders::default();
+    let view = desk.shown.view(&desk.state);
+    let mut cx = Cx { view, stage: &desk.shown.stage, canvas: &mut desk.canvas, orders: &mut orders };
+    find.layers(&mut cx);
+    assert!(find.layers.is_none());
+    let answer = desk.state.find.answer.clone().unwrap();
+    find.take(answer.clone(), &mut cx);
+    let row = find.layers.as_ref().unwrap().rows[&2].0.clone();
+    let places = Places::of(cx.area);
+    find.paint_side(cx.canvas, &places, cx.area, &cx.view);
+    cx.orders.paint = None;
+    let mut new = (*answer).clone();
+    new.hits.swap(1, 2);
+    new.hits[0].points += 1;
+    find.take(Arc::new(new), &mut cx);
+    assert!(find.layers.as_ref().unwrap().rows[&3].0.is_same(&row));
+    assert!(matches!(cx.orders.paint, Some(Paint::Only(parts)) if parts.all().iter().all(|area| !overlap(*area, places.side))));
+    cx.orders.paint = None;
+    find.changed(What::Files, &mut cx);
+    find.changed(What::Icons, &mut cx);
+    assert!(cx.orders.paint.is_none());
+}

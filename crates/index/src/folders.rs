@@ -21,7 +21,7 @@ use windows::{
 };
 
 pub struct Folders {
-    roots: Vec<Root>,
+    roots: Option<Vec<Root>>,
     rules: Rules,
 }
 
@@ -36,12 +36,18 @@ pub(crate) fn known_folder(id: &GUID) -> Option<PathBuf> {
 
 impl Folders {
     pub fn new(roots: Vec<Root>, rules: Rules) -> Folders {
-        Folders { roots, rules }
+        Folders {
+            roots: Some(roots),
+            rules,
+        }
     }
 
     /// Desktop, Documents, Downloads, Pictures, Videos, Music and the rest of the user folder.
     pub fn of_user() -> Folders {
-        Folders::new(Folders::user_roots(), Rules::default())
+        Folders {
+            roots: None,
+            rules: Rules::default(),
+        }
     }
 
     pub fn user_roots() -> Vec<Root> {
@@ -96,12 +102,12 @@ impl Source for Folders {
         let Ok(port) = Port::new() else { return };
         let bell = port.clone();
         desk.on_ring(move || bell.ring());
-        let roots = self
-            .roots
+        let places = self.roots.unwrap_or_else(Folders::user_roots);
+        let roots = places
             .iter()
             .map(|root| root.path.as_os_str().encode_wide().collect())
             .collect();
-        if desk.deliver(Delivery::Roots(self.roots)) {
+        if desk.deliver(Delivery::Roots(places)) {
             Follower::new(
                 Plan {
                     roots,

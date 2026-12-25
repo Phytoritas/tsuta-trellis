@@ -66,7 +66,16 @@ impl Find {
         let spans: Vec<_> = self.parts().iter().map(|part| part.span.clone()).collect();
         self.field.stops = stops(canvas, self.field.text(), &spans);
         self.field.follow_caret();
-        let chips = self.chips(canvas, places, desk.theme.dark);
+        let mut available = pane;
+        if self.building {
+            let status = either("첫 파일 목록을 만들고 있어요", "Building the first file list");
+            let style = parts::small(desk.theme.dark);
+            let width = canvas.width(status, style).ceil() + 2.0;
+            let area = Rect::new(pane.right() - L.left - width, pane.y + L.chips, width, L.chip);
+            available.w = area.x - L.chip_apart + L.side_right - pane.x;
+            canvas.text(status, area, style, desk.ink_soft);
+        }
+        let chips = self.chips(canvas, available, desk.theme.dark);
         let end = self.field.stops.last().map_or(0.0, |(_, x)| *x);
         if end <= self.field.area.w {
             let left = self.field.area.x;
@@ -101,7 +110,7 @@ impl Find {
             parts::sign(canvas, Icon::Close, cut.centered(L.chip_close, L.chip_close), ink);
             self.paint_focus(canvas, Spot::Cut(index), cut, L.chip_radius - CUT_EDGE + 1.0, view);
         }
-        if chips.is_empty() {
+        if chips.is_empty() && !self.building {
             let line = Rect { y: pane.y + L.chips - 12.0, h: L.chip, ..self.field.area };
             canvas.text(&advice(view.state, self.field.text()), line, parts::body(desk.theme.dark), desk.ink_soft);
         }
@@ -144,9 +153,9 @@ impl Find {
         });
     }
 
-    fn chips(&self, canvas: &mut Canvas, places: &Places, dark: bool) -> Vec<Chip> {
+    fn chips(&self, canvas: &mut Canvas, pane: Rect, dark: bool) -> Vec<Chip> {
         const AROUND: f32 = L.chip_pad + L.chip_icon + SIGN_GAP + CUT_GAP + L.chip_cut + CUT_EDGE;
-        let (pane, gap, style) = (places.pane, L.chip_apart, flat(parts::body(dark)));
+        let (gap, style) = (L.chip_apart, flat(parts::body(dark)));
         let known = self.parts();
         let widths: Vec<f32> = self.labels().iter().map(|label| AROUND + canvas.width(label, style).ceil() + 1.0).collect();
         let room = pane.w - L.chip_left - L.side_right - gap * known.len().saturating_sub(1) as f32;

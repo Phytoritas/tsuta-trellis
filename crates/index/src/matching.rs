@@ -122,6 +122,17 @@ impl Word {
         }
     }
 
+    /// A single literal has no pair mask, alternative spelling or gap to try.
+    pub fn literal(&self) -> Option<u8> {
+        let [pattern] = self.patterns.as_slice() else {
+            return None;
+        };
+        let [key] = pattern.keys.as_slice() else {
+            return None;
+        };
+        (pattern.minus == 0 && pattern.units.is_empty()).then_some(*key)
+    }
+
     /// Whether the name can contain the word at all.
     #[inline]
     pub fn possible(&self, signature: u64) -> bool {
@@ -263,6 +274,24 @@ impl<'a> Name<'a> {
     fn places(self, from: usize, key: u8) -> u32 {
         let within = (1u32 << (self.length - from).min(16)) - 1;
         self.sixteen(from).places(key) & within
+    }
+
+    /// All occurrences in one mask per sixteen keys. The same early stop as plain.
+    #[inline]
+    pub fn literal_score(self, key: u8) -> u32 {
+        let mut best = 0;
+        for from in (0..self.length).step_by(16) {
+            let mut places = self.places(from, key);
+            while places != 0 {
+                let at = from + places.trailing_zeros() as usize;
+                best = best.max(points(self, at, at + 1));
+                if best >= START {
+                    return best;
+                }
+                places &= places - 1;
+            }
+        }
+        best
     }
 
     /// The first place of the word at or behind a place.

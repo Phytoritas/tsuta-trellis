@@ -813,3 +813,148 @@ fn only_the_newest_question_is_answered() {
     let after = ask("a.txt".to_owned());
     assert_eq!(after, before + 3);
 }
+
+#[test]
+fn a_closed_first_pass_resumes_only_roots_that_finished() {
+    use crate::{
+        folders::Plan,
+        journal,
+        keeper::{Keeper, Shelf},
+        scan::Job,
+    };
+    use std::os::windows::ffi::OsStrExt;
+
+    let folder = Folder::new("first-pass");
+    let file = folder.path().join("index");
+    let roots: Vec<_> = (0..8)
+        .map(|n| {
+            let root = folder.path().join(format!("field{n}"));
+            write(root.join("tomato.txt"));
+            Root::new(root, &[], 0)
+        })
+        .collect();
+    let plan = Plan {
+        roots: roots
+            .iter()
+            .map(|root| root.path.as_os_str().encode_wide().collect())
+            .collect(),
+        rules: Rules::default(),
+    };
+    let marks: Vec<_> = journal::drive_of(&plan.roots[0])
+        .and_then(|drive| journal::now(&drive))
+        .into_iter()
+        .collect();
+    let number = plan.number();
+    let usable = !marks.is_empty() && plan.roots.iter().all(|root| journal::is_direct(root));
+    let job = Job {
+        whole: plan.roots.clone(),
+        first: marks,
+        ..Job::default()
+    };
+
+    // A rendezvous stops each of the four readers at its next directory.
+    let (keeper, messages) = sync_channel(0);
+    let signals = Arc::new(Signals::default());
+    let desk = Desk {
+        source: 0,
+        signals: signals.clone(),
+        keeper,
+        fresh: true,
+        bookmark: None,
+    };
+    let source = std::thread::spawn(move || job.run(&plan, &desk));
+    let mut done = 0u64;
+    {
+        let shelf = Shelf::new(Index::new());
+        let mut keeper = Keeper::new(&shelf, file.clone(), 1, saved::load(&file));
+        keeper.take(0, Delivery::Roots(roots.clone()));
+        while let Ok(Message::From(_, delivery)) = messages.recv_timeout(Duration::from_secs(20)) {
+            if let Delivery::Folder(ref path, _) = delivery {
+                signals.close();
+                done |= 1 << roots.iter().position(|root| root.path == *path).unwrap();
+            }
+            assert!(!matches!(delivery, Delivery::End));
+            keeper.take(0, delivery);
+        }
+        source.join().unwrap();
+        keeper.save_if_changed();
+    }
+    assert!((1..8).contains(&done.count_ones()));
+    if usable {
+        let loaded = saved::load(&file);
+        let partial = loaded.bookmarks[0]
+            .1
+            .strip_prefix(journal::PARTIAL)
+            .unwrap();
+        let (lost, marks) = journal::read(number, partial);
+        assert!(!marks.is_empty());
+        assert_eq!(lost, !done);
+    } else {
+        assert!(!file.exists());
+    }
+
+    // One completed root changed between sessions. Both its additions and
+    // removals, and all the folders not reached on the first pass, must appear.
+    let change = &roots[done.trailing_zeros() as usize].path;
+    fs::remove_file(change.join("tomato.txt")).unwrap();
+    write(change.join("later").join("cucumber.txt"));
+    let (send, events) = channel();
+    let source = Folders::new(roots, Rules::default());
+    let finder = Finder::start(
+        &file,
+        vec![Box::new(source)],
+        Commands::default(),
+        move |event| {
+            let _ = send.send(event);
+        },
+    )
+    .unwrap();
+    let watched = Watched { finder, events };
+    watched.settled();
+    let answer = watched.answer("tomato");
+    assert!(!answer.building());
+    assert_eq!(answer.total, 7);
+    assert_eq!(watched.answer("cucumber").total, 1);
+}
+
+#[test]
+fn an_answer_can_pause_the_first_scan_and_still_be_refreshed() {
+    struct Waiting(Receiver<()>);
+    impl Source for Waiting {
+        fn run(self: Box<Self>, desk: Desk) {
+            desk.deliver(Delivery::Roots(Vec::new()));
+            desk.deliver(Delivery::Begin(Vec::new()));
+            self.0.recv().unwrap();
+            if desk.can_scan() {
+                desk.deliver(Delivery::End);
+            }
+        }
+    }
+    let folder = Folder::new("wait");
+    let (send, events) = channel();
+    let (resume, wait) = channel();
+    let finder = Finder::start(
+        &folder.path().join("index"),
+        vec![Box::new(Waiting(wait))],
+        Commands::default(),
+        move |event| {
+            let _ = send.send(event);
+        },
+    )
+    .unwrap();
+    let watched = Watched { finder, events };
+    while !matches!(
+        watched
+            .events
+            .recv_timeout(Duration::from_secs(20))
+            .unwrap(),
+        Event::State(_)
+    ) {}
+    let answer = watched.answer("tomato");
+    assert!(answer.building());
+    answer.interacting();
+    resume.send(()).unwrap();
+    assert_eq!(watched.answer("tomato").total, 0);
+    watched.settled();
+    assert!(!answer.building());
+}

@@ -182,7 +182,7 @@ const L: Layout = Layout {
     button: BUTTON_HEIGHT,
     button_above: 9.0,
     button_radius: BUTTON_RADIUS,
-    button_pad: 13.0,
+    button_pad: 10.0,
     button_text: 13.0,
     foot: 36.0,
     tip: 28.0,
@@ -222,6 +222,7 @@ enum Act {
     /// The folder of a file, or another window of a program.
     Beside,
     CopyPath,
+    Drawer,
 }
 
 /// Where everything is.
@@ -268,6 +269,7 @@ pub struct Find {
     limit: usize,
     known: usize,
     reading: bool,
+    building: bool,
     list: List,
     at: usize,
     /// The user went to a row, so it stays when the list grows.
@@ -293,7 +295,7 @@ pub struct Find {
     /// What the side was painted with.
     seen: side::Content,
     /// The chosen window as it is right now, drawn by Windows.
-    live: Option<Thumbnail>,
+    live: Option<(tsuta_shell::WindowId, Thumbnail)>,
     layers: Option<Band>,
     later: Later,
     clicks: u32,
@@ -356,21 +358,27 @@ impl Find {
 
     fn take(&mut self, answer: Arc<Answer>, cx: &mut Cx) {
         let same = self.answer.is_some() && self.answered == self.sent;
+        let entries = answer.entries;
+        if self.answer.is_none() {
+            // The examples arrive with the first rows, after the field can take input.
+            cx.orders.repaint_area(Places::of(cx.area).foot.inset(-L.left, -4.0));
+        }
+        if self.known != entries && self.sent.is_empty() {
+            cx.orders.repaint_area(Places::of(cx.area).line());
+        }
         let says = |known: &Answer| {
             (known.total, known.kinds) == (answer.total, answer.kinds) && known.line == answer.line && known.hits == answer.hits
         };
-        let reading = std::mem::replace(&mut self.reading, cx.state.find.reading);
+
         if same && self.answer.as_deref().is_some_and(says) {
             // Nothing new, as usual when the screen is opened again. Only the number of files may be another one.
-            (self.answer, self.known) = (Some(answer), cx.state.find.known);
-            if reading || self.reading {
-                cx.orders.repaint();
-            }
+            (self.answer, self.known) = (Some(answer), entries);
+
             return self.go_on(cx);
         }
         let path = self.hit().map(|hit| hit.path.clone());
         let row = self.row().cloned();
-        (self.answer, self.answered, self.known) = (Some(answer), self.sent.clone(), cx.state.find.known);
+        (self.answer, self.answered, self.known) = (Some(answer), self.sent.clone(), entries);
         self.make_list(cx);
         let mut at = None;
         if same && self.moved {
@@ -389,7 +397,7 @@ impl Find {
         }
         self.later.line = None;
         self.settle_list(cx);
-        cx.orders.repaint();
+        cx.orders.repaint_area(Places::of(cx.area).line());
         self.go_on(cx);
     }
 
@@ -400,6 +408,9 @@ impl Find {
 
     /// After the list became another one.
     fn settle_list(&mut self, cx: &mut Cx) {
+        if self.layers.is_none() && !self.list.rows.is_empty() {
+            self.layers = Some(Band::new(Places::of(cx.area).list, cx));
+        }
         self.scroll_to(self.scroll, Motion::AT_ONCE, cx);
         self.show_chosen(Motion::AT_ONCE, cx);
         self.point_at_row(None, cx.now);
@@ -524,6 +535,7 @@ impl Find {
         if index == self.at {
             return;
         }
+        self.interacting();
         (self.at, self.moved) = (index, true);
         self.show_chosen(Motion::new(110, Curve::SETTLE), cx);
         let (top, height) = self.list.span(index);
@@ -538,7 +550,12 @@ impl Find {
             self.scroll_to(to, Motion::new(150, Curve::SETTLE), cx);
         }
         self.look_at_chosen(cx);
-        cx.orders.repaint_area(Places::of(cx.area).side.inset(-4.0, -4.0));
+    }
+
+    fn interacting(&self) {
+        if let Some(answer) = &self.answer {
+            answer.interacting();
+        }
     }
 
     fn step(&mut self, by: isize, cx: &mut Cx) {
@@ -549,13 +566,17 @@ impl Find {
 
     /// Asks for the content of the chosen file, or shows the chosen window.
     fn look_at_chosen(&mut self, cx: &mut Cx) {
-        self.live = None;
+        let mut live = None;
         if let Some(Row::Window { app, id }) = self.row() {
             let open = cx.state.app(app).and_then(|app| app.windows.iter().find(|open| open.id == *id));
             if cx.window.0 != 0 && open.is_some_and(|open| !open.minimized) {
-                self.live = side::living(*id, Places::of(cx.area).side, cx);
+                live = Some(*id);
             }
         }
+        if self.live.as_ref().map(|(id, _)| *id) != live {
+            self.live = live.and_then(|id| side::living(id, Places::of(cx.area).side, cx).map(|picture| (id, picture)));
+        }
+        self.update_side(cx);
         let wanted = self.hit().filter(|hit| hit.kind != Kind::App).map(|hit| &hit.path);
         if wanted != self.preview.as_ref() {
             let time = cx.now + CALM;
@@ -591,8 +612,9 @@ impl Find {
                 Some(hit) if hit.kind == Kind::App => one(open),
                 _ => vec![
                     (Act::Open, open, "Enter"),
-                    (Act::Beside, either("폴더 열기", "Open folder"), "Ctrl Enter"),
-                    (Act::CopyPath, either("경로 복사", "Copy path"), "Ctrl C"),
+                    (Act::Beside, either("폴더 열기", "Open folder"), either("Ctrl Enter", "")),
+                    (Act::Drawer, either("서랍에 담기", "Add to drawer"), "Ctrl+D"),
+                    (Act::CopyPath, either("경로 복사", "Copy path"), ""),
                 ],
             },
             Row::Window { .. } => vec![
@@ -622,7 +644,7 @@ impl Find {
                 // The letter comes back as a finished one, like after any other key.
                 finish_letter(cx);
             }
-        } else if self.is_current() || self.sent.is_empty() && self.field.text().is_empty() {
+        } else if self.is_current() || (act != Act::Drawer && self.sent.is_empty() && self.field.text().is_empty()) {
             self.carry_out(act, cx);
         } else {
             self.after = Some(act);
@@ -639,6 +661,7 @@ impl Find {
                 match act {
                     Act::Open => send(Command::OpenHit(path)),
                     Act::Beside if kind != Kind::App => send(Command::OpenFolderOf(path)),
+                    Act::Drawer if kind != Kind::App => return send(Command::AddToDrawer(vec![path])),
                     Act::CopyPath if kind != Kind::App => {
                         send(Command::CopyText(path.to_string_lossy().into_owned()));
                         return send(Command::Say(either("경로를 복사했어요", "Path copied").to_owned()));
@@ -748,6 +771,7 @@ impl Find {
 
     fn drag_bar(&mut self, y: f32, cx: &mut Cx) {
         let Some(held) = self.held else { return };
+        self.interacting();
         let places = Places::of(cx.area);
         let bar = Self::bar(&places, self.list.height(), self.scroll);
         let way = (places.list.h - L.list_end - bar.h).max(1.0);
@@ -840,21 +864,30 @@ impl Panel for Find {
     }
 
     fn layers(&mut self, cx: &mut Cx) {
-        let (view, stage, places) = (cx.view, cx.stage, Places::of(cx.area));
+        let (view, stage) = (cx.view, cx.stage);
         let ground = stage.painted(cx.canvas, view.area.w, view.area.h, |canvas| parts::floating(canvas, &view));
         stage.below.add(&ground);
-        self.layers = Some(Band::new(places.list, cx));
-        self.scroll_to(self.scroll, Motion::AT_ONCE, cx);
-        self.show_chosen(Motion::AT_ONCE, cx);
+        self.layers = None;
+        self.live = None;
+        self.thumbnails.clear();
+        self.preview = None;
+        self.icons = Icons::default();
+        if !self.list.rows.is_empty() {
+            self.settle_list(cx);
+        }
     }
 
     fn opened(&mut self, cx: &mut Cx) {
         let known = self.answer.take().filter(|_| self.answered.is_empty());
         let (icons, layers, reach) = (std::mem::take(&mut self.icons), self.layers.take(), self.reach);
         *self = Find { answer: known, icons, layers, reach, limit: FIRST, ..Find::default() };
-        self.make_list(cx);
-        self.at = self.list.first(0).unwrap_or(0);
-        self.settle_list(cx);
+        self.reading = cx.state.find.reading;
+        self.building = self.reading && cx.state.find.answer.as_deref().is_some_and(Answer::building);
+        if self.answer.is_some() || self.layers.is_some() {
+            self.make_list(cx);
+            self.at = self.list.first(0).unwrap_or(0);
+            self.settle_list(cx);
+        }
         self.ask(cx);
         parts::appear(cx.stage);
         cx.orders.repaint();
@@ -872,9 +905,9 @@ impl Panel for Find {
             self.paint_line(canvas, &places, view);
         }
         if overlap(area, places.side.inset(-4.0, -4.0)) {
-            self.paint_side(canvas, &places, view);
+            self.paint_side(canvas, &places, area, view);
         }
-        if overlap(area, places.foot.inset(-L.left, 0.0)) {
+        if self.answer.is_some() && overlap(area, places.foot.inset(-L.left, 0.0)) {
             self.paint_foot(canvas, &places, view);
         }
     }
@@ -918,6 +951,7 @@ impl Panel for Find {
                 }
             }
             Pointer::Wheel(_, notches) => {
+                self.interacting();
                 // A wheel comes in steps that want to be smoothed, a touch pad is smooth already.
                 let motion = if notches.abs() < 0.9 { Motion::new(60, Curve::STEADY) } else { Motion::new(170, Curve::SETTLE) };
                 self.scroll_to(self.scroll - notches * (L.row + L.row_apart) * 2.0, motion, cx);
@@ -941,6 +975,7 @@ impl Panel for Find {
                     self.press(spot, 1, cx);
                 }
             }
+            Key::Letter('D') if mods.ctrl && !mods.shift && !mods.alt => self.act(Act::Drawer, cx),
             Key::Letter('C') if mods.ctrl && self.field.selected().is_empty() && self.hit().is_some() => {
                 self.act(Act::CopyPath, cx)
             }
@@ -963,7 +998,9 @@ impl Panel for Find {
     }
 
     fn edited(&mut self, cx: &mut Cx) {
-        self.focus = None;
+        if self.focus.is_some() {
+            self.mark(self.over, None, cx);
+        }
         if self.field.text() == self.sent {
             // The caret moved, or a letter was finished as it was.
             cx.orders.repaint_area(Places::of(cx.area).line());
@@ -973,6 +1010,7 @@ impl Panel for Find {
             self.after = None;
         }
         self.limit = FIRST;
+        self.interacting();
         self.ask(cx);
         self.later.line = Some(cx.now + TOGETHER);
         cx.wake_in(TOGETHER);
@@ -984,25 +1022,34 @@ impl Panel for Find {
                 let find = &cx.state.find;
                 let new = find.answer.as_ref().filter(|answer| answer.id == find.asked);
                 let new = new.filter(|answer| self.answer.as_ref().is_none_or(|known| !Arc::ptr_eq(known, answer)));
+                let finished = self.reading && !find.reading;
+                let building = find.reading && find.answer.as_deref().is_some_and(Answer::building);
+                if self.building != building || self.reading != find.reading {
+                    self.building = building;
+                    self.reading = find.reading;
+                    cx.orders.repaint_area(Places::of(cx.area).line());
+                    if self.is_current() && self.list.rows.iter().any(|row| matches!(row, Row::Nothing(..))) {
+                        self.make_list(cx);
+                        self.show_rows(cx);
+                    }
+                }
                 if let Some(answer) = new.cloned() {
                     self.take(answer, cx);
-                } else if find.known != self.known && self.later.again.is_none() {
+                }
+                if (finished || find.known > self.known || (new.is_none() && find.known != self.known))
+                    && self.later.again.is_none()
+                {
                     // More files are known by now, so the same question may have a better answer.
                     let time = cx.now + AGAIN;
                     self.later.again = Some(time);
                     cx.orders.wake_at(time);
                 }
             }
-            What::Files => {
+            What::Files | What::Icons => {
                 self.show_rows(cx);
-                if self.content(cx.state, cx.scale) != self.seen {
-                    cx.orders.repaint_area(Places::of(cx.area).side);
-                }
+                self.update_side(cx);
             }
-            What::Icons => {
-                self.show_rows(cx);
-                cx.orders.repaint_area(Places::of(cx.area).side);
-            }
+            What::Notes if matches!(self.row(), Some(Row::Plan)) => self.update_side(cx),
             What::Windows => {
                 let shows = self.list.rows.iter().any(|row| matches!(row, Row::Window { .. }));
                 if shows || self.sent.is_empty() {
@@ -1011,7 +1058,6 @@ impl Panel for Find {
                     let same = self.list.rows.iter().position(|known| Some(known) == row.as_ref());
                     self.at = same.or(self.list.first(0)).unwrap_or(0);
                     self.settle_list(cx);
-                    cx.orders.repaint_area(Places::of(cx.area).side);
                 }
             }
             What::Settings => cx.orders.repaint(),
@@ -1027,6 +1073,11 @@ impl Panel for Find {
         }
         if due(&mut self.later.preview) {
             self.ask_for_preview(cx);
+            if self.is_current()
+                && let Some(band) = &mut self.layers
+            {
+                band.prepare(&self.list, self.at, cx);
+            }
         }
         if due(&mut self.later.again) {
             self.known = cx.state.find.known;
@@ -1043,7 +1094,7 @@ impl Panel for Find {
         if let Ok(read) = result.downcast::<icons::Read>() {
             self.icons.take(*read);
             self.show_rows(cx);
-            cx.orders.repaint_area(Places::of(cx.area).side);
+            self.update_side(cx);
         }
     }
 

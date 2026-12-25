@@ -139,6 +139,8 @@ pub(crate) struct Search {
     carried: Vec<u16>,
     /// Comes with the first index that is large enough to share.
     crew: Option<Crew>,
+    #[cfg(test)]
+    reference: bool,
 }
 
 impl Search {
@@ -153,7 +155,7 @@ impl Search {
     ) -> Option<Found> {
         if self.crew.is_none() && index.len() > SHARED {
             let cores = std::thread::available_parallelism().map_or(1, usize::from);
-            self.crew = Some(Crew::new((cores / 2).clamp(1, 4) - 1));
+            self.crew = Some(Crew::new((cores / 2).clamp(1, 8) - 1));
         }
         self.prepare(question, now);
         self.carry(index, near, question);
@@ -286,6 +288,36 @@ impl Search {
     }
 
     fn look(&self, index: &Index, range: Range<usize>, part: &mut Part) {
+        // A one-key question has to visit every name, including on the first keystroke.
+        // With no other filters, the other tests in judge are already known.
+        #[cfg(test)]
+        let original = self.reference;
+        #[cfg(not(test))]
+        let original = false;
+        if !original
+            && self.carried.is_empty()
+            && self.kinds == ALL
+            && self.time.is_none()
+            && let [word] = &self.words[..]
+            && let Some(key) = word.literal()
+        {
+            for id in range {
+                let kind = index.kind_number(id);
+                if !index.exists(id as u32) {
+                    continue;
+                }
+                let fit = index.name(id).literal_score(key);
+                if fit != 0 {
+                    let points = self.weigh(index, id, kind, index.parent[id], 0, fit);
+                    part.add(
+                        self.limit,
+                        (points, index.time[id], Reverse(id as u32)),
+                        kind,
+                    );
+                }
+            }
+            return;
+        }
         let fits = |id: usize| self.kinds_shown >> index.kind_number(id) & 1 == 1;
         let bits = &index.bits[..];
         let judge = |id: usize| self.judge(index, id, part);
@@ -473,5 +505,82 @@ impl Index {
             modified: i64::from(self.time[at]),
             points,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Ask, Commands, finder::answer, local_now};
+
+    #[test]
+    fn hundreds_of_lines_keep_the_same_answers_and_order() {
+        let mut index = Index::new();
+        let wide = |name: &str| name.encode_utf16().collect::<Vec<_>>();
+        let root = index.put_root(&["문서", "Documents"], &wide(r"C:\Docs"), 0);
+        let folders = [
+            "온실", "실험 1", "Photos", "자료", "한글", "a", "archive", "x",
+        ];
+        let names = [
+            "가나다",
+            "a",
+            "A.b",
+            "a-apple",
+            "x",
+            "zzA",
+            "토마토",
+            "ㅅㅈ",
+            "열매 사진",
+            "2026",
+            "끝",
+            "abc",
+            "가을",
+            "α",
+        ];
+        for folder in folders {
+            let parent = index.put(root, &wide(folder), true, 0, 1).0;
+            for name in names {
+                for suffix in ["", ".jpg", ".docx", " 2026.txt", " A.b.c"] {
+                    index.put(parent, &wide(&format!("{name}{suffix}")), false, 100, 1);
+                }
+            }
+        }
+        index.put_app(root, &["a", "알파", "app"], &wide("open"));
+        let removed = index.put(root, &wide("deleted Apple"), false, 1, 1).0;
+        index.remove(removed);
+        let mut before = Search {
+            reference: true,
+            ..Search::default()
+        };
+        let mut after = Search::default();
+        let commands = Commands::default();
+        let mut samples = vec![
+            "".to_owned(),
+            "지난주 온실 사진".into(),
+            "오늘".into(),
+            "3840 / 2.4".into(),
+        ];
+        let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ㄱㄴㄷㅅㅈㅌㅎㅏㅑㅗㅜ.-_";
+        for letter in letters.chars() {
+            for other in ["", " 사진", " 온실", " 문서", "x", "ㅅ"] {
+                samples.push(format!("{letter}{other}"));
+            }
+        }
+        for (number, text) in samples.iter().enumerate() {
+            let ask = Ask {
+                text: text.clone(),
+                now: local_now(),
+                near: None,
+                limit: [1, 7, 60][number % 3],
+            };
+            let old = answer(&index, &mut before, &commands, &ask, &|| true).unwrap();
+            let new = answer(&index, &mut after, &commands, &ask, &|| true).unwrap();
+            assert_eq!(
+                (new.line, new.total, new.kinds, new.hits),
+                (old.line, old.total, old.kinds, old.hits),
+                "{text}"
+            );
+        }
+        assert!(samples.len() > 400);
     }
 }
