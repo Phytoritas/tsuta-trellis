@@ -2,16 +2,17 @@
 //! UI Automation, their pictures are cut out of what it draws, and a press goes the same way back. Nothing of the
 //! taskbar is changed for that.
 //!
-//! The Explorer would tell about every change, but also about those of hidden icons, and some programs change their
-//! words thirty times a second. So nothing listens. The icons are read when somebody looks at the bar, when programs
-//! came or went, and otherwise rarely.
+//! Adding an icon or the arrow for hidden icons changes the size of the notification area.
+//! Check its window before asking Explorer for the buttons. Their names and pictures can
+//! change many times per second, so refresh those on attention and program changes.
 
 mod pictures;
 
 use crate::counts::{Woke, woke};
-use crate::pump::{Ear, Listener, Pump};
+use crate::pump::{Ear, Listener, Pump, lock};
 use crate::{Event, Picture, Rect, Sink, Trouble};
 use pictures::{Print, cut_out};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, SAFEARRAY};
@@ -54,19 +55,59 @@ pub enum TrayWish {
     Hidden,
     /// Reads them again, because somebody looks or a program came or went.
     Look,
-    /// Some time has passed. Reads them again, but less often while that is in vain.
+    /// Read again if the notification area changed, or if Explorer was unavailable.
     Check,
 }
 
-pub struct Tray(Pump<Keeper>);
+/// The cheap check runs at the caller's usual interval. There is no posted job
+/// and no UI Automation call when the tray stays as it was.
+#[derive(Default)]
+enum Next {
+    #[default]
+    Waiting,
+    Retry(Instant),
+    Moved(isize, Rect),
+}
+
+fn bounds(window: isize) -> Option<Rect> {
+    // The tray pump and the caller can have different DPI awareness.
+    let _pixels = crate::monitors::TruePixels::new();
+    let mut area = RECT::default();
+    unsafe { GetWindowRect(HWND(window as *mut _), &mut area) }.ok()?;
+    let area = Rect::from(area);
+    (!area.is_empty()).then_some(area)
+}
+
+impl Next {
+    fn changed(&mut self, now: Instant, area: impl FnOnce(isize) -> Option<Rect>) -> bool {
+        let changed = match *self {
+            Next::Waiting => false,
+            Next::Retry(due) => now >= due,
+            Next::Moved(window, before) => area(window) != Some(before),
+        };
+        if changed {
+            *self = Next::Waiting;
+        }
+        changed
+    }
+}
+
+type Check = Arc<Mutex<Next>>;
+
+pub struct Tray(Pump<Keeper>, Check);
 
 impl Tray {
     pub(crate) fn start(sink: Sink, trouble: Trouble) -> std::io::Result<Tray> {
-        let make = move |window| Keeper::new(window, sink);
-        Pump::start("tray", Ear::Broadcasts, make, trouble).map(Tray)
+        let check = Check::default();
+        let shared = check.clone();
+        let make = move |window| Keeper::new(window, sink, shared);
+        Pump::start("tray", Ear::Broadcasts, make, trouble).map(|pump| Tray(pump, check))
     }
 
     pub fn wish(&self, wish: TrayWish) {
+        if wish == TrayWish::Check && !lock(&self.1).changed(Instant::now(), bounds) {
+            return;
+        }
         self.0.run(move |keeper| keeper.carry_out(&wish));
     }
 }
@@ -90,6 +131,7 @@ struct Keeper {
     request: IUIAutomationCacheRequest,
     either: IUIAutomationCondition,
     taskbar: HWND,
+    check: Check,
     /// The part of the taskbar with the icons. Searching all of it takes eight times as long.
     home: Option<IUIAutomationElement>,
     known: Vec<Known>,
@@ -107,7 +149,7 @@ struct Known {
 }
 
 impl Keeper {
-    fn new(window: HWND, sink: Sink) -> Result<Keeper> {
+    fn new(window: HWND, sink: Sink, check: Check) -> Result<Keeper> {
         let (automation, request, either) = unsafe {
             let automation: IUIAutomation =
                 CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
@@ -133,6 +175,7 @@ impl Keeper {
             request,
             either,
             taskbar: HWND::default(),
+            check,
             home: None,
             known: Vec::new(),
             arrow: None,
@@ -156,11 +199,20 @@ impl Keeper {
 
     fn read(&mut self) {
         woke(Woke::Tray);
+        // Sample before the read so a concurrent change is noticed next time.
+        let frame = unsafe { FindWindowExW(Some(self.taskbar), None, w!("TrayNotifyWnd"), None) }
+            .ok()
+            .and_then(|window| {
+                let handle = window.0 as isize;
+                bounds(handle).map(|area| Next::Moved(handle, area))
+            });
         self.read_at = Some(Instant::now());
         let old: Vec<_> = self.known.iter().map(|known| known.print).collect();
         // While the Explorer starts there is nothing to read. It tells when it is done.
-        if self.find().is_err() {
+        let found = self.find().is_ok();
+        if !found {
             (self.known, self.arrow) = (Vec::new(), None);
+            self.home = None;
         }
         let same = self.known.iter().map(|known| known.print).eq(old);
         self.between = if same {
@@ -168,6 +220,9 @@ impl Keeper {
         } else {
             BETWEEN.0
         };
+        *lock(&self.check) = frame
+            .filter(|_| found && self.home.is_some())
+            .unwrap_or_else(|| Next::Retry(Instant::now() + self.between));
         let state = TrayState {
             icons: self.known.iter().map(|known| known.icon.clone()).collect(),
             hidden: self.arrow.is_some(),
@@ -296,24 +351,30 @@ impl Keeper {
             let pattern = button.GetCurrentPattern(UIA_InvokePatternId)?;
             pattern.cast::<IUIAutomationInvokePattern>()?.Invoke()
         };
-        // The program may want to come to the front, and we have that right from the press of the user.
+        match wish {
+            TrayWish::Check => {
+                // The overflow arrow can appear alongside the previous group
+                // of icons. Search the taskbar again after a layout change.
+                self.home = None;
+                self.read();
+                return;
+            }
+            TrayWish::Look => {
+                if self.read_at.is_none_or(|before| before.elapsed() > OLD) {
+                    self.read();
+                }
+                return;
+            }
+            _ => {}
+        }
+        // Only a press gives another program the right to come to the front.
         let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
         let done = match wish {
             TrayWish::Press(id) => button(self, id).as_ref().map(press),
             TrayWish::Menu(id) => button(self, id)
                 .map(|button| unsafe { button.cast::<IUIAutomationElement3>()?.ShowContextMenu() }),
             TrayWish::Hidden => self.arrow.as_ref().map(press),
-            TrayWish::Look | TrayWish::Check => {
-                let enough = if *wish == TrayWish::Look {
-                    OLD
-                } else {
-                    self.between
-                };
-                if self.read_at.is_none_or(|before| before.elapsed() > enough) {
-                    self.read();
-                }
-                return;
-            }
+            TrayWish::Look | TrayWish::Check => unreachable!(),
         };
         match done {
             Some(Ok(())) => self.read_after(ANSWER),
@@ -357,5 +418,27 @@ unsafe fn id_of(button: &IUIAutomationElement) -> Result<String> {
         });
         let _ = SafeArrayDestroy(list);
         read
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_only_on_a_changed_tray_or_a_failed_read() {
+        let now = Instant::now();
+        let icons = Rect::new(500, 0, 100, 32);
+        let with_arrow = Rect::new(468, 0, 132, 32);
+        let mut check = Next::Moved(1, icons);
+        assert!(!check.changed(now + BETWEEN.1, |_| Some(icons)));
+        assert!(check.changed(now, |_| Some(with_arrow)));
+        assert!(!check.changed(now, |_| Some(with_arrow)));
+        check = Next::Moved(1, with_arrow);
+        assert!(check.changed(now, |_| None));
+        check = Next::Retry(now + BETWEEN.0);
+        assert!(!check.changed(now, |_| None));
+        assert!(check.changed(now + BETWEEN.0, |_| None));
+        assert!(!check.changed(now + BETWEEN.1, |_| None));
     }
 }

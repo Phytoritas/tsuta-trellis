@@ -11,6 +11,7 @@ use std::sync::{
     Condvar, Mutex, PoisonError,
     atomic::{AtomicU64, Ordering},
 };
+use std::time::{Duration, Instant};
 use windows::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN, THREAD_PRIORITY,
     THREAD_PRIORITY_BELOW_NORMAL,
@@ -43,6 +44,10 @@ fn set_priority(priority: THREAD_PRIORITY) {
     }
 }
 
+pub(crate) fn below_normal() {
+    set_priority(THREAD_PRIORITY_BELOW_NORMAL);
+}
+
 impl Job {
     pub fn is_empty(&self) -> bool {
         self.whole.is_empty() && self.since.is_empty() && self.gone.is_empty()
@@ -56,7 +61,7 @@ impl Job {
             let wanted = |path: &[u16]| {
                 plan.holds(path) || plan.roots.iter().any(|root| starts_with_path(root, path))
             };
-            let Some(changes) = journal::since(mark, &|| desk.closed(), &wanted) else {
+            let Some(changes) = journal::since(mark, &|| !desk.can_scan(), &wanted) else {
                 let drive =
                     |root: &&Wide| journal::drive_of(root).is_some_and(|drive| drive == mark.drive);
                 for root in plan.roots.iter().filter(drive) {
@@ -120,7 +125,7 @@ impl Job {
             }) {
                 continue;
             }
-            if let Ok((delivery, _)) = read_one(plan, folder, &mut buffer) {
+            if let Ok((delivery, _)) = read_one(plan, desk, folder, &mut buffer) {
                 desk.deliver(match delivery {
                     Delivery::Folder(path, listing) => Delivery::Look(path, listing),
                     other => other,
@@ -140,13 +145,8 @@ type Queue = Mutex<(Vec<Wide>, usize)>;
 
 fn read_whole(plan: &Plan, desk: &Desk, mut folders: Vec<Wide>, first: &[Mark]) {
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
-    // The first time somebody may be waiting. Later nothing else should notice. More threads than
-    // this only wait for each other, because every folder passes the virus scanner.
-    let (threads, priority) = if desk.is_fresh() {
-        ((cores / 2).clamp(1, 4), THREAD_PRIORITY_BELOW_NORMAL)
-    } else {
-        ((cores / 4).clamp(1, 2), THREAD_MODE_BACKGROUND_BEGIN)
-    };
+    // Search answers from the live shelf. It never needs a directory read to finish.
+    let threads = (cores / 4).clamp(1, 2);
     let mut complete = 0u64;
     if !first.is_empty() && plan.roots.len() <= 64 {
         for (number, root) in plan.roots.iter().enumerate() {
@@ -165,13 +165,23 @@ fn read_whole(plan: &Plan, desk: &Desk, mut folders: Vec<Wide>, first: &[Mark]) 
     let queue: Queue = Mutex::new((folders, 0));
     let more = Condvar::new();
     std::thread::scope(|scope| {
-        for _ in 0..threads {
+        // The job already has a dedicated thread. A second reader helps at
+        // first, then leaves long first scans to one background reader.
+        let until = desk
+            .signals
+            .building
+            .load(Ordering::Acquire)
+            .then(|| Instant::now() + Duration::from_secs(20));
+        if threads > 1 {
             let thread = std::thread::Builder::new().stack_size(1 << 18);
-            let _ = thread.spawn_scoped(scope, || {
-                set_priority(priority);
-                read_queue(plan, desk, &queue, &more, &missed);
+            let (queue, more, missed) = (&queue, &more, &missed);
+            let _ = thread.spawn_scoped(scope, move || {
+                set_priority(THREAD_MODE_BACKGROUND_BEGIN);
+                read_queue(plan, desk, queue, more, missed, until);
             });
         }
+        set_priority(THREAD_MODE_BACKGROUND_BEGIN);
+        read_queue(plan, desk, &queue, &more, &missed, None);
     });
     let (unread, busy) = queue.into_inner().unwrap_or_else(PoisonError::into_inner);
     if busy != 0 {
@@ -197,17 +207,20 @@ fn read_whole(plan: &Plan, desk: &Desk, mut folders: Vec<Wide>, first: &[Mark]) 
     }
 }
 
-fn read_queue(plan: &Plan, desk: &Desk, queue: &Queue, more: &Condvar, missed: &AtomicU64) {
+fn read_queue(
+    plan: &Plan,
+    desk: &Desk,
+    queue: &Queue,
+    more: &Condvar,
+    missed: &AtomicU64,
+    until: Option<Instant>,
+) {
     let mut buffer = Buffer::new();
     loop {
-        if !desk.can_scan() {
-            more.notify_all();
-            return;
-        }
         let folder = {
             let mut waiting = queue.lock().unwrap_or_else(PoisonError::into_inner);
             loop {
-                if desk.closed() {
+                if desk.closed() || until.is_some_and(|end| Instant::now() >= end) {
                     more.notify_all();
                     return;
                 }
@@ -222,7 +235,16 @@ fn read_queue(plan: &Plan, desk: &Desk, queue: &Queue, more: &Condvar, missed: &
                 waiting = more.wait(waiting).unwrap_or_else(PoisonError::into_inner);
             }
         };
-        let (delivery, mut next) = read_one(plan, &folder, &mut buffer)
+        // A waiter may have been asleep when a panel opened. Keep the path in
+        // the unfinished queue if shutdown arrives while it is paused.
+        if !desk.can_scan() {
+            let mut waiting = queue.lock().unwrap_or_else(PoisonError::into_inner);
+            waiting.0.push(folder);
+            waiting.1 -= 1;
+            more.notify_all();
+            return;
+        }
+        let (delivery, mut next) = read_one(plan, desk, &folder, &mut buffer)
             .unwrap_or_else(|_| (Delivery::Unreadable(path_buf(&folder)), Vec::new()));
         if matches!(delivery, Delivery::Unreadable(_)) {
             let bit = plan
@@ -241,18 +263,21 @@ fn read_queue(plan: &Plan, desk: &Desk, queue: &Queue, more: &Condvar, missed: &
 /// Reads one folder and names those below it.
 fn read_one(
     plan: &Plan,
+    desk: &Desk,
     folder: &[u16],
     buffer: &mut Buffer,
 ) -> windows::core::Result<(Delivery, Vec<Wide>)> {
     let path = path_buf(folder);
     let elsewhere = |name: &[u16]| plan.is_root(&join(folder, name));
-    Ok(match disk::list(folder, &plan.rules, elsewhere, buffer)? {
-        Contents::Kept(listing, below) => (
-            Delivery::Folder(path, listing),
-            below.iter().map(|name| join(folder, name)).collect(),
-        ),
-        // Somebody chose this folder, whatever a mark in it says.
-        Contents::Shut if plan.is_root(folder) => (Delivery::Unreadable(path), Vec::new()),
-        Contents::Shut => (Delivery::Shut(path), Vec::new()),
-    })
+    Ok(
+        match disk::list(desk, folder, &plan.rules, elsewhere, buffer)? {
+            Contents::Kept(listing, below) => (
+                Delivery::Folder(path, listing),
+                below.iter().map(|name| join(folder, name)).collect(),
+            ),
+            // Somebody chose this folder, whatever a mark in it says.
+            Contents::Shut if plan.is_root(folder) => (Delivery::Unreadable(path), Vec::new()),
+            Contents::Shut => (Delivery::Shut(path), Vec::new()),
+        },
+    )
 }

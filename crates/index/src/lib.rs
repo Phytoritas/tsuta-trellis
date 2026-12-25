@@ -43,6 +43,8 @@ pub use index::Memory;
 pub use kind::{Kind, Kinds};
 pub use line::{Appointment, Counted, Files, Line, Note, Part, Reader, Reading, Topic, What};
 pub use search::Hit;
-pub use source::{App, Delivery, Desk, Details, Listing, Root, Source};
+pub use source::{
+    App, BuildHold, Delivery, Desk, Details, Listing, Root, Source, hold_first_build,
+};
 pub use sum::{Number, Sum};
 pub use units::Converted;

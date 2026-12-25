@@ -185,7 +185,10 @@ impl Finder {
             wishes: Mutex::default(),
             report: Arc::new(report),
         });
-        let (sender, receiver) = sync_channel(128);
+        // An answer may precede the first state event. Until the file is
+        // loaded that answer, too, is from an incomplete index.
+        shared.signals.building.store(true, Ordering::Release);
+        let (sender, receiver) = sync_channel(16);
         let mut finder = Finder {
             shared: shared.clone(),
             keeper: Some(sender.clone()),
@@ -302,6 +305,17 @@ fn keep(
     messages: &Receiver<Message>,
 ) {
     let mut loaded = saved::load(&file);
+    // A bare marker is a memory checkpoint without any verified root.
+    // After a crash, do not even briefly serve its unverified entries.
+    if loaded
+        .bookmarks
+        .iter()
+        .any(|(_, bytes)| bytes == crate::journal::PARTIAL)
+    {
+        loaded.index = None;
+        loaded.place = None;
+        loaded.bookmarks.clear();
+    }
     let index = loaded.index.take();
     let fresh = index.is_none();
     let partial = loaded
@@ -316,6 +330,10 @@ fn keep(
         shared.shelf.replace(index);
     }
     let mut keeper = Keeper::new(&shared.shelf, file, sources.len(), loaded);
+    if fresh || partial {
+        keeper.building = Some(&shared.signals);
+        crate::scan::below_normal();
+    }
     (shared.report)(Event::State(state(shared)));
     for (number, source) in sources.into_iter().enumerate() {
         let desk = Desk {
@@ -327,7 +345,14 @@ fn keep(
         };
         let thread = std::thread::Builder::new().name("index source".to_owned());
         // Without its thread the source stays silent and the index serves what it knows.
-        let _ = thread.stack_size(1 << 19).spawn(move || source.run(desk));
+        let _ = thread.stack_size(1 << 19).spawn(move || {
+            if fresh || partial {
+                crate::scan::below_normal();
+            }
+            if desk.can_scan() {
+                source.run(desk);
+            }
+        });
     }
     drop(sender);
     let mut progress = Instant::now();
@@ -356,9 +381,7 @@ fn keep(
             }
         }
         if let Ok(Message::From(source, delivery)) = message {
-            if matches!(delivery, crate::Delivery::Folder(..))
-                && shared.signals.building.load(Ordering::Acquire)
-            {
+            if keeper.building.is_some() {
                 shared.signals.yield_to_input();
             }
             let changed = keeper.take(source, delivery);
@@ -368,6 +391,7 @@ fn keep(
             {
                 progress = Instant::now();
                 if !keeper.is_reading() {
+                    keeper.building = None;
                     shared.signals.building.store(false, Ordering::Release);
                 }
                 shared.reading.store(keeper.is_reading(), Ordering::Release);

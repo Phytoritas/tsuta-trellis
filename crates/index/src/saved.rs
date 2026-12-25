@@ -9,6 +9,7 @@ use crate::{
     index::{Index, Wide},
     journal,
     recent::Recent,
+    source::Signals,
 };
 use std::{
     fs::File,
@@ -154,14 +155,27 @@ fn with_head(tail: &[u8], sum: u64) -> Vec<u8> {
 }
 
 /// Writes an index without gaps.
-pub(crate) fn save(file: &Path, index: &Index, tail: &[u8]) -> std::io::Result<Place> {
+pub(crate) fn save(
+    file: &Path,
+    index: &Index,
+    tail: &[u8],
+    building: Option<&Signals>,
+) -> std::io::Result<Place> {
     if let Some(folder) = file.parent() {
         std::fs::create_dir_all(folder)?;
     }
     let fresh = file.with_extension("new");
     let mut out = File::create(&fresh)?;
     let columns = columns(index);
-    let sum = columns.iter().fold(0, |sum, column| check(column, sum));
+    let pause = || {
+        if let Some(signals) = building {
+            signals.yield_to_input();
+        }
+    };
+    let sum = columns.iter().fold(0, |sum, column| {
+        pause();
+        check(column, sum)
+    });
     let mut head = [0; HEAD];
     head[..8].copy_from_slice(&MAGIC);
     head[8..12].copy_from_slice(&VERSION.to_le_bytes());
@@ -176,7 +190,10 @@ pub(crate) fn save(file: &Path, index: &Index, tail: &[u8]) -> std::io::Result<P
         out.write_all(&head)?;
         for (column, (begin, _)) in columns.into_iter().zip(place.columns()) {
             out.seek(SeekFrom::Start(begin))?;
-            out.write_all(column)?;
+            for part in column.chunks(1 << 20) {
+                pause();
+                out.write_all(part)?;
+            }
         }
         out.seek(SeekFrom::Start(place.end))?;
         out.write_all(&with_head(tail, sum))?;
@@ -358,6 +375,7 @@ mod tests {
             &path,
             &index.compact(),
             &tail(&Recent::default(), &[(2, vec![9])]),
+            None,
         )
         .ok();
         let uses = tail(&recent, &[(0, vec![1, 2, 3]), (7, Vec::new())]);
@@ -396,7 +414,7 @@ mod tests {
             );
         }
         let other = Index::new().compact();
-        assert!(save(&path, &other, &uses).is_ok());
+        assert!(save(&path, &other, &uses, None).is_ok());
         assert!(place.is_some_and(|place| save_tail(&path, &place, &uses).is_err()));
         assert!(std::fs::write(&path, &whole[..whole.len() / 2]).is_ok());
         assert!(load(&path).index.is_none());

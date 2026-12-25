@@ -84,13 +84,14 @@ impl Keys {
         }
     }
 
-    /// Returns whether the key can be the beginning of a switch, so that the next event should come at once.
+    /// Only ordinary presses start another batch. After a release the pump can
+    /// wait indefinitely for real input instead of waking once more on a timeout.
     fn key(&mut self, key: &RAWKEYBOARD) -> bool {
         woke(Woke::Key);
         if self.held.switches(key) {
             self.ask_soon();
         }
-        begins(key)
+        gather_after(key)
     }
 
     /// Sleeps while somebody types.
@@ -100,12 +101,9 @@ impl Keys {
             let time = PAUSE.as_millis() as u32;
             let waited = unsafe { MsgWaitForMultipleObjects(None, false, time, others) };
             woke(Woke::Typing);
-            let keys = keys_waiting();
-            let mut begins = false;
-            for key in &keys {
-                begins = self.key(key);
-            }
-            if waited != WAIT_TIMEOUT || keys.is_empty() || begins {
+            let mut gather = false;
+            keys_waiting(|key| gather = self.key(key));
+            if waited != WAIT_TIMEOUT || !gather {
                 return;
             }
         }
@@ -126,7 +124,7 @@ impl Listener for Keys {
                 let key = key_of(HRAWINPUT(lparam.0 as *mut _));
                 // Windows cleans up behind this message itself.
                 unsafe { DefWindowProcW(window, message, wparam, lparam) };
-                if key.is_some_and(|key| !self.key(&key)) {
+                if key.is_some_and(|key| self.key(&key)) {
                     self.sleep();
                 }
             }
@@ -181,22 +179,21 @@ fn key_of(input: HRAWINPUT) -> Option<RAWKEYBOARD> {
 }
 
 /// The keys that were pressed meanwhile, without a message for each of them.
-fn keys_waiting() -> Vec<RAWKEYBOARD> {
-    let mut keys = Vec::new();
+fn keys_waiting(mut read: impl FnMut(&RAWKEYBOARD)) {
     let mut room = [RAWINPUT::default(); 32];
     loop {
         let mut size = size_of_val(&room) as u32;
         let header = size_of::<RAWINPUTHEADER>() as u32;
         let count = unsafe { GetRawInputBuffer(Some(room.as_mut_ptr()), &mut size, header) };
         if count == 0 || count == u32::MAX {
-            return keys;
+            return;
         }
         let mut place = room.as_ptr().cast::<u8>();
         for _ in 0..count {
             // Every entry is as long as it says, and the next one begins at a multiple of eight.
             let about = unsafe { place.cast::<RAWINPUT>().read_unaligned() };
             if about.header.dwType == RIM_TYPEKEYBOARD.0 {
-                keys.push(unsafe { about.data.keyboard });
+                read(unsafe { &about.data.keyboard });
             }
             place = place.wrapping_add((about.header.dwSize as usize).next_multiple_of(8));
         }
@@ -205,6 +202,10 @@ fn keys_waiting() -> Vec<RAWKEYBOARD> {
 
 fn is_down(key: &RAWKEYBOARD) -> bool {
     u32::from(key.Flags) & RI_KEY_BREAK == 0
+}
+
+fn gather_after(key: &RAWKEYBOARD) -> bool {
+    is_down(key) && !begins(key)
 }
 
 /// Keys that take part in a switch of the input.
@@ -336,6 +337,16 @@ mod tests {
         ]));
         assert!(begins(&key(VK_HANGUL, 0)) && !begins(&key(VK_HANGUL, RI_KEY_BREAK)));
         assert!(!begins(&key(VK_A, 0)));
+    }
+
+    #[test]
+    fn a_finished_batch_sleeps_until_input_and_a_switch_does_not_wait() {
+        for code in [VK_HANGUL, VK_MENU, VK_CONTROL, VK_SHIFT, VK_LWIN, VK_RWIN] {
+            assert!(!gather_after(&key(code, 0)));
+            assert!(!gather_after(&key(code, RI_KEY_BREAK)));
+        }
+        assert!(gather_after(&key(VK_A, 0)));
+        assert!(!gather_after(&key(VK_A, RI_KEY_BREAK)));
     }
 
     #[test]

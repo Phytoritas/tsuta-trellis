@@ -347,7 +347,7 @@ fn the_index_agrees_with_a_plain_list_after_many_changes() {
         }
         let folder = Folder::new("random");
         let file = folder.path().join("index");
-        assert!(saved::save(&file, &index.compact(), &[]).is_ok());
+        assert!(saved::save(&file, &index.compact(), &[], None).is_ok());
         let loaded = saved::load(&file).index.expect("the saved index");
         compare(&loaded, &list, &mut random);
     }
@@ -852,7 +852,7 @@ fn a_closed_first_pass_resumes_only_roots_that_finished() {
         ..Job::default()
     };
 
-    // A rendezvous stops each of the four readers at its next directory.
+    // A rendezvous stops each of the readers at its next directory.
     let (keeper, messages) = sync_channel(0);
     let signals = Arc::new(Signals::default());
     let desk = Desk {
@@ -957,4 +957,130 @@ fn an_answer_can_pause_the_first_scan_and_still_be_refreshed() {
     assert_eq!(watched.answer("tomato").total, 0);
     watched.settled();
     assert!(!answer.building());
+}
+
+#[test]
+fn nested_screen_draws_pause_the_scan_but_never_the_answer() {
+    let folder = Folder::new("draw");
+    let root = folder.path().join("root");
+    write(root.join("tomato.txt"));
+    let outer = crate::hold_first_build();
+    let inner = crate::hold_first_build();
+    let watched = Watched::start(&folder.path().join("index"), &root);
+    let first = watched.answer("tomato");
+    assert!(first.building());
+    assert_eq!(first.total, 0);
+    drop(inner);
+    assert_eq!(watched.answer("tomato").total, 0);
+    assert_eq!(watched.finder.state().entries, 0);
+    drop(outer);
+    watched.settled();
+    assert!(!first.building());
+    assert_eq!(watched.answer("tomato").total, 1);
+}
+
+#[test]
+fn a_crash_during_the_first_pass_does_not_publish_an_unverified_root() {
+    use crate::{
+        Details, Listing,
+        keeper::{Keeper, Shelf},
+    };
+    use std::{env, process};
+
+    const CHILD: &str = "TSUTA_INDEX_CRASH_TEST";
+    let roots = |base: &Path| ["field", "shed"].map(|name| Root::new(base.join(name), &[], 0));
+    if let Some(base) = env::var_os(CHILD) {
+        let base = Path::new(&base);
+        assert_eq!(base.parent(), Some(env::temp_dir().as_path()));
+        assert!(
+            base.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .ends_with("-crash")
+        );
+        let file = base.join("index");
+        let shelf = Shelf::new(Index::new());
+        let signals = Signals::default();
+        let mut keeper = Keeper::new(&shelf, file.clone(), 1, saved::load(&file));
+        keeper.building = Some(&signals);
+        let roots = roots(base);
+        keeper.take(0, Delivery::Roots(roots.to_vec()));
+        keeper.take(
+            0,
+            Delivery::Begin(roots.iter().map(|r| r.path.clone()).collect()),
+        );
+        // One large synthetic directory crosses the memory checkpoint. No
+        // end, journal or orderly drop before the next save is interrupted.
+        let mut listing = Listing::default();
+        let details = Details {
+            folder: false,
+            size: 5,
+            modified: 1,
+        };
+        listing.push(&wide("gone.txt"), details);
+        let padding = "x".repeat(190);
+        for number in 0..44_000 {
+            listing.push(&wide(&format!("ghost-{number}-{padding}.txt")), details);
+        }
+        keeper.take(0, Delivery::Folder(roots[0].path.clone(), listing));
+        assert!(file.exists());
+        fs::write(file.with_extension("new"), b"truncated").unwrap();
+        process::exit(17);
+    }
+
+    let folder = Folder::new("crash");
+    let file = folder.path().join("index");
+    let roots = roots(folder.path());
+    let gone = roots[0].path.join("gone.txt");
+    write(&gone);
+    write(roots[1].path.join("deep").join("tomato.txt"));
+    let status = process::Command::new(env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "tests::a_crash_during_the_first_pass_does_not_publish_an_unverified_root",
+        ])
+        .env(CHILD, folder.path())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(17));
+    assert_eq!(
+        saved::load(&file).bookmarks,
+        [(0, crate::journal::PARTIAL.to_vec())]
+    );
+    fs::remove_file(gone).unwrap();
+    write(roots[0].path.join("new").join("tomato.txt"));
+    for restart in 0..2 {
+        let hold = crate::hold_first_build();
+        let (send, events) = channel();
+        let source = Folders::new(roots.to_vec(), Rules::default());
+        let finder = Finder::start(
+            &file,
+            vec![Box::new(source)],
+            Commands::default(),
+            move |event| {
+                let _ = send.send(event);
+            },
+        )
+        .unwrap();
+        let watched = Watched { finder, events };
+        if restart == 0 {
+            while !matches!(
+                watched
+                    .events
+                    .recv_timeout(Duration::from_secs(20))
+                    .unwrap(),
+                Event::State(_)
+            ) {}
+            let early = watched.answer("gone");
+            assert!(early.building());
+            assert_eq!(early.total, 0);
+        }
+        drop(hold);
+        watched.settled();
+        assert_eq!(watched.answer("ghost").total, 0);
+        assert_eq!(watched.answer("gone").total, 0);
+        let answer = watched.answer("tomato");
+        assert_eq!(answer.total, 2);
+        assert!(!answer.building());
+    }
 }
