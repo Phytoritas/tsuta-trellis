@@ -182,10 +182,11 @@ function winSpeeds(data, words) {
   const number = new Intl.NumberFormat(words.locale.replace("_", "-"), { maximumFractionDigits: 4 });
   const time = new Intl.NumberFormat(words.locale.replace("_", "-"), { minimumFractionDigits: 1, maximumFractionDigits: 1 });
   // A megabyte is 2^20 bytes, as Windows counts it.
-  const units = { startMiB: "MB", afterScreensMiB: "MB", idleCpuPercent: "%", programBytes: "MB", firstIndexSeconds: "s", firstIndexPeakMiB: "MB" };
+  const [percent, seconds] = words.lang === "ko" ? ["%", "초"] : [" %", " s"];
+  const units = { startMiB: " MB", afterScreensMiB: " MB", idleCpuPercent: percent, programBytes: " MB", firstIndexSeconds: seconds, firstIndexPeakMiB: " MB" };
   const figures = Object.entries(units).filter(([key]) => data[key] != null).map(([key, unit]) => {
     const value = key === "programBytes" ? Math.round(data[key] / 2 ** 20) : data[key];
-    return { label: labels.labels[key], value: number.format(value) + " " + unit };
+    return { label: labels.labels[key], value: number.format(value) + unit };
   });
   const panels = Object.entries(data.screens).filter(([, row]) => row.firstMs != null || row.againP95Ms != null);
   const columns = ["firstMs", "againP95Ms"].filter((key) => panels.some(([, row]) => row[key] != null));
