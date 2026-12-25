@@ -179,8 +179,6 @@ pub struct Engines {
     /// Somebody points at the rings.
     watched: bool,
     screen_on: bool,
-    /// The screen is being shown to others, or the user asked Windows for quiet.
-    hushed: bool,
     /// Somebody could see a prompt when news came last.
     present: bool,
     keeps_room: bool,
@@ -267,7 +265,6 @@ impl Engines {
             watch: None,
             watched: false,
             screen_on: true,
-            hushed: false,
             present: true,
             keeps_room,
             startup,
@@ -652,6 +649,9 @@ impl Engines {
             }
             Event::Quiet(quiet) => {
                 state.quiet = quiet;
+                if state.moments.quiet_hours(quiet != tsuta_shell::system::quiet::Quiet::Off) {
+                    reply.change(What::Moments);
+                }
                 reply.change(What::Quiet);
             }
             Event::Day(_) => {
@@ -908,17 +908,14 @@ impl Engines {
 }
 
 impl Engines {
-    /// Shows the first prompt, or puts it away. It waits for a user who is not there. While others see the screen,
-    /// or the user wants quiet, all of them go to the recent actions.
+    /// Wait for an absent user. Sharing hides even explicit answers such as Undo.
     fn prompt(&mut self, state: &mut State, previous: Option<crate::moments::Moment>, reply: &mut Reply) {
-        let hushed = state.tidying.sharing || state.quiet != tsuta_shell::system::quiet::Quiet::Off;
         let present = self.screen_on && !self.away;
-        let began = hushed && !self.hushed;
         let returned = present && !self.present;
-        (self.hushed, self.present) = (hushed, present);
+        self.present = present;
         let other = previous.as_ref() != state.moments.front();
         let is_open = state.is_open(Screen::Moments);
-        if hushed && (began || other && !is_open) && state.moments.defer() {
+        if state.tidying.sharing && state.moments.defer() {
             reply.change(What::Moments);
             if is_open {
                 reply.commands.push(Command::Close(Screen::Moments));
@@ -929,8 +926,7 @@ impl Engines {
             if other {
                 reply.commands.push(Command::Close(Screen::Moments));
             }
-        } else if !hushed
-            && present
+        } else if present
             && !is_open
             && (other || returned)
             && !reply.commands.iter().any(|c| matches!(c, Command::Open(Screen::Moments, _)))
@@ -1421,6 +1417,81 @@ mod tests {
         assert!(!opens(&ask(&mut engines, &mut state, "two")) && state.moments.front().is_none());
         state.tidying.sharing = false;
         assert!(opens(&ask(&mut engines, &mut state, "three")));
+        drop(engines);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn quiet_arrivals_stay_in_history_even_while_it_is_open() {
+        use crate::moments::{Id, Moment};
+        use tsuta_shell::system::quiet::Quiet;
+        use tsuta_shell::workspace::{
+            downloads::Received,
+            link::{Deed, DeedKind, FromTrellis, TrellisChange, Work, WorkState},
+        };
+        let (mut engines, mut state, home) = quiet();
+        let (mail, send) = Mailbox::new(WindowId(0), 0);
+        engines.mail = mail;
+        let download = |name: &str| Event::Received(Received { path: home.join(name), bytes: 10, from: None });
+        let opens = |reply: &Reply| reply.commands.iter().any(|c| matches!(c, Command::Open(Screen::Moments, _)));
+        let trellis = |message| send(Event::Trellis(TrellisChange::Said(message)));
+        let recycle = |id| {
+            FromTrellis::Done(Deed {
+                id,
+                kind: Some(DeedKind::Recycle),
+                title: "Sent to Recycle Bin".into(),
+                text: String::new(),
+                when: 123 + id,
+                files: vec![home.join("leaf.txt")],
+            })
+        };
+        send(Event::Quiet(Quiet::Priority));
+        send(download("first.txt"));
+        trellis(recycle(5)); // Replayed history on connection.
+        assert!(!opens(&engines.take(&mut state)));
+        assert_eq!(state.moments.deeds[0].0, Id::Trellis(5));
+        assert!(state.moments.front().is_none());
+        assert_eq!(state.moments.missed.len(), 1);
+        engines.carry_out(&mut state, Command::ShowMoment(Moment::Deeds));
+        state.open.push(Screen::Moments);
+        send(Event::Quiet(Quiet::Off));
+        send(Event::Quiet(Quiet::Alarms));
+        send(download("second.txt"));
+        assert!(engines.take(&mut state).commands.is_empty());
+        assert_eq!(state.moments.missed.len(), 2);
+        assert_eq!(state.moments.front(), Some(&Moment::Deeds));
+        engines.carry_out(&mut state, Command::DismissMoment);
+        state.open.clear();
+        assert!(state.moments.front().is_none());
+        let work = |state| {
+            FromTrellis::Work(Work {
+                id: 6,
+                title: "leaf.txt".into(),
+                text: String::new(),
+                done: 1,
+                total: 1,
+                bytes_per_second: 0,
+                state,
+                window: 0,
+            })
+        };
+        trellis(work(WorkState::Running));
+        assert!(!opens(&engines.take(&mut state)));
+        trellis(work(WorkState::Finished));
+        trellis(recycle(6));
+        assert!(opens(&engines.take(&mut state)));
+        assert_eq!(state.moments.front(), Some(&Moment::Deeds));
+        assert_eq!(state.moments.deeds[0].0, Id::Trellis(6));
+        assert_eq!(state.moments.missed.len(), 2);
+        engines.carry_out(&mut state, Command::DismissMoment);
+        send(Event::Quiet(Quiet::Off));
+        assert!(!opens(&engines.take(&mut state)));
+        send(download("third.txt"));
+        assert!(opens(&engines.take(&mut state)));
+        send(Event::Quiet(Quiet::Alarms));
+        assert!(!opens(&engines.take(&mut state)));
+        assert!(state.moments.front().is_none());
+        assert_eq!(state.moments.missed.len(), 3);
         drop(engines);
         std::fs::remove_dir_all(home).unwrap();
     }
