@@ -65,7 +65,7 @@ fn main() {
     let (rest, repeat, rounds) = (Duration::from_secs(number("rest", 20)), number("repeat", 1), number("rounds", 30));
     let parts = option("parts").unwrap_or("rest,sweep,changes,screens");
     let does = |part: &str| parts.split(',').any(|word| word == part);
-    Language::Korean.select();
+    if !real && option("lang") == Some("en") { Language::English } else { Language::Korean }.select();
 
     let speed = cycles_in_a_second();
     let started = Instant::now();

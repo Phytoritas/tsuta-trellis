@@ -127,8 +127,19 @@ fn main() -> Result<()> {
 
     let mut demo = Demo::new(Some(art));
     let mut state = demo::state_of(screen, part, dark);
-    if option("with") == Some("drawer") {
-        demo::drawer(&mut state);
+    match option("with") {
+        Some("drawer") => demo::drawer(&mut state),
+        Some("empty") if screen == Some(Screen::Sheet) => {
+            state.settings.city = None;
+            state.weather = None;
+            state.song = None;
+            state.sounds = Default::default();
+            state.notes = Default::default();
+            state.clips.clear();
+            state.desks.clear();
+            state.day = Default::default();
+        }
+        _ => {}
     }
     demo.dress(&mut state);
     let mut program = Program::new(state, Box::new(demo), Device::quick()?, Paper::default())?;

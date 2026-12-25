@@ -4,6 +4,7 @@
 use super::faces::{Block, Board, Column, Face, Inside, Kind};
 use super::phrases as say;
 use crate::assets;
+use crate::demo::names;
 use crate::parts::{bold, sign, text};
 use crate::scenery::Scene;
 use crate::state::State;
@@ -224,7 +225,7 @@ fn bar(canvas: &mut Canvas, width: f32, order: &Order, desk: &Desk) {
         sign(canvas, icon, square(x, 17.0), desk.ink);
     }
     x -= 26.0;
-    canvas.text("가", line(x, 13.0), bold(13.0), desk.ink);
+    canvas.text(words::either("가", "A"), line(x, 13.0), bold(13.0), desk.ink);
     x -= 26.0;
     sign(canvas, Icon::Up, square(x, 13.0), desk.ink_soft);
     for (part, words) in about.gauges.iter().rev() {
@@ -321,7 +322,7 @@ fn title(canvas: &mut Canvas, face: &Face, desk: &Desk) {
                 above.filter_map(|part| Some(part.file_name()?.to_string_lossy().into_owned())).take(2).collect();
             steps.reverse();
             if super::sample::holds(face.path.as_deref().unwrap_or(Path::new(""))) || face.path.is_none() {
-                steps = vec!["프로젝트".to_owned(), "토마토 안내서".to_owned()];
+                steps = vec![names::projects().to_owned(), names::guide().to_owned()];
             }
             for step in steps {
                 put(canvas, &mut x, &step, Style::new(13.5, Weight::Medium), soft, 9.0);
@@ -355,13 +356,13 @@ fn title(canvas: &mut Canvas, face: &Face, desk: &Desk) {
 }
 
 fn address(face: &Face) -> &'static str {
-    if face.name.starts_with("주문") { "shop.example.com/orders" } else { "example.org/greenhouse/winter" }
+    if face.name == names::orders() { "shop.example.com/orders" } else { "example.org/greenhouse/winter" }
 }
 
 fn folder(canvas: &mut Canvas, area: Rect, face: &Face, desk: &Desk) {
     let side = Rect::new(area.x + 10.0, area.y + 4.0, 156.0, area.h);
     let chosen = matches!(&face.inside, Inside::Columns(columns) if columns.first().is_some_and(|first| first.width > 200.0));
-    let project = if chosen { "프로젝트" } else { words::either("문서", "Documents") };
+    let project = if chosen { names::projects() } else { words::either("문서", "Documents") };
     let places = [
         (Icon::Home, words::either("홈", "Home")),
         (Icon::FolderLine, project),
@@ -620,7 +621,7 @@ fn slides(canvas: &mut Canvas, area: Rect, face: &Face, desk: &Desk) {
         }
         let mut place = Rect::new(area.x + 48.0 * grow, area.y + 150.0 * grow, 360.0 * grow, 28.0 * grow);
         if !is_whole {
-            canvas.text("12월 세미나", place, bold(20.0 * grow), PRINT_GREEN.fade(desk.ink.a));
+            canvas.text(words::either("12월 세미나", "December seminar"), place, bold(20.0 * grow), PRINT_GREEN.fade(desk.ink.a));
         }
         place.y += 39.0 * grow;
         lines(canvas, title, place, Style::new(50.0 * grow, Weight::Bold).tracked(-0.045), 1.16, 3, Color::rgb(0x14281F));

@@ -767,9 +767,16 @@ impl Panel for Resume {
             }
             "many" => {
                 for number in 1..=9 {
-                    let name = format!("{number}. 겨울 온실의 온도와 습도를 다시 정리한 아주 긴 이름의 책상");
-                    let note =
-                        "센서 파일에서 비어 있는 날을 찾아 채우고 그래프를 다시 그린 다음 안내서에 옮기기.\n".repeat(number);
+                    let title = crate::words::either(
+                        "겨울 온실의 온도와 습도를 다시 정리한 아주 긴 이름의 책상",
+                        "Temperature and humidity in the greenhouse over winter",
+                    );
+                    let name = format!("{number}. {title}");
+                    let note = crate::words::either(
+                        "센서 파일에서 비어 있는 날을 찾아 채우고 그래프를 다시 그린 다음 안내서에 옮기기.\n",
+                        "Look up the missing days in the sensor log and redraw the chart for the guide.\n",
+                    )
+                    .repeat(number);
                     cx.send(Command::PutAway { name, note });
                 }
             }
