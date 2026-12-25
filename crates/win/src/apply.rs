@@ -167,6 +167,10 @@ impl State {
                 return Some(What::Sounds);
             }
 
+            Command::Wallpaper(on) => {
+                self.settings.wallpaper = *on;
+                return Some(What::Scenery);
+            }
             Command::PlayScenery(_)
             | Command::Scene(_)
             | Command::SceneryVolume(_)

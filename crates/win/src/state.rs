@@ -479,6 +479,7 @@ pub enum Command {
     SpotOn(usize, bool),
     Sleep(bool),
     Duck(bool),
+    Wallpaper(bool),
 
     // Drawer. An absent destination asks for a folder.
     AddToDrawer(Vec<PathBuf>),
@@ -612,6 +613,7 @@ pub enum Command {
     Welcomed {
         starts: bool,
         instead: bool,
+        wallpaper: bool,
         folders: bool,
     },
     /// The code of a language, None for the one of Windows.

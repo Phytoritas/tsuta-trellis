@@ -49,6 +49,9 @@ pub trait Engine {
     /// Takes over what was reported since the last time.
     fn take(&mut self, state: &mut State) -> Reply;
 
+    /// Windows reports a change of wallpaper.
+    fn desktop_changed(&mut self, _state: &State) {}
+
     /// Another minute began.
     fn minute(&mut self, state: &mut State) -> Reply;
 

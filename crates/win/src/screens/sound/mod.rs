@@ -327,6 +327,7 @@ impl Sound {
             }
             Stop::Pane(pane::Part::Play) => cx.send(Command::PlayScenery(!scenery.playing)),
             Stop::Pane(pane::Part::Sleep) => cx.send(Command::Sleep(!scenery.sleep)),
+            Stop::Pane(pane::Part::Wallpaper) => cx.send(Command::Wallpaper(!cx.state.settings.wallpaper)),
             Stop::Pane(pane::Part::Duck) => cx.send(Command::Duck(!scenery.duck)),
             Stop::Pane(pane::Part::Volume) => {}
         }
@@ -741,6 +742,7 @@ impl Panel for Sound {
                 pane::Part::Play => Role::Button,
                 pane::Part::Volume => Role::Slider(f32::from(scenery.volume) / 100.0),
                 pane::Part::Sleep => Role::Switch(scenery.sleep),
+                pane::Part::Wallpaper => Role::Switch(view.state.settings.wallpaper),
                 pane::Part::Duck => Role::Switch(scenery.duck),
             };
             let playing = part == pane::Part::Play && scenery.playing;
@@ -836,6 +838,7 @@ mod tests {
 
     #[test]
     fn sounds_are_pressed_and_dragged() {
+        let _turn = crate::words::speak(trellis_words::Language::Korean);
         let mut trial = Trial::new();
         // The name of the birds, then the empty middle of their ring.
         assert_eq!(trial.press(706.0, 199.0), ["SpotOn(0, false)"]);
@@ -847,7 +850,9 @@ mod tests {
         assert_eq!(trial.point(Pointer::Move(Point { x: 263.0, y: 528.0 })), ["SpotVolume(1, 0)"]);
         assert!(trial.point(Pointer::Up(Point { x: 263.0, y: 528.0 }, Button::Left)).is_empty());
         // Who presses a sound while all is silent wants to hear it.
-        trial.press(1217.0, 779.0);
+        let named = trial.shown.panel.names(&trial.shown.view(&trial.state));
+        let play = named.iter().find(|item| item.name == crate::words::pause()).unwrap().area.center();
+        trial.press(play.x, play.y);
         assert!(!trial.state.scenery.playing);
         assert_eq!(trial.press(1396.0, 418.0), ["SpotOn(3, true)", "PlayScenery(true)"]);
         // The sky belongs to nobody.
@@ -876,6 +881,27 @@ mod tests {
         trial.key(Key::Left);
         trial.key(Key::Right);
         assert_eq!(trial.key(Key::Enter), ["Scene(Alley)"]);
+    }
+
+    #[test]
+    fn wallpaper_switch_works_with_keys_and_pointer() {
+        let _turn = crate::words::speak(trellis_words::Language::Korean);
+        let mut trial = Trial::new();
+        let switch = |trial: &Trial| {
+            trial
+                .shown
+                .panel
+                .names(&trial.shown.view(&trial.state))
+                .into_iter()
+                .find(|item| item.name == "배경화면으로 쓰기")
+                .unwrap()
+        };
+        assert_eq!(switch(&trial).role, Role::Switch(false));
+        let at = switch(&trial).area.center();
+        assert_eq!(trial.press(at.x, at.y), ["Wallpaper(true)"]);
+        assert_eq!(switch(&trial).role, Role::Switch(true));
+        trial.shown.key(&trial.state, &mut trial.canvas, Key::Tab, Mods { shift: true, ..Default::default() });
+        assert_eq!(trial.key(Key::Space), ["Wallpaper(false)"]);
     }
 
     #[test]

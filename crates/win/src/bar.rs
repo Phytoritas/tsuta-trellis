@@ -1155,8 +1155,10 @@ pub fn own_menu(state: &State) -> Menu {
     }
     if let Some(starts) = state.starts {
         let instead = state.settings.instead;
+        let wallpaper = state.settings.wallpaper;
         items.push(Entry::new(words::with_windows(), None, Command::StartWithWindows(!starts)).ticked(starts).apart());
         items.push(Entry::new(words::instead(), None, Command::Instead(!instead)).ticked(instead));
+        items.push(Entry::new(words::wallpaper(), None, Command::Wallpaper(!wallpaper)).ticked(wallpaper));
     }
     items.push(Entry::new(words::quit(), Some(Icon::Power), Command::Quit).apart());
     Menu { items }
@@ -1212,6 +1214,18 @@ mod tests {
     fn laid_out(state: &State, width: f32, slim: bool, canvas: &mut Canvas) -> (Vec<Spot>, Vec<String>) {
         let shown = shown(state, width, slim, canvas);
         Bar::new(slim).lay_out(canvas, &shown.view(state))
+    }
+
+    #[test]
+    fn wallpaper_menu_follows_the_sound_switch() {
+        let _turn = crate::words::speak(Language::Korean);
+        let mut state = demo::state(false);
+        for on in [false, true] {
+            let item = own_menu(&state).items.into_iter().find(|item| item.text == words::wallpaper()).unwrap();
+            assert_eq!(item.ticked, on);
+            assert!(matches!(item.command, Some(Command::Wallpaper(next)) if next != on));
+            state.apply(&item.command.unwrap());
+        }
     }
 
     #[test]

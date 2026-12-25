@@ -50,7 +50,7 @@ const APART: f32 = 9.0;
 const EDGE: f32 = 6.0;
 const SIGN: f32 = 16.0;
 /// Rows of a long menu that are seen at once.
-const MOST: f32 = 560.0;
+const MOST: f32 = 590.0;
 
 #[derive(Default)]
 pub struct Popup {
