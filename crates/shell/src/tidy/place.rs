@@ -6,7 +6,7 @@ use crate::windows::{process_of, seen_frame};
 use crate::{Rect, WindowId};
 use std::time::Duration;
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_ACCESS_DENIED, HANDLE, HWND, LPARAM, POINT, RECT, WPARAM,
+    CloseHandle, E_FAIL, ERROR_ACCESS_DENIED, HANDLE, HWND, LPARAM, POINT, RECT, WPARAM,
 };
 use windows::Win32::Security::*;
 use windows::Win32::System::Threading::*;
@@ -120,7 +120,7 @@ impl Before {
 }
 
 /// Puts the visible frame of a window exactly here. A window that cannot change its size stands in the middle
-/// of the frame.
+/// of the frame. Some programs keep their window where it is without telling anybody, and that is an error, too.
 pub(crate) fn put(window: WindowId, frame: Rect, monitor: &Monitor) -> Result<()> {
     let window = window.handle();
     unsafe {
@@ -140,13 +140,27 @@ pub(crate) fn put(window: WindowId, frame: Rect, monitor: &Monitor) -> Result<()
         };
         Some(edges.around(frame))
     };
-    let first = wanted(window).ok_or(windows::Win32::Foundation::E_FAIL)?;
+    let before = whole(window).ok_or(E_FAIL)?;
+    let first = wanted(window).ok_or(E_FAIL)?;
     unsafe { move_to(window, first)? };
     // A program may take another size when it arrives on a monitor with another resolution.
     settle(window, |_| {
         wanted(window).filter(|wanted| whole(window) != Some(*wanted))
     });
-    Ok(())
+    if first == before || moved(window, before) {
+        Ok(())
+    } else {
+        Err(E_FAIL.into())
+    }
+}
+
+/// Whether the window leaves its place. A busy program gets a moment for it.
+fn moved(window: HWND, before: Rect) -> bool {
+    let moved = || whole(window) != Some(before);
+    (0..12).any(|turn| {
+        std::thread::sleep(Duration::from_millis(if turn == 0 { 0 } else { 20 }));
+        moved()
+    })
 }
 
 /// The resolution where the window stands now. Windows also enlarges programs that know nothing of it.
