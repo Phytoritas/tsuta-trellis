@@ -3,13 +3,14 @@
 use super::layout::*;
 use super::small::icon;
 use crate::panel::*;
+use crate::parts;
 use crate::state::State;
 use crate::words;
 use std::cell::RefCell;
 use std::time::Duration;
 use tsuta_shell::WindowId;
-use tsuta_ui::canvas::{Canvas, Style, Weight};
-use tsuta_ui::geometry::{Point, Rect};
+use tsuta_ui::canvas::{Align, Canvas, Style};
+use tsuta_ui::geometry::{Color, Point, Rect};
 use tsuta_ui::layers::{Layer, Motion};
 use tsuta_ui::motion::Curve;
 use tsuta_ui::theme::Desk;
@@ -94,8 +95,10 @@ fn free(place: Rect, above: &[Place], board: Option<Rect>) -> Option<Rect> {
     board.map_or(Some(seen), |board| beside(seen, board))
 }
 
-fn colours(desk: &Desk) -> (tsuta_ui::geometry::Color, tsuta_ui::geometry::Color) {
-    if desk.theme.dark { (desk.mark, desk.band) } else { (desk.accent, desk.band_soft) }
+/// The line and the ground of a place, the colours of an open row.
+fn colours(desk: &Desk) -> (Color, Color) {
+    let open = desk.theme.open;
+    (desk.accent, desk.ground.mix(open.alpha(1.0), open.a))
 }
 
 impl Landing {
@@ -171,26 +174,24 @@ fn make(place: Place, width: f32, zoom: f32, cx: &mut Cx) -> Plate {
 }
 
 fn words_of(place: Place, width: f32, zoom: f32, cx: &mut Cx) -> Layer {
-    let (state, ink, soft) = (cx.view.state, cx.desk.ink, cx.desk.ink_soft);
+    let (state, ink, soft, dark) = (cx.view.state, cx.desk.ink, cx.desk.ink_soft, cx.desk.theme.dark);
     cx.stage.painted(cx.canvas, width, PLACE_WORDS.1 * zoom, |canvas| {
         let side = PLACE_ICON * zoom;
         icon(canvas, state, place.window, Rect::new((width - side) / 2.0, 0.0, side, side), ink);
         let title = state.title(place.window);
-        let line = Rect::new(0.0, side + 8.0 * zoom, width, 24.0 * zoom);
-        let style = Style { size: PLACE_NAME.size * zoom, ..PLACE_NAME };
+        let (first, height) = (side + PLACE_SPACE * zoom, PLACE_LINE * zoom);
+        let line = Rect::new(0.0, first, width, height);
+        let style = Style { size: PLACE_NAME * zoom, ..parts::strong() }.aligned(Align::Center);
         let more = match (place.held, place.behind) {
             (true, _) => words::either("이 창은 그대로 있어요", "This window stays here").to_owned(),
             (_, 0) => String::new(),
             (_, count) if words::is_korean() => format!("외 창 {count}개"),
             (_, count) => format!("and {count} more"),
         };
-        if more.is_empty() {
-            canvas.text(title, line, style, ink);
-        } else {
-            // The second line needs room, so the first one moves up a little.
-            let small = Style { size: PLACE_MORE * zoom, weight: Weight::Medium, ..PLACE_NAME };
-            canvas.text(title, line.moved(0.0, -5.0 * zoom), style, ink);
-            canvas.text(&more, line.moved(0.0, 14.0 * zoom), small, soft);
+        canvas.text(title, line, style, ink);
+        if !more.is_empty() {
+            let style = parts::plain(PLACE_MORE * zoom, dark).aligned(Align::Center);
+            canvas.text(&more, line.moved(0.0, height * 0.9), style, soft);
         }
     })
 }
@@ -200,7 +201,7 @@ impl Panel for Landing {
         PLACES.with(|own| own.borrow().area).unwrap_or(room.work)
     }
 
-    /// Lies below the bar and the board that hangs from it.
+    /// Lies below the bar and the board.
     fn manners(&self) -> Manners {
         Manners { through: true, under_bar: true, ..Manners::QUIET }
     }

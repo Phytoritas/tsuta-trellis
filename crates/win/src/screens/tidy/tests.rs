@@ -3,6 +3,9 @@
 use super::*;
 use crate::demo;
 use crate::shown::{Pressed, Shown};
+use crate::state::Part as Begin;
+use tsuta_shell::tidy::WIDE_SHARE;
+use tsuta_ui::desk::BAR_HEIGHT;
 use tsuta_ui::graphics::Device;
 use tsuta_ui::layers::Stage;
 
@@ -22,7 +25,7 @@ impl Board {
         let mut state = demo::state_of(Some(Screen::Tidy), Begin::Usual, true);
         change(&mut state);
         let screen = Rect::new(0.0, 0.0, 1600.0, 900.0);
-        let room = Room { screen, work: screen, bar: Rect::new(0.0, 0.0, 1600.0, 44.0), ..Room::default() };
+        let room = Room { screen, work: screen, bar: Rect::new(0.0, 0.0, 1600.0, BAR_HEIGHT), ..Room::default() };
         let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
         let stage = Stage::without_window(&canvas.device, 1.0);
         let mut shown = Shown::new(Some(Screen::Tidy), Box::new(Tidy::default()), stage, room, 1.0, Begin::Usual);
@@ -45,6 +48,12 @@ impl Board {
             }
             self.shown.pointer(&self.state, &mut self.canvas, pointer, PLAIN);
         }
+        std::mem::take(&mut self.shown.orders.commands)
+    }
+
+    fn letters(&mut self, letters: &str) -> Vec<Command> {
+        self.shown.orders.commands.clear();
+        self.shown.letters(&self.state, &mut self.canvas, letters);
         std::mem::take(&mut self.shown.orders.commands)
     }
 
@@ -102,6 +111,20 @@ fn shortcuts_take_back_and_change_the_main_window() {
 }
 
 #[test]
+fn a_digit_arranges_at_once() {
+    let mut board = Board::new(|_| {});
+    for (digit, layout) in ["1", "2", "3", "4"].into_iter().zip(LAYOUTS) {
+        assert!(arranges(&board.letters(digit), layout), "{digit}");
+    }
+    for other in ["0", "5", "ㅁ", "한 줄"] {
+        assert!(board.letters(other).is_empty(), "{other}");
+    }
+    // Nothing of it is left for the next one, and nothing is pasted.
+    assert!(arranges(&board.letters("2"), Layout::Wide));
+    assert!(board.key(Key::Letter('V'), CTRL).is_empty());
+}
+
+#[test]
 fn the_pointer_uses_what_it_presses() {
     let mut board = Board::new(|_| {});
     let plan = board.plan();
@@ -109,10 +132,8 @@ fn the_pointer_uses_what_it_presses() {
     assert!(arranges(&board.click(at), Layout::Halves));
     assert!(matches!(board.click(plan.switch(0).center())[..], [Command::KeepOnTop(WindowId(4), false), ..]));
     assert!(matches!(board.click(plan.switch(1).center())[..], [Command::Share(true), ..]));
-    let tongue = plan.tongue().center();
-    board.click(tongue);
-    let beside = Point { x: 4.0, y: 100.0 };
-    assert!(board.shown.panel.holds(tongue) && !board.shown.panel.holds(beside));
+    let (pane, beside) = (plan.pane.center(), Point { x: plan.pane.x - 4.0, y: 100.0 });
+    assert!(board.shown.panel.holds(pane) && !board.shown.panel.holds(beside));
 }
 
 #[test]
@@ -132,7 +153,8 @@ fn an_empty_desktop_offers_no_layout() {
         state.tidying.windows.clear();
         state.tidying.on_top.clear();
     });
-    assert_eq!(board.names().len(), 2);
+    assert_eq!(board.names().len(), 1);
+    assert!(board.letters("1").is_empty());
     let at = board.plan().entry(1).center();
     assert!(board.click(at).is_empty());
     board.key(Key::Tab, PLAIN);
