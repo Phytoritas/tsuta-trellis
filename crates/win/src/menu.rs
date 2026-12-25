@@ -255,7 +255,7 @@ fn the_shadow_of_a_menu_passes_clicks_to_either_bar() {
     let mut canvas = Canvas::new(tsuta_ui::graphics::Device::quick().unwrap()).unwrap();
     let screen = Rect::new(0.0, 0.0, 1600.0, 900.0);
     for at_bottom in [false, true] {
-        let bar = Rect::new(0.0, if at_bottom { 860.0 } else { 0.0 }, screen.w, 40.0);
+        let bar = Rect::new(0.0, if at_bottom { 864.0 } else { 0.0 }, screen.w, 36.0);
         let room = Room { screen, work: screen, bar, at_bottom, ..Room::default() };
         let mut menu = Popup::default();
         let window = menu.place(&room, &state, &mut canvas);

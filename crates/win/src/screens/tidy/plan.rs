@@ -141,7 +141,7 @@ mod tests {
 
     #[test]
     fn everything_has_its_own_place_on_the_board() {
-        assert_eq!(pane(&room(1600.0, false)), Rect::new(370.0, 48.0, WIDTH, HEIGHT));
+        assert_eq!(pane(&room(1600.0, false)), Rect::new(370.0, BAR_HEIGHT + BAR_SPACE, WIDTH, HEIGHT));
         assert_eq!(pane(&room(1600.0, true)).bottom(), 900.0 - BAR_HEIGHT - BAR_SPACE);
         let plan = plan(1600.0);
         assert_eq!(plan.tile(), TILE);

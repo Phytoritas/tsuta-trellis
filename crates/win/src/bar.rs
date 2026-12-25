@@ -71,26 +71,26 @@ struct Spot {
 const EDGE: f32 = 12.0;
 const MIDDLE: f32 = BAR_HEIGHT / 2.0;
 /// The plate under the pointer.
-const PLATE: f32 = 32.0;
+const PLATE: f32 = 30.0;
 const PLATE_RADIUS: f32 = 7.0;
 /// Between two groups on the left, and between those on the right.
 const APART: f32 = 12.0;
 const NEXT: f32 = 10.0;
 /// Small signs, and from the middle of one to the next.
 const SIGN: f32 = 15.5;
-const PITCH: f32 = 26.0;
+const PITCH: f32 = 29.0;
 /// Programs. The steps between them shrink before one is left out.
 const APP: f32 = 22.0;
-const APP_TOP: f32 = 7.0;
-const START_PITCH: f32 = 32.0;
-const APP_PITCH: (f32, f32) = (26.0, 30.0);
+const APP_TOP: f32 = 5.0;
+const START_PITCH: f32 = 36.0;
+const APP_PITCH: (f32, f32) = (28.0, 34.0);
 /// They keep this far from both sides.
 const FREE: f32 = 16.0;
 /// Parts give way before fewer programs than this are seen.
 const SEEN: usize = 8;
 /// The line both rows of small text stand on.
-const UPPER: f32 = 17.5;
-const LOWER: f32 = 30.5;
+const UPPER: f32 = 15.5;
+const LOWER: f32 = 28.5;
 /// The most that weather and song may take for their words.
 const WEATHER: f32 = 64.0;
 const TITLE: f32 = 108.0;
@@ -681,7 +681,7 @@ impl Bar {
                 if !app.windows.is_empty() && !self.progress.iter().any(|(piece, _)| *piece == spot.piece) {
                     let calls = app.wants_attention();
                     let width = if calls || app.is_active() { 12.0 } else { 5.0 };
-                    let mark = Rect::new(body.center().x - width / 2.0, 32.0, width, 2.5);
+                    let mark = Rect::new(body.center().x - width / 2.0, 30.0, width, 2.5);
                     canvas.round(mark, 1.25, if calls { desk.warm } else { desk.accent });
                 }
             }
@@ -690,7 +690,7 @@ impl Bar {
                 sign(canvas, icon, body.center().x, SIGN, desk.ink_soft);
             }
             Piece::Sharing => {
-                canvas.round(Rect::new(body.x, 7.0, body.w, 26.0), PLATE_RADIUS, desk.chosen);
+                canvas.round(Rect::new(body.x, MIDDLE - 13.0, body.w, 26.0), PLATE_RADIUS, desk.chosen);
                 sign(canvas, Icon::Computer, body.x + 17.0, 14.0, desk.chosen_ink);
                 canvas.text(words::sharing(), line(body.x + 30.0), bold(12.0), desk.chosen_ink);
             }

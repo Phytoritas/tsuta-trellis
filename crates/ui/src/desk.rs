@@ -9,7 +9,7 @@ use crate::theme::Desk;
 pub const PANE_RADIUS: f32 = 8.0;
 pub const ROW_RADIUS: f32 = 8.0;
 pub const BUTTON_RADIUS: f32 = 8.0;
-pub const BAR_HEIGHT: f32 = 40.0;
+pub const BAR_HEIGHT: f32 = 36.0;
 /// Rows with one line, and those with two.
 pub const ROW_HEIGHT: f32 = 31.0;
 pub const TALL_ROW_HEIGHT: f32 = 40.0;
