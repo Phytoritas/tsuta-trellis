@@ -337,6 +337,7 @@ impl<F: Frames> Program<F> {
     }
 
     fn open(&mut self, screen: Screen, part: Part, origin: Option<Origin>) {
+        let _hold = tsuta_index::hold_first_build();
         let place = origin.map_or(self.home, |origin| origin.site);
         let Some(site) = self.sites.get(place).or(self.sites.first()).copied() else { return };
         // Nothing comes up over a program that fills the monitor.
@@ -475,6 +476,13 @@ impl<F: Frames> Program<F> {
     pub fn is_looked_at(&self) -> bool {
         let is_on = self.state.power.as_ref().is_none_or(|power| power.screen_on);
         is_on && !self.locked && self.sites.iter().any(|site| !site.covered)
+    }
+
+    pub(crate) fn can_prepare(&self) -> bool {
+        self.is_looked_at()
+            && !self.pointed
+            && !self.state.power.as_ref().is_some_and(|power| power.saving)
+            && self.panes.iter().all(|pane| !pane.is_seen() || pane.is_bar() || pane.shown.screen == Some(Screen::Handle))
     }
 
     /// The user locked the session, or came back.
@@ -894,6 +902,7 @@ impl<F: Frames> Program<F> {
     fn draw(&mut self, index: usize) {
         let pane = &mut self.panes[index];
         let Some(change) = pane.paint.take() else { return };
+        let _hold = tsuta_index::hold_first_build();
         self.work.pictures += 1;
         let (shown, state) = (&mut pane.shown, &self.state);
         shown.dark = state.dark;
