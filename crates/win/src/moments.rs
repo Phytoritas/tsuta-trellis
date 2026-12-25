@@ -48,9 +48,14 @@ impl Running {
 #[derive(Clone, Debug, Default)]
 pub struct Moments {
     pub queue: VecDeque<Moment>,
+    /// Accessible from Recent actions. These do not block or reopen over the next arrival.
+    pub(crate) missed: VecDeque<Moment>,
     pub works: Vec<Running>,
     pub deeds: Vec<(Id, Deed)>,
     pub(crate) folders: HashMap<String, PathBuf>,
+    /// The bar loses its ring at once, but the pane can still tell how this work ended.
+    ended: Option<Running>,
+    received: VecDeque<Received>,
 }
 
 fn kind(path: &Path) -> String {
@@ -62,23 +67,50 @@ impl Moments {
         self.queue.front()
     }
     pub fn work(&self, id: Id) -> Option<&Running> {
-        self.works.iter().find(|w| w.id == id)
+        self.works
+            .iter()
+            .find(|w| w.id == id)
+            .or_else(|| self.ended.as_ref().filter(|w| w.id == id && self.front() == Some(&Moment::Work(id))))
+    }
+
+    /// History itself already survives in deeds. Never replay a hidden prompt on leaving quiet mode.
+    pub(crate) fn defer(&mut self) -> bool {
+        let changed = !self.queue.is_empty();
+        while let Some(item) = self.queue.pop_front() {
+            if item != Moment::Deeds
+                && !self.missed.contains(&item)
+                && !self.ended.as_ref().is_some_and(|r| item == Moment::Work(r.id))
+            {
+                self.missed.push_front(item);
+            }
+        }
+        self.missed.truncate(64);
+        self.ended = None;
+        changed
     }
 
     pub(crate) fn offer(&mut self, file: Received) {
+        if self.received.contains(&file) {
+            return;
+        }
+        self.received.retain(|old| old.path != file.path);
+        self.received.push_front(file.clone());
+        self.received.truncate(64);
         let folder = self.folders.get(&kind(&file.path)).cloned();
+        self.missed.retain(|m| !matches!(m, Moment::Download{file:old,..} if old.path==file.path));
         self.queue.retain(|m| !matches!(m,Moment::Download{file:old,..} if old.path==file.path));
         self.enqueue(Moment::Download { file, folder });
     }
 
-    /// Remembers the folder for the next file of this kind. True when the file got another name, because one of the
-    /// same name was there already.
+    /// The completed move reports its actual destination. A changed name means KeepBoth was used.
     pub(crate) fn moved(&mut self, path: &Path, result: &Path) -> bool {
-        let folder = result.parent().unwrap_or(result);
+        let Some(folder) = result.parent() else { return false };
+        self.received.retain(|old| old.path != path);
         let ext = kind(path);
         self.folders.insert(ext.clone(), folder.to_owned());
         self.queue.retain(|m| !matches!(m,Moment::Download{file,..} if file.path==path));
-        for m in &mut self.queue {
+        self.missed.retain(|m| !matches!(m, Moment::Download{file,..} if file.path==path));
+        for m in self.queue.iter_mut().chain(&mut self.missed) {
             if let Moment::Download { file, folder: to } = m
                 && kind(&file.path) == ext
             {
@@ -103,15 +135,33 @@ impl Moments {
     }
 
     pub(crate) fn show(&mut self, m: Moment) {
+        self.missed.retain(|known| *known != m);
+        if let Some(ended) = &self.ended
+            && m != Moment::Work(ended.id)
+        {
+            self.queue.retain(|item| *item != Moment::Work(ended.id));
+            self.ended = None;
+        }
         self.queue.retain(|known| *known != m);
         self.queue.push_front(m);
     }
 
     pub(crate) fn update(&mut self, id: Id, work: Work) {
         if matches!(work.state, WorkState::Finished | WorkState::Failed) {
-            self.works.retain(|r| r.id != id);
-            self.queue.retain(|m| *m != Moment::Work(id));
+            self.missed.retain(|item| *item != Moment::Work(id));
+            if let Some(index) = self.works.iter().position(|r| r.id == id) {
+                let mut running = self.works.remove(index);
+                if self.front() == Some(&Moment::Work(id)) {
+                    running.work = work;
+                    self.ended = Some(running);
+                } else {
+                    self.queue.retain(|m| *m != Moment::Work(id));
+                }
+            }
             return;
+        }
+        if self.ended.as_ref().is_some_and(|old| old.id == id) {
+            self.ended = None;
         }
         if let Some(running) = self.works.iter_mut().find(|r| r.id == id) {
             if running.speeds.len() == 48 {
@@ -127,6 +177,8 @@ impl Moments {
     }
 
     pub(crate) fn forget_trellis(&mut self) {
+        self.missed.retain(|m| !matches!(m, Moment::Work(Id::Trellis(_))));
+        self.ended = self.ended.take().filter(|r| matches!(r.id, Id::Win(_)));
         self.queue.retain(|m| !matches!(m, Moment::Work(Id::Trellis(_))));
         self.works.retain(|r| matches!(r.id, Id::Win(_)));
         self.deeds.retain(|(id, _)| matches!(id, Id::Win(_)));
@@ -134,7 +186,7 @@ impl Moments {
     }
 
     pub(crate) fn close_empty_history(&mut self) {
-        if self.deeds.is_empty() {
+        if self.deeds.is_empty() && self.front() != Some(&Moment::Deeds) {
             self.queue.retain(|m| *m != Moment::Deeds);
         }
     }
@@ -226,12 +278,47 @@ mod tests {
     }
 
     #[test]
+    fn a_quiet_download_can_be_recalled_without_holding_up_the_next_one() {
+        let mut m = Moments::default();
+        let file = Received { path: "a.txt".into(), bytes: 23, from: None };
+        m.offer(file.clone());
+        m.enqueue(Moment::Deeds);
+        m.update(Id::Trellis(2), work(WorkState::Running));
+        assert!(m.defer());
+        assert!(!m.defer());
+        assert!(m.front().is_none());
+        assert_eq!(m.missed.len(), 2);
+        m.offer(Received { path: "b.txt".into(), ..file });
+        assert!(matches!(m.front(),Some(Moment::Download{file,..}) if file.path==Path::new("b.txt")));
+        m.update(Id::Trellis(2), work(WorkState::Finished));
+        assert_eq!(m.missed.len(), 1);
+        m.show(m.missed[0].clone());
+        assert!(m.missed.is_empty());
+        assert!(matches!(m.front(),Some(Moment::Download{file,..}) if file.path==Path::new("a.txt")));
+    }
+
+    #[test]
+    fn a_received_file_is_offered_once_and_a_rename_still_teaches_its_folder() {
+        let mut m = Moments::default();
+        let file = Received { path: "notes.txt".into(), bytes: 25, from: None };
+        m.offer(file.clone());
+        m.queue.pop_front();
+        m.offer(file.clone());
+        assert!(m.queue.is_empty());
+        m.offer(Received { bytes: 38, ..file.clone() });
+        assert!(m.moved(&file.path, Path::new("desk/notes (2).txt")));
+        assert!(m.queue.is_empty());
+        m.offer(file);
+        assert!(matches!(m.front(),Some(Moment::Download{folder:Some(folder),..}) if folder==Path::new("desk")));
+    }
+
+    #[test]
     fn only_completed_moves_teach_the_next_download() {
         let mut m = Moments::default();
         let file = Received { path: "A.JPG".into(), bytes: 500, from: None };
         m.offer(file.clone());
         assert!(matches!(m.front(), Some(Moment::Download { folder: None, .. })));
-        m.moved(&file.path, &Path::new("photos").join(file.path.file_name().unwrap()));
+        assert!(!m.moved(&file.path, Path::new("photos/A.JPG")));
         m.offer(Received { path: "B.jpg".into(), ..file });
         assert!(matches!(m.front(),Some(Moment::Download{folder:Some(folder),..}) if folder==Path::new("photos")));
     }
