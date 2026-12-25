@@ -1,0 +1,144 @@
+use super::*;
+use crate::{demo, screens::Screen, shown::Shown, state::Part};
+use tsuta_ui::{graphics::Device, layers::Stage};
+
+fn open() -> (Shown, State, Canvas) {
+    let state = demo::state_of(Some(Screen::Drawer), Part::Usual, false);
+    let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
+    let stage = Stage::without_window(&canvas.device, 1.0);
+    let screen = Rect::new(0.0, 0.0, 1280.0, 720.0);
+    let room = Room { screen, work: screen, bar: Rect { h: 40.0, ..screen }, ..Room::default() };
+    let mut shown = Shown::new(Some(Screen::Drawer), Screen::Drawer.panel(), stage, room, 1.0, Part::Usual);
+    shown.place(&state, &mut canvas);
+    shown.layers(&state, &mut canvas);
+    shown.ask(&state, &mut canvas, |panel, cx| panel.opened(cx));
+    assert!(matches!(shown.orders.commands.as_slice(), [Command::RefreshDrawer]));
+    shown.orders = Orders::default();
+    (shown, state, canvas)
+}
+
+#[test]
+fn the_last_row_and_controls_survive_a_short_screen_and_two_hundred_items() {
+    let (mut shown, mut state, mut canvas) = open();
+    assert_eq!(parts::inner(shown.area), Rect::new(948.0, 52.0, 320.0, 656.0));
+    assert_eq!(shown.panel.manners(), Manners { focus: true, ..Manners::QUIET });
+    state.drawer =
+        state.drawer.iter().cycle().take(200).enumerate().map(|(i, t)| Thing { id: i as u64 + 1, ..t.clone() }).collect();
+    shown.ask(&state, &mut canvas, |p, cx| p.changed(What::Drawer, cx));
+    shown.key(&state, &mut canvas, Key::End, Mods::default());
+    let names = shown.panel.names(&shown.view(&state));
+    assert!(names.iter().filter(|n| matches!(n.role, Role::Entry(_))).count() < 12);
+    assert_eq!(names.iter().filter(|n| n.role == Role::Entry(true)).count(), 1);
+    shown.key(&state, &mut canvas, Key::Up, Mods { alt: true, ..Mods::default() });
+    shown.key(&state, &mut canvas, Key::Delete, Mods::default());
+    assert!(matches!(shown.orders.commands.as_slice(), [Command::OrderThing(200, 198), Command::RemoveThing(200)]));
+    state.drawer.clear();
+    shown.ask(&state, &mut canvas, |p, cx| p.changed(What::Drawer, cx));
+    shown.orders = Orders::default();
+    shown.key(&state, &mut canvas, Key::Enter, Mods::default());
+    shown.key(&state, &mut canvas, Key::Letter('Z'), Mods { ctrl: true, shift: true, alt: false });
+    assert!(shown.orders.commands.is_empty());
+    assert_eq!(shown.panel.names(&shown.view(&state)).iter().filter(|n| n.role == Role::Button).count(), 1);
+}
+
+#[test]
+fn keys_and_named_buttons_request_the_same_actions() {
+    let (mut shown, state, mut canvas) = open();
+    shown.key(&state, &mut canvas, Key::Enter, Mods::default());
+    shown.key(&state, &mut canvas, Key::Letter('Z'), Mods { ctrl: true, shift: true, alt: false });
+    assert!(matches!(
+        shown.orders.commands.as_slice(),
+        [Command::RefreshDrawer, Command::Collect(None), Command::RefreshDrawer, Command::Pack(None)]
+    ));
+    shown.orders = Orders::default();
+    let buttons = shown.panel.names(&shown.view(&state));
+    for b in buttons.into_iter().filter(|n| n.role == Role::Button) {
+        let at = b.area.center();
+        shown.pointer(&state, &mut canvas, Pointer::Down(at, Button::Left, 1), Mods::default());
+        shown.pointer(&state, &mut canvas, Pointer::Up(at, Button::Left), Mods::default());
+    }
+    assert!(shown.orders.close);
+    assert!(matches!(
+        shown.orders.commands.as_slice(),
+        [Command::RefreshDrawer, Command::Collect(None), Command::RefreshDrawer, Command::Pack(None), Command::ClearDrawer]
+    ));
+}
+
+#[test]
+fn drop_feedback_and_progress_follow_real_events() {
+    use tsuta_shell::workspace::link::{Deed, Work};
+    let (mut shown, mut state, mut canvas) = open();
+    for on in [true, false] {
+        shown.ask(&state, &mut canvas, |p, cx| p.done(Box::new(DragOver(on)), cx));
+        let names = shown.panel.names(&shown.view(&state));
+        assert_eq!(names.iter().any(|n| n.name.contains("Drop here") || n.name.contains("놓으면")), on);
+    }
+    let mut work = Work {
+        id: 34,
+        title: words::packing().into(),
+        text: "notes".into(),
+        done: 1,
+        total: 4,
+        bytes_per_second: 1,
+        state: WorkState::Running,
+        window: 0,
+    };
+    state.moments.update(Id::Trellis(34), work.clone());
+    assert!(Status::of(&state).title.is_empty());
+    state.moments.update(Id::Win(34), work.clone());
+    assert!(Status::of(&state).title.contains("25%"));
+    work.state = WorkState::Finished;
+    state.moments.update(Id::Win(34), work);
+    let folder = std::env::temp_dir();
+    let result = folder.join("notes (2).zip");
+    state.moments.done(
+        Id::Win(34),
+        Deed {
+            id: 34,
+            title: format!("{} (1)", either("ZIP으로 묶음", "Created ZIP")),
+            text: folder.to_string_lossy().into_owned(),
+            when: 0,
+            files: vec![result],
+        },
+    );
+    shown.ask(&state, &mut canvas, |p, cx| p.changed(What::Moments, cx));
+    let names = shown.panel.names(&shown.view(&state));
+    let at = names.iter().find(|n| n.role == Role::Button && n.name.contains("notes (2).zip")).unwrap().area.center();
+    shown.pointer(&state, &mut canvas, Pointer::Down(at, Button::Left, 1), Mods::default());
+    shown.pointer(&state, &mut canvas, Pointer::Up(at, Button::Left), Mods::default());
+    assert!(matches!(shown.orders.commands.as_slice(),[Command::OpenFile(path)] if *path==folder));
+}
+
+#[test]
+fn the_handle_counts_only_while_folded() {
+    let (shown, mut state, mut canvas) = open();
+    let mut handle = Screen::Handle.panel();
+    assert_eq!(handle.place(&shown.room, &state, &mut canvas), Rect::new(1256.0, 346.0, 24.0, 68.0));
+    state.open.push(Screen::Drawer);
+    handle.place(&shown.room, &state, &mut canvas);
+    assert!(!handle.holds(Point { x: 6.0, y: 20.0 }));
+    assert!(handle.names(&shown.view(&state)).is_empty());
+    state.open.clear();
+    state.drawer.clear();
+    assert_eq!(handle.place(&shown.room, &state, &mut canvas).w, 10.0);
+}
+
+#[test]
+#[ignore = "Simulates a drag inside an offscreen panel. Never calls OLE or the clipboard."]
+fn reorder_inside_and_export_once_on_leaving() {
+    let (mut shown, state, mut canvas) = open();
+    let names = shown.panel.names(&shown.view(&state));
+    let mut rows = names.iter().filter(|n| matches!(n.role, Role::Entry(_)));
+    let first = rows.next().unwrap().area.center();
+    let second = rows.next().unwrap().area;
+    let below = Point { x: first.x, y: second.bottom() - 1.0 };
+    let mut send = |event| shown.pointer(&state, &mut canvas, event, Mods::default());
+    send(Pointer::Down(first, Button::Left, 1));
+    send(Pointer::Move(below));
+    send(Pointer::Up(below, Button::Left));
+    send(Pointer::Down(first, Button::Left, 1));
+    send(Pointer::Move(Point::default()));
+    send(Pointer::Move(Point::default()));
+    send(Pointer::Up(below, Button::Left));
+    assert!(matches!(shown.orders.commands.as_slice(),[Command::OrderThing(1,1),Command::DragThings(ids)] if ids==&[1]));
+}
