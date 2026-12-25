@@ -57,20 +57,22 @@ fn pictures(canvas: &mut Canvas, item: &Thing, row: Rect, view: &View) {
     let group = item.paths.len() > 1;
     let n = item.paths.len().clamp(1, 3);
     let h = if group { 60.0 } else { 84.0 };
-    let w = if group { row.w.min(94.0) } else { row.w };
-    let pitch = ((row.w - w) / 2.0).min(79.0);
+    // Share the full width, with 10 dip of overlap for each neighbour.
+    let pitch = (row.w - 10.0) / n as f32;
+    let w = pitch + 10.0;
     for i in 0..n {
         let area = Rect::new(row.x + pitch * i as f32, row.y, w, h);
         let r = if group { 5.0 } else { 6.0 };
         if let Some(photo) = item.pictures.get(i).filter(|p| p.width > 0 && p.height > 0) {
-            if group {
+            if group || photo.width as f32 * h == photo.height as f32 * w {
                 canvas.picture(photo, area, r, 1.0);
             } else {
                 // Keep every edge of a screenshot, including legends and axes.
-                let fit = (w / photo.width as f32).min(h / photo.height as f32);
+                let inner = area.inset(2.0, 2.0);
+                let fit = (inner.w / photo.width as f32).min(inner.h / photo.height as f32);
                 let fitted = area.centered(photo.width as f32 * fit, photo.height as f32 * fit);
                 canvas.round(area, r, d.fill);
-                canvas.clipped_round(area, r, |c| c.picture(photo, fitted, 0.0, 1.0));
+                canvas.picture(photo, fitted, 5.0, 1.0);
             }
         } else {
             canvas.round(area, r, d.sheet);

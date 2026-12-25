@@ -294,7 +294,8 @@ impl Panel for Moments {
                 }
             }
             What::Clock if matches!(self.current, Some(Moment::Deeds)) => cx.orders.repaint_area(self.pane),
-            What::Files if self.photo.as_ref().is_some_and(|key| cx.state.thumbnails.contains_key(key)) => {
+            // A missing thumbnail leaves the download icon already in the first picture.
+            What::Files if self.photo.as_ref().is_some_and(|key| matches!(cx.state.thumbnails.get(key), Some(Some(_)))) => {
                 cx.orders.repaint_area(self.pane)
             }
             _ => {}

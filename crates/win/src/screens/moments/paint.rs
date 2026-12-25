@@ -2,6 +2,7 @@ use super::*;
 use crate::when;
 use std::path::Path;
 use tsuta_shell::workspace::downloads::Received;
+use tsuta_shell::workspace::link::DeedKind;
 use tsuta_ui::{
     canvas::{Align, Keep},
     desk::{BUTTON_RADIUS, STEM_WIDTH},
@@ -80,7 +81,16 @@ fn detail(state: &State, index: usize) -> Option<(String, String, Icon)> {
         let time = ago(d.when, state);
         let target = if d.text.is_empty() { d.files.first().map(|p| leaf(p)).unwrap_or_default() } else { d.text.clone() };
         let detail = if target.is_empty() { time } else { format!("{time}  ·  {target}") };
-        return Some((d.title.clone(), detail, Icon::Undo));
+        let icon = match d.kind {
+            Some(DeedKind::Move) => Icon::Forward,
+            Some(DeedKind::Copy) => Icon::Copy,
+            Some(DeedKind::Rename) => Icon::Pencil,
+            Some(DeedKind::Recycle) => Icon::Trash,
+            Some(DeedKind::Pack) => Icon::Zip,
+            Some(DeedKind::NewFolder) => Icon::FolderLine,
+            Some(DeedKind::Unknown) | None => Icon::Clock,
+        };
+        return Some((d.title.clone(), detail, icon));
     }
     m.missed.get(index - m.deeds.len()).map(|item| summary(item, state))
 }

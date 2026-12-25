@@ -8,7 +8,7 @@ use std::{
 use trellis_actions::api::{Deed as Action, Past};
 use tsuta_shell::workspace::{
     downloads::Received,
-    link::{Deed, Work, WorkState},
+    link::{Deed, DeedKind, Work, WorkState},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -204,6 +204,15 @@ impl Moments {
             let text = p.into.map(|path| path.to_string_lossy().into_owned()).unwrap_or_default();
             let deed = Deed {
                 id: p.id.0,
+                kind: match p.deed {
+                    Action::Move => Some(DeedKind::Move),
+                    Action::Copy => Some(DeedKind::Copy),
+                    Action::Pack => Some(DeedKind::Pack),
+                    Action::Recycle => Some(DeedKind::Recycle),
+                    Action::Rename | Action::RenameMany => Some(DeedKind::Rename),
+                    Action::NewFolder => Some(DeedKind::NewFolder),
+                    Action::Unpack | Action::DeleteForever | Action::Undo => None,
+                },
                 title: format!("{title} ({})", p.items),
                 text,
                 when: p.time.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(),
@@ -237,7 +246,7 @@ mod tests {
         m.update(id, work(WorkState::Running));
         m.enqueue(Moment::Reading("글".into()));
         m.update(Id::Trellis(2), work(WorkState::Running));
-        m.done(Id::Win(7), Deed { id: 7, title: "files".into(), text: String::new(), when: 1, files: Vec::new() });
+        m.done(Id::Win(7), Deed { id: 7, kind: None, title: "files".into(), text: String::new(), when: 1, files: Vec::new() });
         m.enqueue(Moment::Deeds);
         assert_eq!(m.queue.pop_front(), Some(Moment::Work(id)));
         m.update(id, work(WorkState::Held));

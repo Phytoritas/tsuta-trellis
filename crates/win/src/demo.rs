@@ -339,17 +339,21 @@ pub fn drawer(state: &mut State) {
 fn chart() -> Picture {
     const DAY: [f32; 11] = [23.4, 22.8, 24.1, 23.6, 21.9, 22.4, 24.8, 25.2, 24.4, 22., 21.6];
     const NIGHT: [f32; 11] = [16.1, 15.9, 16.2, 16., 15.8, 15.9, 16.4, 16.7, f32::NAN, 15.7, 15.5];
-    let mut pixels = [248, 254, 255, 255].repeat(240 * 160);
-    let y = |temp: f32| (144. - (temp - 14.) * 128. / 12.).round() as usize;
-    for x in 12..228 {
+    // Twice the size of the picture card. Leave the missing night as a gap.
+    const WIDTH: usize = 292 * 2;
+    const HEIGHT: usize = 84 * 2;
+    const MARGIN: usize = 24;
+    let mut pixels = [248, 254, 255, 255].repeat(WIDTH * HEIGHT);
+    let y = |temp: f32| (148. - (temp - 14.) * 128. / 12.).round() as usize;
+    for x in MARGIN..WIDTH - MARGIN {
         let mut mark = |at: usize, colour: [u8; 4]| {
-            let start = (at * 240 + x) * 4;
+            let start = (at * WIDTH + x) * 4;
             pixels[start..start + 4].copy_from_slice(&colour);
         };
         for line in [15., 20., 25.] {
             mark(y(line), [223, 231, 223, 255]);
         }
-        let place = (x - 12) as f32 / 21.6;
+        let place = (x - MARGIN) as f32 * (DAY.len() - 1) as f32 / (WIDTH - 2 * MARGIN) as f32;
         let i = place.floor() as usize;
         for (data, ink) in [(&DAY, [31, 80, 200, 255]), (&NIGHT, [75, 122, 11, 255])] {
             let value = data[i] + (data[i + 1] - data[i]) * place.fract();
@@ -360,14 +364,14 @@ fn chart() -> Picture {
             }
         }
     }
-    Picture { width: 240, height: 160, pixels }
+    Picture { width: WIDTH as u32, height: HEIGHT as u32, pixels }
 }
 
 pub fn moments(state: &mut State) {
     use crate::moments::{Id, Moment};
     use tsuta_shell::workspace::{
         downloads::Received,
-        link::{Deed, Work as Transfer, WorkState},
+        link::{Deed, DeedKind, Work as Transfer, WorkState},
     };
     let now = when::seconds(state.now) as u64;
     let m = &mut state.moments;
@@ -392,12 +396,21 @@ pub fn moments(state: &mut State) {
         );
     }
     m.enqueue(Moment::Reading("방울토마토\n씨 뿌린 날 11월 28일\n옮겨 심는 날 1월 6일".into()));
-    for (id, title, text, minutes) in
-        [(1, "파일 12개 옮김", "관찰 기록", 2), (2, "이름 5개 바꿈", "온실", 6), (3, "휴지통으로 보냄", "온실 통로.jpg", 9)]
-    {
+    for (id, kind, title, text, minutes) in [
+        (1, DeedKind::Move, "파일 12개 옮김", "관찰 기록", 2),
+        (2, DeedKind::Rename, "이름 5개 바꿈", "온실", 6),
+        (3, DeedKind::Recycle, "휴지통으로 보냄", "온실 통로.jpg", 9),
+    ] {
         m.done(
             Id::Trellis(id),
-            Deed { id, title: title.into(), text: text.into(), when: now - 60 * minutes, files: vec![path_of(text)] },
+            Deed {
+                id,
+                kind: Some(kind),
+                title: title.into(),
+                text: text.into(),
+                when: now - 60 * minutes,
+                files: vec![path_of(text)],
+            },
         );
     }
     m.enqueue(Moment::Deeds);
@@ -722,11 +735,16 @@ impl Demo {
         state.find.known = finder.state().entries;
     }
 
-    fn thumbnails(&mut self, state: &mut State, wanted: Vec<ThumbnailKey>) {
-        state.thumbnails.clear();
+    fn thumbnails(&mut self, state: &mut State, wanted: Vec<ThumbnailKey>, reply: &mut Reply) {
+        // As in Engines, a cached answer (including a miss) needs no new delivery.
+        state.thumbnails.retain(|key, _| wanted.contains(key));
         for key in wanted {
+            if state.thumbnails.contains_key(&key) {
+                continue;
+            }
             let picture = art_of(&key.path).and_then(|name| self.photo(name, "jpg", Some((key.edge, key.edge * 3 / 4))));
             state.thumbnails.insert(key, picture);
+            reply.change(What::Files);
         }
     }
 
@@ -786,10 +804,7 @@ impl Engine for Demo {
                 self.find(state, &text, limit);
                 reply.change(What::Find);
             }
-            Command::Thumbnails(wanted) => {
-                self.thumbnails(state, wanted);
-                reply.change(What::Files);
-            }
+            Command::Thumbnails(wanted) => self.thumbnails(state, wanted, &mut reply),
             Command::Preview(path, edge) => {
                 state.preview = self.preview(&path, edge).map(Arc::new);
                 reply.change(What::Files);
