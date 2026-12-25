@@ -3,13 +3,15 @@ use crate::{state::Command, words};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
+    os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 use trellis_files::api::Picture;
 use tsuta_shell::system::clipboard::Content;
+use windows::{Win32::Storage::FileSystem::*, core::HSTRING};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
@@ -46,6 +48,18 @@ pub(crate) struct Drawer {
     pub things: Vec<Thing>,
 }
 
+/// Count saved entries without loading the originals or their previews.
+pub(crate) fn saved_count(home: &Path) -> usize {
+    #[derive(Deserialize)]
+    struct List {
+        things: Vec<serde::de::IgnoredAny>,
+    }
+    fs::read(home.join("drawer.json"))
+        .ok()
+        .and_then(|data| serde_json::from_slice::<List>(&data).ok())
+        .map_or(0, |list| list.things.len())
+}
+
 fn stamp(bytes: &[u8]) -> u64 {
     bytes.iter().fold(14695981039346656037, |h, b| (h ^ u64::from(*b)).wrapping_mul(1099511628211))
 }
@@ -60,22 +74,68 @@ fn same(a: &Path, b: &Path) -> bool {
     a == b || a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
 }
 
+/// RECALL_ON_OPEN may be visible only in a directory listing. Even opening the
+/// file for metadata first can recall it. See trellis_files::scan::named.
+fn record(path: &Path) -> Option<WIN32_FIND_DATAW> {
+    if !path.is_absolute() || path.file_name()?.to_string_lossy().contains(['*', '?', '\0']) {
+        return None;
+    }
+    let mut data = WIN32_FIND_DATAW::default();
+    unsafe {
+        let handle = FindFirstFileExW(
+            &HSTRING::from(path.as_os_str()),
+            FindExInfoBasic,
+            (&raw mut data).cast(),
+            FindExSearchNameMatch,
+            None,
+            FIND_FIRST_EX_FLAGS(0),
+        )
+        .ok()?;
+        let _ = FindClose(handle);
+    }
+    Some(data)
+}
+
+fn local(data: &WIN32_FIND_DATAW) -> bool {
+    let flags = data.dwFileAttributes;
+    let link = flags & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 && data.dwReserved0 & 0x2000_0000 != 0;
+    !link
+        && flags
+            & (FILE_ATTRIBUTE_DIRECTORY.0
+                | FILE_ATTRIBUTE_OFFLINE.0
+                | FILE_ATTRIBUTE_RECALL_ON_OPEN.0
+                | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0)
+            == 0
+}
+
+fn thumbnail(path: &Path, data: &WIN32_FIND_DATAW) -> Option<Arc<Picture>> {
+    if !local(data) || data.nFileSizeHigh != 0 || data.nFileSizeLow > 32 << 20 {
+        return None;
+    }
+    let file = fs::File::options().read(true).custom_flags(FILE_FLAG_OPEN_NO_RECALL.0).open(path).ok()?;
+    let mut bytes = Vec::with_capacity(data.nFileSizeLow as usize);
+    file.take(u64::from(data.nFileSizeLow)).read_to_end(&mut bytes).ok()?;
+    let p = tsuta_shell::Picture::decode(&bytes, 112).ok()?;
+    Some(Arc::new(Picture { width: p.width, height: p.height, pixels: p.pixels.to_vec() }))
+}
+
 impl Thing {
     pub(crate) fn refresh(&mut self) {
-        self.missing = self.paths.iter().any(|path| !path.exists());
-        self.pictures = self
-            .paths
-            .iter()
-            .filter(|p| photo(p))
-            .take(3)
-            .filter_map(|path| {
-                if fs::metadata(path).ok()?.len() > 32 << 20 {
-                    return None;
-                }
-                let p = tsuta_shell::Picture::decode(&fs::read(path).ok()?, 112).ok()?;
-                Some(Arc::new(Picture { width: p.width, height: p.height, pixels: p.pixels.to_vec() }))
-            })
-            .collect();
+        self.missing = false;
+        self.pictures.clear();
+        for (i, path) in self.paths.iter().enumerate() {
+            let Some(data) = record(path) else {
+                self.missing = true;
+                continue;
+            };
+            if i < 3
+                && self.kind == Kind::Picture
+                && photo(path)
+                && let Some(picture) = thumbnail(path, &data)
+            {
+                self.pictures.push(picture);
+            }
+        }
     }
 
     fn private_path(&self, home: &Path) -> Option<PathBuf> {
@@ -90,7 +150,10 @@ impl Thing {
 
     pub(crate) fn discard(&self, home: &Path) {
         let (Some(expected), Some(path)) = (self.stamp, self.private_path(home)) else { return };
-        if self.paths.as_slice() == std::slice::from_ref(&path) && fs::read(&path).is_ok_and(|bytes| stamp(&bytes) == expected) {
+        if self.paths.as_slice() == std::slice::from_ref(&path)
+            && record(&path).as_ref().is_some_and(local)
+            && fs::read(&path).is_ok_and(|bytes| stamp(&bytes) == expected)
+        {
             let _ = fs::remove_file(path);
         }
     }
@@ -146,14 +209,14 @@ impl Drawer {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
             if !self.things.iter().flat_map(|t| &t.paths).chain(&fresh).any(|p| same(p, &path)) {
-                fs::metadata(&path)?;
                 fresh.push(path);
             }
         }
-        let grouped = fresh.len() > 1 && fresh.iter().all(|p| photo(p)) && fresh.iter().all(|p| p.parent() == fresh[0].parent());
+        let folder = |p: &Path| record(p).is_some_and(|d| d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0);
+        let grouped = fresh.len() > 1 && fresh.iter().all(|p| photo(p) && p.parent() == fresh[0].parent() && !folder(p));
         let mut paths = fresh.into_iter();
         while let Some(path) = paths.next() {
-            let kind = if path.is_dir() {
+            let kind = if folder(&path) {
                 Kind::Folder
             } else if photo(&path) {
                 Kind::Picture
@@ -195,12 +258,13 @@ impl Drawer {
             Content::Files(_) => return Err(io::ErrorKind::InvalidInput.into()),
         };
         let fingerprint = stamp(&bytes);
-        if self
-            .things
-            .iter()
-            .filter(|t| t.stamp == Some(fingerprint))
-            .any(|t| t.paths.first().and_then(|p| fs::read(p).ok()).is_some_and(|b| b == *bytes))
-        {
+        if self.things.iter().filter(|t| t.stamp == Some(fingerprint)).any(|t| {
+            t.paths
+                .first()
+                .filter(|p| record(p).as_ref().is_some_and(local))
+                .and_then(|p| fs::read(p).ok())
+                .is_some_and(|b| b == *bytes)
+        }) {
             return Ok(());
         }
         fs::create_dir_all(home.join("drawer"))?;
@@ -231,27 +295,88 @@ impl Drawer {
 }
 
 pub(crate) fn sources(things: &[Thing]) -> io::Result<Vec<PathBuf>> {
-    let mut paths = Vec::new();
-    for path in things.iter().flat_map(|item| &item.paths) {
-        fs::metadata(path)?;
-        paths.push(path.clone());
-    }
-    if paths.is_empty() {
+    let (paths, skipped) = available(things)?;
+    if skipped {
         return Err(io::ErrorKind::NotFound.into());
     }
     Ok(paths)
 }
 
-/// Everything that is still there, and whether something is gone.
+/// A collection can still include the remaining pictures from a group.
+/// The caller tells the user when the selection changed.
 pub(crate) fn available(things: &[Thing]) -> io::Result<(Vec<PathBuf>, bool)> {
-    let all = things.iter().flat_map(|item| &item.paths);
-    let (paths, gone): (Vec<_>, Vec<_>) = all.cloned().partition(|path| fs::metadata(path).is_ok());
-    if paths.is_empty() { Err(io::ErrorKind::NotFound.into()) } else { Ok((paths, !gone.is_empty())) }
+    let mut paths = Vec::new();
+    let mut skipped = false;
+    for path in things.iter().flat_map(|item| &item.paths) {
+        if record(path).is_some() {
+            paths.push(path.clone());
+        } else {
+            skipped = true;
+        }
+    }
+    if paths.is_empty() {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    Ok((paths, skipped))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_group_can_be_collected_without_a_vanished_photo() {
+        let home = std::env::temp_dir().join(format!("tsuta-drawer-group-{}", std::process::id()));
+        fs::create_dir(&home).unwrap();
+        let red = home.join("red.jpg");
+        let green = home.join("green.jpg");
+        fs::write(&red, include_bytes!("../assets/hill-small.jpg")).unwrap();
+        fs::write(&green, include_bytes!("../assets/greenhouse-small.jpg")).unwrap();
+        let mut drawer = Drawer::default();
+        drawer.change(&home, Command::AddToDrawer(vec![red.clone(), green.clone()])).unwrap();
+        assert_eq!(drawer.things.len(), 1);
+        fs::write(home.join("drawer.json"), serde_json::to_vec(&drawer).unwrap()).unwrap();
+        assert_eq!(saved_count(&home), 1);
+        fs::remove_file(&red).unwrap();
+        drawer.change(&home, Command::RefreshDrawer).unwrap();
+        assert!(drawer.things[0].missing);
+        assert_eq!(available(&drawer.things).unwrap(), (vec![green.clone()], true));
+        assert_eq!(sources(&drawer.things).unwrap_err().kind(), io::ErrorKind::NotFound);
+        for item in drawer.change(&home, Command::RemoveThing(1)).unwrap() {
+            item.discard(&home);
+        }
+        assert!(green.is_file());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_picture_gets_its_thumbnail_only_once_on_disk() {
+        for attr in [FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS] {
+            assert!(!local(&WIN32_FIND_DATAW {
+                dwFileAttributes: attr.0 | FILE_ATTRIBUTE_REPARSE_POINT.0,
+                ..Default::default()
+            }));
+        }
+        let home = std::env::temp_dir().join(format!("tsuta-drawer-offline-{}", std::process::id()));
+        fs::create_dir(&home).unwrap();
+        let photo = home.join("hill.jpg");
+        fs::write(&photo, include_bytes!("../assets/hill-small.jpg")).unwrap();
+        let name = HSTRING::from(photo.as_os_str());
+        unsafe {
+            SetFileAttributesW(&name, FILE_ATTRIBUTE_OFFLINE).unwrap();
+        }
+        let mut drawer = Drawer::default();
+        drawer.change(&home, Command::AddToDrawer(vec![photo])).unwrap();
+        assert!(!drawer.things[0].missing);
+        assert!(drawer.things[0].pictures.is_empty());
+        unsafe {
+            SetFileAttributesW(&name, FILE_ATTRIBUTE_NORMAL).unwrap();
+        }
+        drawer.change(&home, Command::RefreshDrawer).unwrap();
+        assert_eq!(drawer.things[0].pictures.len(), 1);
+        fs::remove_dir_all(home).unwrap();
+    }
+
     #[test]
     fn a_drop_twice_a_vanished_original_and_an_edited_copy() {
         let home = std::env::temp_dir().join(format!("tsuta-drawer-{}", std::process::id()));
