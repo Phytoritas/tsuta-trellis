@@ -77,43 +77,43 @@
   "win": {
     "screens": {
       "sheet": {
-        "firstMs": null,
-        "againP95Ms": null
+        "firstMs": 13.2,
+        "againP95Ms": 5.5
       },
       "sound": {
-        "firstMs": null,
-        "againP95Ms": null
+        "firstMs": 12.3,
+        "againP95Ms": 5.3
       },
       "find": {
-        "firstMs": null,
-        "againP95Ms": null
+        "firstMs": 11.4,
+        "againP95Ms": 5.6
       },
       "tidy": {
-        "firstMs": null,
-        "againP95Ms": null
+        "firstMs": 12.6,
+        "againP95Ms": 8.3
       },
       "resume": {
-        "firstMs": null,
-        "againP95Ms": null
+        "firstMs": 22.5,
+        "againP95Ms": 8.3
       },
       "drawer": {
-        "firstMs": null,
-        "againP95Ms": null
+        "firstMs": 12.0,
+        "againP95Ms": 5.1
       },
       "moments": {
-        "firstMs": null,
-        "againP95Ms": null
+        "firstMs": 9.8,
+        "againP95Ms": 5.5
       }
     },
-    "startMiB": null,
-    "afterScreensMiB": null,
-    "idleCpuPercent": null,
-    "programBytes": null,
+    "startMiB": 18.0,
+    "afterScreensMiB": 29.9,
+    "idleCpuPercent": 0.04,
+    "programBytes": 48323072,
     "firstIndexSeconds": null,
     "firstIndexPeakMiB": null,
     "method": {
-      "en": null,
-      "ko": null
+      "en": "Middle of three runs of the release build on the same PC. Each panel was opened again ten times while other work kept 30 to 60 % of the processor busy. The times run from the open command to the first frame handed to Windows, and 95 % of the repeat openings stay within the second column. The file index held 630,000 names.",
+      "ko": "같은 PC에서 배포용 빌드로 세 번 재고 가운데 값을 적었습니다. 화면마다 열 번씩 다시 열었고, 그동안 다른 작업이 프로세서의 30~60%를 쓰고 있었습니다. 여는 명령부터 첫 화면을 Windows에 넘길 때까지의 시간이며, 다시 열기의 95%가 둘째 열의 시간 안에 들어옵니다. 파일 색인에는 이름 63만 개가 있었습니다."
     }
   }
 }

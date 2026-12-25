@@ -180,9 +180,11 @@ function features(list, language, root) {
 function winSpeeds(data, words) {
   const labels = words.speed.win;
   const number = new Intl.NumberFormat(words.locale.replace("_", "-"), { maximumFractionDigits: 4 });
-  const units = { startMiB: "MiB", afterScreensMiB: "MiB", idleCpuPercent: "%", programBytes: "MiB", firstIndexSeconds: "s", firstIndexPeakMiB: "MiB" };
+  const time = new Intl.NumberFormat(words.locale.replace("_", "-"), { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  // A megabyte is 2^20 bytes, as Windows counts it.
+  const units = { startMiB: "MB", afterScreensMiB: "MB", idleCpuPercent: "%", programBytes: "MB", firstIndexSeconds: "s", firstIndexPeakMiB: "MB" };
   const figures = Object.entries(units).filter(([key]) => data[key] != null).map(([key, unit]) => {
-    const value = key === "programBytes" ? round(data[key] / 2 ** 20) : data[key];
+    const value = key === "programBytes" ? Math.round(data[key] / 2 ** 20) : data[key];
     return { label: labels.labels[key], value: number.format(value) + " " + unit };
   });
   const panels = Object.entries(data.screens).filter(([, row]) => row.firstMs != null || row.againP95Ms != null);
@@ -191,7 +193,7 @@ function winSpeeds(data, words) {
     headings: columns.map((key) => key === "firstMs" ? labels.first : labels.again),
     rows: panels.map(([key, row]) => ({
       name: labels.panels[key],
-      values: columns.map((k) => row[k] == null ? "" : number.format(row[k]) + " ms"),
+      values: columns.map((k) => row[k] == null ? "" : time.format(row[k]) + " ms"),
     })),
   } : null;
   return {
