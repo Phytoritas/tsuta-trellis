@@ -174,7 +174,9 @@ mod tests {
             Err(E_ABORT.into())
         });
         assert_eq!(result.unwrap_err().code(), E_ABORT);
-        assert_eq!(PathBuf::from(crate::text::until_end(&path)), file);
+        // The folder for temporary files can have a short name, which the shell spells out.
+        let shown = PathBuf::from(crate::text::until_end(&path));
+        assert_eq!(shown.canonicalize().unwrap(), file.canonicalize().unwrap());
     }
 
     #[test]

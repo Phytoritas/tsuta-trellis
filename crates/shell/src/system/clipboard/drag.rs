@@ -565,6 +565,16 @@ unsafe extern "system" fn check(_: HWND, _: u32, timer: usize, _: u32) {
 }
 
 impl Offer {
+    /// Files are only copied. Some editors take a text only as a move, and the
+    /// drawer keeps its own copy whatever the target answers.
+    fn allowed(&self) -> DROPEFFECT {
+        if self.0.iter().any(|(id, _)| *id == CF_HDROP.0) {
+            DROPEFFECT_COPY
+        } else {
+            DROPEFFECT_COPY | DROPEFFECT_MOVE
+        }
+    }
+
     pub fn carry(self, quit: Option<HANDLE>) -> Result<()> {
         if !held() {
             trace("released before ole");
@@ -575,6 +585,7 @@ impl Offer {
 
     fn run(self, quit: Option<HANDLE>) -> Result<(HRESULT, DROPEFFECT)> {
         let _ole = Apartment::enter()?;
+        let allowed = self.allowed();
         let object: IDataObject = Offered(self.0).into();
         let mut effect = DROPEFFECT_NONE;
         // OLE can spin before its first source callback when entered from
@@ -592,7 +603,7 @@ impl Offer {
             DoDragDrop(
                 &object,
                 &IDropSource::from(Source(AtomicBool::new(false))),
-                DROPEFFECT_COPY,
+                allowed,
                 &mut effect,
             )
         };
@@ -730,6 +741,7 @@ mod tests {
             let offer = std::thread::spawn(move || writing(text, title))
                 .join()
                 .unwrap();
+            assert_eq!(offer.allowed(), DROPEFFECT_COPY | DROPEFFECT_MOVE);
             let object: IDataObject = Offered(offer.0).into();
             unsafe {
                 let list = object.EnumFormatEtc(DATADIR_GET.0 as u32).unwrap();
@@ -829,6 +841,7 @@ mod tests {
         let _ole = Apartment::enter().unwrap();
         let path = PathBuf::from(r"C:\온실\leaf.txt");
         let offer = files(std::slice::from_ref(&path), None);
+        assert_eq!(offer.allowed(), DROPEFFECT_COPY);
         let object: IDataObject = Offered(offer.0).into();
         unsafe {
             object.QueryGetData(&format(CF_HDROP.0)).ok().unwrap();
