@@ -309,11 +309,18 @@ impl Canvas {
         if self.layouts.len() > 2_000 {
             self.layouts.retain(|_, layout| layout.used.get() >= oldest);
         }
-        if self.pictures.len() > 600 {
-            self.pictures.retain(|_, held| held.used >= oldest);
-        }
-        let bytes = |held: &Held| held.picture.pixels.len();
-        if self.pictures.values().map(bytes).sum::<usize>() > MOST_BYTES {
+        // A preview can be replaced on every opening. Once only the canvas
+        // holds it, no caller can reuse its address to find the bitmap.
+        let crowded = self.pictures.len() > 600;
+        let mut bytes = 0;
+        self.pictures.retain(|_, held| {
+            if Arc::strong_count(&held.picture) == 1 || (crowded && held.used < oldest) {
+                return false;
+            }
+            bytes += held.picture.pixels.len();
+            true
+        });
+        if bytes > MOST_BYTES {
             let last = self.frame.saturating_sub(2);
             self.pictures.retain(|_, held| held.used >= last);
         }
@@ -1865,6 +1872,23 @@ fn trace(data: &str, filled: bool, sink: &ID2D1GeometrySink) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacing_a_preview_keeps_only_the_pictures_still_in_use() {
+        let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
+        let picture = || Arc::new(Picture { width: 32, height: 24, pixels: vec![0; 32 * 24 * 4] });
+        let icon = picture();
+        let first = canvas.held(&icon).unwrap();
+        for _ in 0..16 {
+            canvas.begin(1.5);
+            let preview = picture();
+            canvas.held(&preview).unwrap();
+            assert_eq!(canvas.pictures.len(), 2);
+        }
+        canvas.begin(1.5);
+        assert_eq!(canvas.pictures.len(), 1);
+        assert_eq!(first, canvas.held(&icon).unwrap());
+    }
 
     #[test]
     fn every_layer_of_an_emblem_has_room_for_its_colours() {
