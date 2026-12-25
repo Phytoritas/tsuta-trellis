@@ -5,9 +5,9 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant, UNIX_EPOCH};
-use trellis_actions::api::{ActionId, ActionKind, ActionState, ActionStatus, Past};
+use trellis_actions::api::{ActionId, ActionKind, ActionState, ActionStatus, Deed as Action, Past};
 use trellis_words::words;
-use tsuta_shell::workspace::link::{Deed, FromTrellis, TrellisTab, Work, WorkState};
+use tsuta_shell::workspace::link::{Deed, DeedKind, FromTrellis, TrellisTab, Work, WorkState};
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -262,6 +262,16 @@ impl Reports {
 
 fn deed(past: Past) -> Deed {
     let n = past.items;
+    // Pack and Copy share ActionKind::Copy, but have different signs in Recent actions.
+    let kind = match past.deed {
+        Action::Copy => Some(DeedKind::Copy),
+        Action::Move => Some(DeedKind::Move),
+        Action::Rename | Action::RenameMany => Some(DeedKind::Rename),
+        Action::Recycle => Some(DeedKind::Recycle),
+        Action::Pack => Some(DeedKind::Pack),
+        Action::NewFolder => Some(DeedKind::NewFolder),
+        Action::Unpack | Action::DeleteForever | Action::Undo => None,
+    };
     let title = match past.kind {
         ActionKind::Copy => (words().copied)(n),
         ActionKind::Move => (words().moved)(n),
@@ -273,6 +283,7 @@ fn deed(past: Past) -> Deed {
         past.into.as_ref().or_else(|| past.names.first()).map(|path| path.to_string_lossy().into_owned()).unwrap_or_default();
     Deed {
         id: past.id.0,
+        kind,
         title,
         text,
         when: past.time.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(),
@@ -348,7 +359,7 @@ mod tests {
         };
         reports.history(vec![action.clone()], None);
         reports.history(vec![action.clone()], None);
-        assert!(matches!(rx.try_recv(), Ok(FromTrellis::Done(Deed { id: 41, when: 1234, .. }))));
+        assert!(matches!(rx.try_recv(), Ok(FromTrellis::Done(Deed { id: 41, kind: Some(DeedKind::Rename), when: 1234, .. }))));
         assert!(rx.try_recv().is_err());
         action.partly = true;
         reports.history(vec![action], Some((ActionId(41), false)));

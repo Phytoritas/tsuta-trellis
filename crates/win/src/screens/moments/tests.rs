@@ -69,6 +69,32 @@ impl DemoPane {
 }
 
 #[test]
+fn a_missing_demo_thumbnail_needs_no_second_frame_or_repeated_delivery() {
+    use crate::engine::Engine;
+    let mut demo = Demo::new(None);
+    let mut d = DemoPane::new(None);
+    for opening in 0..2 {
+        if opening != 0 {
+            d.shown.ask(&d.state, &mut d.canvas, |p, cx| p.opened(cx));
+        }
+        let mut orders = std::mem::take(&mut d.shown.orders);
+        assert!(orders.paint.is_some());
+        let request = orders.commands.pop().unwrap();
+        assert!(matches!(request, Command::Thumbnails(_)));
+        let reply = demo.carry_out(&mut d.state, request);
+        assert_eq!(reply.changed.contains(&What::Files), opening == 0);
+        for change in reply.changed {
+            d.shown.ask(&d.state, &mut d.canvas, |p, cx| p.changed(change, cx));
+        }
+        assert!(d.shown.orders.paint.is_none());
+    }
+    let thumbnail = d.state.thumbnails.values_mut().next().unwrap();
+    *thumbnail = Some(std::sync::Arc::new(trellis_files::api::Picture { width: 1, height: 1, pixels: vec![255; 4] }));
+    d.shown.ask(&d.state, &mut d.canvas, |p, cx| p.changed(What::Files, cx));
+    assert!(d.shown.orders.paint.is_some());
+}
+
+#[test]
 fn a_download_waits_under_the_pointer_and_never_moves_on_timeout() {
     let mut d = DemoPane::new(None);
     let at = d.shown.inside().center();

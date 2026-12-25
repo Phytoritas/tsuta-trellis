@@ -416,7 +416,9 @@ impl Bar {
             let ring = if let Some(i) = self.progress.iter().position(|(piece, _)| *piece == spot.piece) {
                 self.progress.swap_remove(i).1
             } else {
-                let ring = cx.stage.ring(Ring::new(13.3, 1.9, cx.desk.accent));
+                // The dash is painted into the bar. Only its handover to or from a ring needs paint.
+                cx.orders.repaint_area(Self::whole(spot));
+                let ring = cx.stage.ring(Ring::new(12.0, 1.8, cx.desk.accent));
                 cx.stage.above.add(&ring);
                 ring
             };
@@ -424,7 +426,10 @@ impl Bar {
             ring.part_to(part, Motion::new(150, Curve::EVEN));
             next.push((spot.piece.clone(), ring));
         }
-        for (_, old) in self.progress.drain(..) {
+        for (piece, old) in self.progress.drain(..) {
+            if let Some(spot) = self.spots.iter().find(|spot| spot.piece == piece) {
+                cx.orders.repaint_area(Self::whole(spot));
+            }
             cx.stage.above.remove(&old);
         }
         self.progress = next;
@@ -673,7 +678,7 @@ impl Bar {
                     let first = app.name.chars().next().map(|letter| letter.to_uppercase().to_string()).unwrap_or_default();
                     canvas.text(&first, body, bold(12.0).aligned(Align::Center), desk.ink_soft);
                 }
-                if !app.windows.is_empty() {
+                if !app.windows.is_empty() && !self.progress.iter().any(|(piece, _)| *piece == spot.piece) {
                     let calls = app.wants_attention();
                     let width = if calls || app.is_active() { 12.0 } else { 5.0 };
                     let mark = Rect::new(body.center().x - width / 2.0, 32.0, width, 2.5);
@@ -1219,6 +1224,22 @@ mod tests {
         assert_eq!(work_piece(&state, &[], &running), Piece::Start);
         running.id = crate::moments::Id::Win(1);
         assert_eq!(work_piece(&state, spots, &running), Piece::Start);
+    }
+
+    #[test]
+    fn the_dash_changes_only_when_the_ring_appears_or_goes() {
+        let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
+        let mut state = demo::state(false);
+        let mut bar = shown(&state, 1600.0, false, &mut canvas);
+        demo::moments(&mut state);
+        for (ended, paint) in [(false, true), (false, false), (true, true), (true, false)] {
+            if ended {
+                state.moments.works.clear();
+            }
+            bar.orders.paint = None;
+            bar.ask(&state, &mut canvas, |p, cx| p.changed(What::Moments, cx));
+            assert_eq!(bar.orders.paint.is_some(), paint);
+        }
     }
 
     #[test]

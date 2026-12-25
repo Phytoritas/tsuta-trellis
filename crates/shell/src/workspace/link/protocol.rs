@@ -106,9 +106,25 @@ pub struct Work {
     pub window: i64,
 }
 
+/// Independent of the words in the title. Older peers only send the words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeedKind {
+    Move,
+    Copy,
+    Rename,
+    Recycle,
+    Pack,
+    NewFolder,
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Deed {
     pub id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<DeedKind>,
     /// In words for the user, like 파일 12개 옮김.
     pub title: String,
     pub text: String,
@@ -208,6 +224,32 @@ mod tests {
         let more = serde_json::json!({"say": "hello", "version": 2, "colour": "green"});
         unpacker.add(&packed(&more).unwrap());
         assert_eq!(unpacker.next(), Ok(Some(ToTrellis::Hello { version: 2 })));
+    }
+
+    #[test]
+    fn deeds_keep_their_words_across_versions() {
+        let mut msg =
+            serde_json::json!({"say":"done","id":4,"title":"이름 바꿈","text":"a","when":30});
+        let mut unpacker = Unpacker::default();
+        for (kind, expected) in [
+            (None, None),
+            (Some("rename"), Some(DeedKind::Rename)),
+            (Some("later"), Some(DeedKind::Unknown)),
+        ] {
+            if let Some(name) = kind {
+                msg["kind"] = name.into();
+            }
+            unpacker.add(&packed(&msg).unwrap());
+            let Some(FromTrellis::Done(deed)) = unpacker.next().unwrap() else {
+                panic!("expected a complete deed");
+            };
+            assert_eq!(deed.kind, expected);
+            assert_eq!(deed.title, "이름 바꿈");
+            if expected != Some(DeedKind::Unknown) {
+                let sent = serde_json::to_value(FromTrellis::Done(deed)).unwrap();
+                assert_eq!(sent.get("kind"), msg.get("kind"));
+            }
+        }
     }
 
     #[test]

@@ -18,6 +18,42 @@ fn open() -> (Shown, State, Canvas) {
 }
 
 #[test]
+fn pictures_reach_both_edges_in_a_stack_and_keep_a_single_screenshot_whole() {
+    use std::sync::Arc;
+    use trellis_files::api::Picture;
+    let (mut shown, mut state, mut canvas) = open();
+    let inks = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]];
+    state.drawer[0].pictures =
+        inks.iter().map(|ink| Arc::new(Picture { width: 80, height: 80, pixels: ink.repeat(80 * 80) })).collect();
+    for count in [3, 2, 1] {
+        state.drawer[0].paths.truncate(count);
+        state.drawer[0].pictures.truncate(count);
+        shown.ask(&state, &mut canvas, |p, cx| p.changed(What::Drawer, cx));
+        let view = shown.view(&state);
+        let row = shown.panel.names(&view).into_iter().find(|n| matches!(n.role, Role::Entry(_))).unwrap().area;
+        let card = canvas.picture_of((292, 84), 1.0, |c| c.moved(-row.x, -row.y, |c| shown.panel.paint(c, row, &view))).unwrap();
+        let pixel = |x: usize, y: usize| {
+            let start = 4 * (y * 292 + x);
+            &card.pixels[start..start + 4]
+        };
+        if count > 1 {
+            let pitch = if count == 3 { 94 } else { 141 };
+            for (i, ink) in inks.iter().take(count).enumerate() {
+                assert_eq!(pixel(i * pitch + 3, 30), ink);
+            }
+            assert_eq!(pixel(288, 30), inks[count - 1]);
+        } else {
+            // The square fits at its own size inside the two dip inset, with round corners.
+            assert_eq!(pixel(106, 42), inks[0]);
+            assert_eq!(pixel(185, 42), inks[0]);
+            assert_eq!(pixel(146, 2), inks[0]);
+            assert_ne!(pixel(105, 42), inks[0]);
+            assert_ne!(pixel(106, 2), inks[0]);
+        }
+    }
+}
+
+#[test]
 fn the_last_row_and_controls_survive_a_short_screen_and_two_hundred_items() {
     let (mut shown, mut state, mut canvas) = open();
     assert_eq!(parts::inner(shown.area), Rect::new(948.0, 52.0, 320.0, 656.0));
@@ -95,7 +131,8 @@ fn drop_feedback_and_progress_follow_real_events() {
         Id::Win(34),
         Deed {
             id: 34,
-            title: format!("{} (1)", either("ZIP으로 묶음", "Created ZIP")),
+            kind: Some(DeedKind::Pack),
+            title: "Archive".into(),
             text: folder.to_string_lossy().into_owned(),
             when: 0,
             files: vec![result],

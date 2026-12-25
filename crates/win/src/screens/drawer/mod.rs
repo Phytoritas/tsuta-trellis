@@ -15,7 +15,7 @@ use crate::{
 };
 use layout::{Layout, Rows};
 use std::{any::Any, path::PathBuf, time::Duration};
-use tsuta_shell::workspace::link::WorkState;
+use tsuta_shell::workspace::link::{DeedKind, WorkState};
 use tsuta_ui::{
     canvas::Canvas,
     geometry::{Point, Rect},
@@ -86,12 +86,10 @@ impl Status {
             }
             return Self { title, detail: running.work.text.clone(), folder: None };
         }
-        let packed = either("ZIP으로 묶음", "Created ZIP");
-        let copied = either("폴더에 모음", "Collected files");
         if let Some((_, deed)) = moments.deeds.iter().find(|(id, d)| {
-            matches!(id, Id::Win(_)) && (d.title.starts_with(packed) || d.title.starts_with(copied)) && !d.text.is_empty()
+            matches!(id, Id::Win(_)) && matches!(d.kind, Some(DeedKind::Pack | DeedKind::Copy)) && !d.text.is_empty()
         }) {
-            let detail = if deed.title.starts_with(packed) {
+            let detail = if deed.kind == Some(DeedKind::Pack) {
                 deed.files.first().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| deed.text.clone())
             } else {
                 deed.text.clone()
