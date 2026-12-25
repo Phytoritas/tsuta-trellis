@@ -168,6 +168,11 @@ impl Moments {
     }
 
     pub(crate) fn update(&mut self, id: Id, work: Work) {
+        self.report(id, work, true);
+    }
+
+    /// The bar always follows the work. Trellis already shows it in its own foreground window.
+    pub(crate) fn report(&mut self, id: Id, work: Work, offer: bool) {
         if let Id::Trellis(number) = id {
             self.trellis_finished = (work.state == WorkState::Finished).then_some(number);
         }
@@ -196,7 +201,9 @@ impl Moments {
         } else {
             let speeds = VecDeque::from([work.bytes_per_second]);
             self.works.push(Running { id, work, speeds });
-            self.enqueue(Moment::Work(id));
+            if offer {
+                self.enqueue(Moment::Work(id));
+            }
         }
     }
 
@@ -216,10 +223,10 @@ impl Moments {
         }
     }
 
-    pub(crate) fn trellis_deed(&mut self, deed: Deed) {
+    pub(crate) fn trellis_deed(&mut self, deed: Deed, in_front: bool) {
         let live = self.trellis_finished.take_if(|id| *id == deed.id).is_some();
         self.done(Id::Trellis(deed.id), deed);
-        if live || !self.quiet {
+        if !in_front && (live || !self.quiet) {
             self.enqueue(Moment::Deeds);
         }
     }
@@ -277,6 +284,37 @@ mod tests {
     pub(crate) fn work(state: WorkState) -> Work {
         Work { id: 2, title: String::new(), text: String::new(), done: 64, total: 100, bytes_per_second: 10, state, window: 0 }
     }
+
+    #[test]
+    fn trellis_undo_depends_on_the_foreground_at_completion_and_always_stays_in_history() {
+        let id = Id::Trellis(2);
+        for quiet in [false, true] {
+            for in_front in [false, true] {
+                let mut m = Moments::default();
+                m.quiet_hours(quiet);
+                // Started in Trellis. The user might have switched away while it ran.
+                m.report(id, work(WorkState::Running), false);
+                assert_eq!(m.work(id).unwrap().fraction(), Some(0.64));
+                assert!(m.front().is_none());
+                m.update(id, work(WorkState::Finished));
+                m.trellis_deed(
+                    Deed {
+                        id: 2,
+                        kind: Some(DeedKind::Copy),
+                        title: "Copied 1 item.".into(),
+                        text: String::new(),
+                        when: 1,
+                        files: vec![],
+                    },
+                    in_front,
+                );
+                assert!(m.works.is_empty());
+                assert_eq!(m.front(), (!in_front).then_some(&Moment::Deeds));
+                assert_eq!(m.deeds[0].0, id);
+            }
+        }
+    }
+
     #[test]
     fn prompts_keep_order_and_a_dismissed_work_stays_quiet() {
         let mut m = Moments::default();

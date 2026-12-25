@@ -61,6 +61,10 @@ pub(super) fn row(p: Rect, n: usize) -> Rect {
     Rect::new(p.x + 14., p.y + 43. + 44. * n as f32, p.w - 28., 44.)
 }
 
+pub(super) fn title_line(row: Rect) -> Rect {
+    Rect::new(row.x + 37., row.y + 3., row.w - 120., 20.)
+}
+
 pub(super) fn rows(p: Rect) -> usize {
     ((p.h - 43.) / 44.).floor().max(1.) as usize
 }
@@ -85,7 +89,15 @@ impl Moments {
                 }
                 (320., (text_height.ceil() + 99.).clamp(124., 196.))
             }
-            Some(Moment::Deeds) => (340., (56. + 44. * count(state) as f32).clamp(100., 196.)),
+            Some(Moment::Deeds) => {
+                // Measure every title so scrolling doesn't move the buttons. Leave room for the drawer.
+                let usual = 340.;
+                let line = title_line(row(Rect { w: usual, ..Rect::default() }, 0));
+                let widest = m.deeds.iter().map(|(_, d)| canvas.width(&d.title, parts::strong())).fold(0., f32::max);
+                let available = room.free().w - if state.is_open(Screen::Drawer) { 360. } else { 32. };
+                let width = (usual + widest.ceil() - line.w).clamp(usual, available.clamp(usual, 560.));
+                (width, (56. + 44. * count(state) as f32).clamp(100., 196.))
+            }
             None => return Rect::default(),
         };
         let (pane, dy) = dock(room, state, w, h);
