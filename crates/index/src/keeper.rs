@@ -220,6 +220,11 @@ impl<'a> Keeper<'a> {
                 });
                 false
             }
+            Delivery::Scanned => {
+                self.complete.remove(&source);
+                self.finish_pass(source);
+                false
+            }
             Delivery::End => {
                 self.complete.insert(source);
                 let partial = self
@@ -230,12 +235,17 @@ impl<'a> Keeper<'a> {
                         .retain(|(number, _)| *number as usize != source);
                     self.tail_changed = true;
                 }
-                self.end(source);
-                if partial {
+                self.finish_pass(source);
+                let count = self.shelf.read(Index::count);
+                if self.tail_changed || self.saved.is_none() || self.unsaved() > count as u64 / 50 {
                     self.save_if_changed();
-                    if self.passes.is_empty() && self.shelf.read(|index| index.memory().names > 0) {
-                        self.reopen();
-                    }
+                }
+                self.lean_on_file();
+                if self.building.is_some()
+                    && !self.is_reading()
+                    && self.shelf.read(|index| index.memory().names > 0)
+                {
+                    self.reopen();
                 }
                 true
             }
@@ -340,7 +350,7 @@ impl<'a> Keeper<'a> {
     }
 
     /// Removes what a source has not seen again.
-    fn end(&mut self, source: usize) {
+    fn finish_pass(&mut self, source: usize) {
         let Some(pass) = self.passes.remove(&source) else {
             return;
         };
@@ -348,11 +358,6 @@ impl<'a> Keeper<'a> {
             self.remove_missing(&pass);
             self.mark_used();
         }
-        let count = self.shelf.read(Index::count);
-        if self.saved.is_none() || self.unsaved() > count as u64 / 50 {
-            self.save_if_changed();
-        }
-        self.lean_on_file();
     }
 
     fn remove_missing(&mut self, pass: &Pass) {
@@ -596,22 +601,22 @@ impl<'a> Keeper<'a> {
 
     /// Writes what is newer than the file. Only uses and bookmarks when the index is the same.
     pub fn save_if_changed(&mut self) {
+        // Only a marked checkpoint may be written during an unfinished walk.
+        // This applies to the journal in the tail as well as to the columns.
+        if self.is_reading()
+            && !self
+                .bookmarks
+                .iter()
+                .any(|(_, bytes)| bytes.starts_with(crate::journal::PARTIAL))
+        {
+            return;
+        }
         let tail = saved::tail(&self.recent, &self.bookmarks);
         if self.unsaved() == 0
             && let Some((place, _)) = &self.saved
             && (!self.tail_changed || saved::save_tail(&self.file, place, &tail).is_ok())
         {
             self.tail_changed = false;
-            return;
-        }
-        // While everything is read for the first time, the file would claim to be complete.
-        if self.is_reading()
-            && self.saved.is_none()
-            && !self
-                .bookmarks
-                .iter()
-                .any(|(_, bytes)| bytes.starts_with(crate::journal::PARTIAL))
-        {
             return;
         }
         let result = self.shelf.read(|index| {

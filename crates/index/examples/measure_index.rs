@@ -1,5 +1,6 @@
 //! Measures the index over artificial names, or read-only over the real user folder with --user.
 //! The second prints counts and times and never a name.
+//! Set TSUTA_INDEX_IDLE_SECONDS for a longer sample when one processor tick matters.
 use std::{
     path::PathBuf,
     sync::mpsc::{Receiver, channel},
@@ -407,6 +408,10 @@ fn main() {
         "build                  {} entries in {build:.0?}, {used:.2} s of processor time",
         state.entries
     );
+    if user {
+        let (pending, caches) = finder.skipped_folders();
+        println!("folders deferred       {pending}, {caches} excluded caches");
+    }
     std::thread::sleep(Duration::from_secs(2));
     let (after, peak) = memory();
     println!("memory after building  {after:.1} MB private, highest {peak:.1} MB");
@@ -446,6 +451,7 @@ fn again(file: &std::path::Path, user: bool) {
         processor()
     );
     let state = finder.state();
+    println!("after catching up      {} entries", state.entries);
     println!(
         "index memory           names {:.2} MB, the rest {:.2} MB",
         megabytes(state.memory.names),
@@ -466,12 +472,18 @@ fn again(file: &std::path::Path, user: bool) {
         show(title, measured);
     }
     show("all", all);
+    println!("after questions        {} entries", finder.state().entries);
     finder.rest();
+    let seconds = std::env::var("TSUTA_INDEX_IDLE_SECONDS")
+        .ok()
+        .and_then(|text| text.parse::<u32>().ok())
+        .filter(|&seconds| seconds > 0)
+        .unwrap_or(10);
     let used = processor();
-    std::thread::sleep(Duration::from_secs(10));
+    std::thread::sleep(Duration::from_secs(seconds.into()));
     println!(
-        "idle                   {:.3} % of one core over 10 s",
-        (processor() - used) * 10.0
+        "idle                   {:.3} % of one core over {seconds} s",
+        (processor() - used) * 100.0 / f64::from(seconds)
     );
     let (after, peak) = memory();
     println!(

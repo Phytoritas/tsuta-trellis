@@ -47,3 +47,51 @@ impl Drop for Folder {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
+
+/// A failure scoped to one test's private tree and one kind of open.
+pub(crate) struct Denied(std::sync::Arc<Rule>);
+
+struct Rule {
+    prefix: Vec<u16>,
+    watch: bool,
+    count: AtomicU32,
+}
+
+static DENIED: std::sync::Mutex<Vec<std::sync::Arc<Rule>>> = std::sync::Mutex::new(Vec::new());
+
+impl Denied {
+    pub fn new(prefix: &Path, watch: bool) -> Self {
+        use std::os::windows::ffi::OsStrExt;
+        assert!(prefix.starts_with(std::env::temp_dir()));
+        let rule = std::sync::Arc::new(Rule {
+            prefix: prefix.as_os_str().encode_wide().collect(),
+            watch,
+            count: AtomicU32::new(0),
+        });
+        DENIED.lock().unwrap().push(rule.clone());
+        Self(rule)
+    }
+
+    pub fn calls(&self) -> u32 {
+        self.0.count.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for Denied {
+    fn drop(&mut self) {
+        DENIED
+            .lock()
+            .unwrap()
+            .retain(|rule| !std::sync::Arc::ptr_eq(rule, &self.0));
+    }
+}
+
+pub(crate) fn denied(path: &[u16], watch: bool) -> bool {
+    DENIED.lock().unwrap().iter().any(|rule| {
+        let hit = watch == rule.watch && path.starts_with(&rule.prefix);
+        if hit {
+            rule.count.fetch_add(1, Ordering::Relaxed);
+        }
+        hit
+    })
+}

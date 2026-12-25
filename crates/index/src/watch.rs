@@ -413,5 +413,9 @@ unsafe extern "system" fn drive_leaves(
 
 /// Whether a watch ended because the folder or its drive is no longer there.
 pub(crate) fn is_missing(path: &[u16]) -> bool {
-    disk::open_folder(path, FILE_FLAGS_AND_ATTRIBUTES(0)).is_err()
+    // A sharing violation or a denied listing says nothing about existence.
+    matches!(
+        disk::look_at(path, |seen| seen.details.folder),
+        Ok(None | Some(false))
+    )
 }

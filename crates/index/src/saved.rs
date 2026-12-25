@@ -19,7 +19,8 @@ use std::{
 };
 
 /// Changes with every change of the layout or of how names become keys.
-const VERSION: u32 = 3;
+// Version 3 could mark an incomplete walk as current in the journal.
+const VERSION: u32 = 4;
 const MAGIC: [u8; 8] = *b"TsutaIdx";
 const HEAD: usize = 48;
 /// Length and check sum in front of the tail.
@@ -274,7 +275,7 @@ fn read(file: &Path, mapped: bool, loaded: &mut Loaded) -> Option<()> {
     file.read_exact(&mut head).ok()?;
     let mut place = Place { head, end: 0 };
     if place.head[..8] != MAGIC
-        || place.number(8) as u32 != VERSION
+        || !matches!(place.number(8) as u32, 3 | VERSION)
         || place.number(40) != check(&place.head[..40], 0)
     {
         return None;
@@ -291,7 +292,8 @@ fn read(file: &Path, mapped: bool, loaded: &mut Loaded) -> Option<()> {
     let sum = columns(&index)
         .iter()
         .fold(0, |sum, column| check(column, sum));
-    if sum == place.sum() && index.is_sound() {
+    // The latest uses still have the same representation in the old file.
+    if place.number(8) as u32 == VERSION && sum == place.sum() && index.is_sound() {
         index.read_roots();
         loaded.index = Some(index);
         loaded.place = Some(place);
@@ -352,6 +354,32 @@ fn copy(file: &mut File, place: &Place) -> Option<Index> {
 mod tests {
     use super::*;
     use crate::testing::Folder;
+
+    #[test]
+    fn version_three_keeps_recent_uses_but_rebuilds_even_with_a_valid_checksum() {
+        let folder = Folder::new("old-index");
+        let path = folder.path().join("index");
+        let mut recent = Recent::default();
+        let name: Wide = "C:\\field".encode_utf16().collect();
+        recent.add(&name, 5);
+        let mut index = Index::new();
+        index.put_root(&["field"], &name, 0);
+        let mut head = save(&path, &index, &tail(&recent, &[(0, vec![9])]), None)
+            .unwrap()
+            .head;
+        head[8..12].copy_from_slice(&3u32.to_le_bytes());
+        let sum = check(&head[..40], 0);
+        head[40..].copy_from_slice(&sum.to_le_bytes());
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .write_all(&head)
+            .unwrap();
+        let old = load(&path);
+        assert!(old.index.is_none() && old.place.is_none() && old.bookmarks.is_empty());
+        assert_eq!(old.recent.uses, recent.uses);
+    }
 
     #[test]
     fn damage_anywhere_is_noticed() {

@@ -91,6 +91,8 @@ pub enum Delivery {
     Unreadable(PathBuf),
     /// Nothing below the folder is worth finding.
     Shut(PathBuf),
+    /// Apply this pass, but more changes or failed listings are waiting.
+    Scanned,
     End,
     Put(PathBuf, Details),
     Gone(PathBuf),
@@ -146,6 +148,7 @@ pub(crate) struct Signals {
     quiet: Mutex<Option<Instant>>,
     resume: Condvar,
     pub building: AtomicBool,
+    pub deferred: AtomicUsize,
     /// Some folder could not be reached.
     missing: AtomicBool,
     bells: Mutex<Vec<Bell>>,

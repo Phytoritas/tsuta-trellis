@@ -5,13 +5,14 @@ use crate::{
     folders::Plan,
     index::{Wide, same_path, starts_with_path},
     journal::{self, Mark},
-    scan::{Job, want},
+    owed::Owed,
+    scan::{Failure, Job, want},
     source::{Delivery, Desk},
     watch::{self, Change, FIRST_KEY, Leave, Port, Reach, Returns, Wake, Watch},
 };
 use std::{
     collections::{HashMap, VecDeque},
-    sync::Arc,
+    sync::{Arc, atomic::Ordering},
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -32,6 +33,22 @@ const SETTLED: Duration = Duration::from_millis(400);
 const MANY: usize = 20_000;
 /// More watches than this are not worth keeping changes of skipped folders away.
 const WATCHES: usize = 64;
+
+/// After 250 + 500 + 1000 + 2000 + 4000 ms, finish with a reminder.
+const LAST_TRY: Duration = Duration::from_secs(4);
+#[cfg(not(test))]
+const AGAIN: Duration = Duration::from_secs(300);
+#[cfg(test)]
+const AGAIN: Duration = Duration::from_secs(2);
+
+/// Post even when a scan unwinds. Otherwise nobody would join the failed thread.
+struct Done(Port);
+
+impl Drop for Done {
+    fn drop(&mut self) {
+        self.0.done();
+    }
+}
 
 /// Changes that wait to be passed on.
 #[derive(Default)]
@@ -103,7 +120,17 @@ pub(crate) struct Follower {
     known: Vec<bool>,
     wanted: Job,
     gathered: Gathered,
-    scan: Option<JoinHandle<()>>,
+    scan: Option<JoinHandle<Vec<Failure>>>,
+    /// A failed listing is still owed, even without another change notification.
+    retries: HashMap<Wide, bool>,
+    retry_at: Option<Instant>,
+    delay: Duration,
+    owed: Owed,
+    later: Option<Instant>,
+    checking: bool,
+    changed: bool,
+    around_missing: bool,
+    unfinished: bool,
     /// Drives of the roots.
     drives: Vec<Wide>,
     /// A bit for each root that was missing at the end of the last run, so the index lacks it.
@@ -124,13 +151,13 @@ impl Follower {
                 drives.push(drive);
             }
         }
-        let (was_lost, safe) = match desk.bookmark() {
-            Some(bookmark) if !desk.is_fresh() => journal::read(
-                plan.number(),
-                bookmark.strip_prefix(journal::PARTIAL).unwrap_or(bookmark),
-            ),
-            _ => (0, Vec::new()),
-        };
+        let (was_lost, safe, owed) = desk
+            .bookmark()
+            .filter(|_| !desk.is_fresh())
+            .and_then(|bytes| {
+                Owed::read(&plan, bytes.strip_prefix(journal::PARTIAL).unwrap_or(bytes))
+            })
+            .unwrap_or_default();
         Follower {
             known: vec![true; plan.roots.len()],
             plan: Arc::new(plan),
@@ -144,6 +171,15 @@ impl Follower {
             wanted: Job::default(),
             gathered: Gathered::default(),
             scan: None,
+            retries: HashMap::new(),
+            retry_at: None,
+            delay: SOON,
+            later: (!owed.is_empty()).then(|| Instant::now() + SOON),
+            owed,
+            checking: false,
+            changed: false,
+            around_missing: false,
+            unfinished: true,
             drives,
             was_lost,
             safe,
@@ -153,12 +189,13 @@ impl Follower {
     }
 
     pub fn follow(&mut self) {
+        crate::scan::below_normal();
         let _returns = Returns::new(&self.port);
         let marks = self.marks();
         if self.desk.is_fresh() {
             self.wanted.first = marks.clone();
         }
-        self.recent.push_back((Instant::now(), marks));
+        self.recent.push_back((Instant::now(), marks.clone()));
         for root in 0..self.plan.roots.len() {
             if !self.desk.can_scan() {
                 return;
@@ -169,28 +206,117 @@ impl Follower {
         self.watch_around();
         loop {
             self.start_scan();
-            let due = if self.scan.is_some() {
+            let wait = if self.scan.is_some() {
                 None
+            } else if self.unfinished && self.is_level() {
+                // A quiet write can leave a watch unarmed. Windows may
+                // already have a rename waiting for the next listen.
+                self.listen();
+                if !self.is_level() {
+                    continue;
+                }
+                Some(Duration::ZERO)
             } else {
-                self.gathered.due
+                self.gathered
+                    .due
+                    .into_iter()
+                    .chain(self.retry_at)
+                    .chain(self.later.filter(|_| !self.unfinished && self.is_level()))
+                    .min()
+                    .map(|due| due.saturating_duration_since(Instant::now()))
             };
-            let wake = self
-                .port
-                .wait(due.map(|due| due.saturating_duration_since(Instant::now())));
+            let wake = self.port.wait(wait);
+            if wake == Wake::Nothing && self.unfinished && self.is_level() && !self.desk.closed() {
+                self.unfinished = false;
+                self.delay = SOON;
+                self.checking = false;
+                if self.changed {
+                    let safe = if self.safe.is_empty() {
+                        marks.clone()
+                    } else {
+                        self.safe.clone()
+                    };
+                    self.leave_bookmark(safe);
+                }
+                self.desk
+                    .signals
+                    .deferred
+                    .store(self.owed.len(), Ordering::Release);
+                self.desk.deliver(Delivery::End);
+            }
             self.handle(wake);
             if self.desk.closed() {
                 self.settle();
                 break;
             }
             // Changes seen during a scan wait for its end, or an old listing could undo them.
-            if self.scan.is_none() && self.gathered.due.is_some_and(|due| due <= Instant::now()) {
-                self.pass_on();
+            if self.scan.is_none() {
+                if self.retry_at.is_some_and(|due| due <= Instant::now()) {
+                    self.retry_at = None;
+                    self.delay *= 2;
+                    for (path, added) in std::mem::take(&mut self.retries) {
+                        self.revisit(path, added);
+                    }
+                    self.gathered.due = Some(Instant::now());
+                }
+                if !self.unfinished
+                    && self.is_level()
+                    && self.later.is_some_and(|due| due <= Instant::now())
+                {
+                    self.later = None;
+                    self.checking = true;
+                    self.unfinished = true;
+                    if self.around_missing {
+                        self.watch_around();
+                    }
+                    self.changed = !self.owed.is_empty();
+                    for path in std::mem::take(&mut self.owed).into_paths(&self.plan) {
+                        self.revisit(path, true);
+                    }
+                    self.gathered.due = Some(Instant::now());
+                }
+                if self.gathered.due.is_some_and(|due| due <= Instant::now()) {
+                    self.pass_on();
+                }
             }
         }
         self.watches.clear();
         if let Some(scan) = self.scan.take() {
             let _ = scan.join();
         }
+    }
+
+    fn revisit(&mut self, path: Wide, added: bool) {
+        // A locked profile need not restart the other six independent roots.
+        if let Some(n) = self
+            .plan
+            .roots
+            .iter()
+            .position(|root| same_path(root, &path))
+        {
+            self.lost.retain(|&number| number != n);
+            self.begin(n);
+        } else {
+            *self.gathered.touched.entry(path).or_default() |= added;
+        }
+    }
+
+    fn defer(&mut self, path: Wide) {
+        self.unfinished = true;
+        self.owed.add(&self.plan, path);
+        self.changed = true;
+        self.later.get_or_insert_with(|| Instant::now() + AGAIN);
+    }
+
+    fn retry(&mut self, path: Wide, added: bool) {
+        self.unfinished = true;
+        if self.checking || self.delay > LAST_TRY || self.owed.contains(&self.plan, &path) {
+            self.defer(path);
+            return;
+        }
+        *self.retries.entry(path).or_default() |= added;
+        self.retry_at
+            .get_or_insert_with(|| Instant::now() + self.delay);
     }
 
     /// Watches the folders around the roots. A root that is moved away takes its own watch along
@@ -211,8 +337,17 @@ impl Follower {
                 around.push(parent.to_vec());
             }
         }
+        self.around_missing = false;
         for parent in around {
-            self.watch(&parent, Reach::Folders);
+            if !self
+                .watches
+                .values()
+                .any(|watch| watch.reach == Reach::Folders && same_path(&watch.path, &parent))
+                && self.watch(&parent, Reach::Folders).is_none()
+            {
+                self.around_missing = true;
+                self.later.get_or_insert_with(|| Instant::now() + AGAIN);
+            }
         }
     }
 
@@ -234,8 +369,28 @@ impl Follower {
             Wake::Done if self.desk.closed() => {}
             Wake::Done => {
                 if let Some(scan) = self.scan.take() {
-                    let _ = scan.join();
+                    match scan.join() {
+                        Ok(failures) => {
+                            for failure in failures {
+                                if failure.denied {
+                                    self.defer(failure.path);
+                                } else {
+                                    self.retry(failure.path, true);
+                                }
+                            }
+                        }
+                        Err(_) => {
+                            // Discard the incomplete sweep, never the entries it missed.
+                            self.desk.deliver(Delivery::Begin(Vec::new()));
+                            for root in self.plan.roots.clone() {
+                                self.defer(root);
+                            }
+                        }
+                    }
                 }
+                // Apply the sweep before any queued changes, but do not tell
+                // the keeper it is current until the follow-up work is done.
+                self.desk.deliver(Delivery::Scanned);
                 // Another round moves the marks past what was read.
                 self.gathered.wait(SOON);
             }
@@ -253,15 +408,17 @@ impl Follower {
     /// Whether everything that is known to have changed was delivered.
     fn is_level(&self) -> bool {
         self.scan.is_none()
+            && self.retries.is_empty()
             && self.wanted.is_empty()
             && self.forget.is_empty()
             && self.gathered.is_empty()
     }
 
     fn leave_bookmark(&mut self, marks: Vec<Mark>) {
-        if self.is_level() && marks != self.safe {
+        if !self.unfinished && self.is_level() && (marks != self.safe || self.changed) {
             let lost = self.lost.iter().fold(0, |lost, &number| lost | bit(number));
-            let bookmark = journal::write(self.plan.number(), lost, &marks);
+            let bookmark = self.owed.write(&self.plan, lost, &marks);
+            self.changed = false;
             self.desk.deliver(Delivery::Bookmark(bookmark));
             self.safe = marks;
         }
@@ -311,26 +468,44 @@ impl Follower {
                 below.push(path);
             }
         });
-        if read.is_err() {
-            self.lose(number);
+        if let Err(error) = read {
+            if watch::is_missing(&root) {
+                self.lose(number);
+            } else if error.code() == windows::Win32::Foundation::ERROR_ACCESS_DENIED.to_hresult() {
+                self.defer(root);
+            } else {
+                self.retry(root, true);
+            }
             return;
         }
         // The user folder holds AppData, where something is written all the time. Watching its other
         // folders one by one lets that pass without waking anybody.
         let apart = skipped && below.len() < WATCHES;
-        let Some(key) = self.watch(&root, if apart { Reach::Here } else { Reach::Below }) else {
-            self.lose(number);
-            return;
-        };
-        if journal::on_other_drive(&root)
+        let key = self.watch(&root, if apart { Reach::Here } else { Reach::Below });
+        if key.is_none() {
+            if watch::is_missing(&root) {
+                self.lose(number);
+                return;
+            }
+            self.retry(root.clone(), true);
+            // The first listing can still succeed without a watch. Don't
+            // repeat that entire walk on every failed attempt to attach.
+            if self.begun {
+                return;
+            }
+        }
+        if let Some(key) = key
+            && journal::on_other_drive(&root)
             && let Some(watch) = self.watches.get(&key)
             && let Some(leave) = Leave::new(&self.port, number, watch)
         {
             self.leaves.insert(number, leave);
         }
-        if apart {
+        if apart && key.is_some() {
             for path in below {
-                self.watch(&path, Reach::Below);
+                if self.watch(&path, Reach::Below).is_none() {
+                    self.retry(path, true);
+                }
             }
         }
         self.known[number] = true;
@@ -354,10 +529,9 @@ impl Follower {
     /// Forgets what a root holds until it can be read again.
     fn lose(&mut self, number: usize) {
         self.unwatch(number);
-        let root = &self.plan.roots[number];
         self.wanted
             .whole
-            .retain(|path| !starts_with_path(path, root));
+            .retain(|path| self.plan.root_of(path) != Some(number));
         if !self.lost.contains(&number) {
             self.lost.push(number);
             self.desk.tell_missing(true);
@@ -394,8 +568,9 @@ impl Follower {
             if watch.listen().is_err() {
                 self.failed(key, path);
             } else if around {
+                // A replacement at the same path takes the old watch with it.
                 for root in &self.plan.roots {
-                    self.gathered.touched.entry(root.clone()).or_default();
+                    self.gathered.touched.insert(root.clone(), true);
                 }
                 self.gathered.wait(SOON);
             } else {
@@ -437,7 +612,7 @@ impl Follower {
     fn failed(&mut self, key: usize, path: Wide) {
         let ended = self.watches.remove(&key);
         if ended.is_some_and(|watch| watch.reach == Reach::Folders) {
-            self.watch(&path, Reach::Folders);
+            self.watch_around();
             return;
         }
         if let Some(number) = self
@@ -452,8 +627,11 @@ impl Follower {
                 self.begin(number);
             }
         } else if !watch::is_missing(&path) {
-            self.watch(&path, Reach::Below);
-            self.catch_up(path);
+            if self.watch(&path, Reach::Below).is_none() {
+                self.retry(path, true);
+            } else {
+                self.catch_up(path);
+            }
         }
     }
 
@@ -474,7 +652,7 @@ impl Follower {
                     self.wanted.whole.push(path);
                 }
             }
-            None => want(&mut self.wanted.whole, path),
+            None => want(&self.plan, &mut self.wanted.whole, path),
         }
     }
 
@@ -494,16 +672,9 @@ impl Follower {
     fn pass_on(&mut self) {
         let gathered = std::mem::take(&mut self.gathered);
         self.listen();
-        // An index that knew a folder under its old name knows what it holds.
-        let mut moved = Vec::new();
+        // Preserve known contents immediately. The old folder may still have
+        // been waiting for its first listing, so verify the new path too.
         for (old, new) in &gathered.renamed {
-            let name = |path: &Wide| path.iter().rposition(|&unit| unit == 92).unwrap_or(0) + 1;
-            if !self.plan.rules.skips(&old[name(old)..])
-                && same_path(&old[..name(old)], &new[..name(new)])
-                && gathered.touched.get(old) != Some(&true)
-            {
-                moved.push(new.clone());
-            }
             self.desk
                 .deliver(Delivery::Renamed(path_buf(old), path_buf(new)));
         }
@@ -511,7 +682,11 @@ impl Follower {
         // Folders come before what they hold.
         touched.sort_unstable_by_key(|(path, _)| path.len());
         for (path, added) in touched {
-            let read = |wanted: &Wide| path.len() > wanted.len() && starts_with_path(&path, wanted);
+            let read = |wanted: &Wide| {
+                path.len() > wanted.len()
+                    && starts_with_path(&path, wanted)
+                    && self.plan.root_of(&path) == self.plan.root_of(wanted)
+            };
             if self.plan.is_root(&path) {
                 self.look_at_root(&path, added);
                 continue;
@@ -531,16 +706,14 @@ impl Follower {
                     self.desk.deliver(Delivery::Put(path_buf(&path), details));
                     if details.folder && added && !away {
                         self.watch_beside(&path);
-                        if !moved.contains(&path) {
-                            want(&mut self.wanted.whole, path);
-                        }
+                        want(&self.plan, &mut self.wanted.whole, path);
                     }
                 }
                 Ok(_) => {
                     self.desk.deliver(Delivery::Gone(path_buf(&path)));
                 }
-                // It cannot be told, so the entry stays as it is.
-                Err(()) => {}
+                // It cannot be told, so keep the entry and try again.
+                Err(()) => self.retry(path, added),
             }
         }
         if !self.is_level() {
@@ -584,8 +757,8 @@ impl Follower {
             starts_with_path(path, &watch.path)
                 && (watch.reach == Reach::Below || same_path(path, &watch.path))
         });
-        if !covered {
-            self.watch(path, Reach::Below);
+        if !covered && self.watch(path, Reach::Below).is_none() {
+            self.retry(path.to_vec(), true);
         }
     }
 
@@ -602,6 +775,7 @@ impl Follower {
         if self.wanted.is_empty() || self.gathered.due.is_some() {
             return;
         }
+        self.unfinished = true;
         let job = std::mem::take(&mut self.wanted);
         let (plan, desk, port) = (self.plan.clone(), self.desk.clone(), self.port.clone());
         let thread = std::thread::Builder::new()
@@ -609,9 +783,54 @@ impl Follower {
             .stack_size(1 << 18);
         self.scan = thread
             .spawn(move || {
-                job.run(&plan, &desk);
-                port.done();
+                let _done = Done(port);
+                job.run(&plan, &desk)
             })
             .ok();
+        if self.scan.is_none() {
+            // A failed spawn lost the job. Revisit all roots before claiming success.
+            for root in self.plan.roots.clone() {
+                self.retry(root, true);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Rules, source::Message};
+
+    #[test]
+    fn a_panicked_scanner_wakes_the_follower_and_cancels_the_sweep() {
+        let port = Port::new().unwrap();
+        let (keeper, events) = std::sync::mpsc::sync_channel(4);
+        let desk = Desk {
+            source: 0,
+            signals: Arc::default(),
+            keeper,
+            fresh: true,
+            bookmark: None,
+        };
+        let plan = Plan {
+            roots: vec!["C:\\field".encode_utf16().collect()],
+            rules: Rules::default(),
+        };
+        let mut follower = Follower::new(plan, desk, port.clone());
+        follower.scan = Some(std::thread::spawn(move || {
+            let _done = Done(port);
+            panic!("injected reader failure")
+        }));
+        let wake = follower.port.wait(Some(Duration::from_secs(20)));
+        assert_eq!(wake, Wake::Done);
+        follower.handle(wake);
+        assert_eq!(follower.owed.len(), 1);
+        assert!(
+            matches!(events.try_recv(), Ok(Message::From(0, Delivery::Begin(paths))) if paths.is_empty())
+        );
+        assert!(matches!(
+            events.try_recv(),
+            Ok(Message::From(0, Delivery::Scanned))
+        ));
     }
 }

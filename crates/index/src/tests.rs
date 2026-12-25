@@ -455,6 +455,301 @@ fn write(path: impl AsRef<Path>) {
     fs::write(path, "tomato").expect("a file");
 }
 
+fn hold_directory(path: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+
+    let held = fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(path)
+        .unwrap();
+    assert!(crate::disk::open_folder(&wide(path.to_str().unwrap()), Default::default()).is_err());
+    held
+}
+
+#[test]
+fn a_busy_branch_does_not_finish_the_first_pass() {
+    let folder = Folder::new("busy-branch");
+    let root = folder.path().join("root");
+    let file = folder.path().join("index");
+    write(root.join("busy/deep/tomato.txt"));
+    write(root.join("free/lettuce.txt"));
+    let held = hold_directory(&root.join("busy"));
+    let watched = Watched::start(&file, &root);
+    watched.expect("lettuce", 1);
+    std::thread::sleep(Duration::from_millis(450));
+    assert!(watched.finder.state().reading);
+    assert!(watched.answer("tomato").building());
+    assert!(!file.exists());
+    drop(held);
+    watched.settled();
+    assert_eq!(watched.answer("tomato").total, 1);
+}
+
+#[test]
+fn a_wider_catch_up_still_owes_the_nested_root() {
+    use crate::{folders::Plan, scan::want};
+    let outer = wide("C:\\field");
+    let inner = wide("C:\\field\\shed\\tools");
+    let plan = Plan {
+        roots: vec![outer.clone(), inner.clone()],
+        rules: Rules::default(),
+    };
+    let mut folders = vec![inner.clone()];
+    want(&plan, &mut folders, wide("C:\\field\\shed"));
+    want(&plan, &mut folders, outer.clone());
+    assert_eq!(folders, [inner.clone(), outer.clone()]);
+    let mut folders = vec![outer.clone()];
+    want(&plan, &mut folders, inner.clone());
+    assert_eq!(folders, [outer, inner]);
+}
+
+#[test]
+fn closing_during_a_drawing_pause_leaves_the_failed_branch_unfinished() {
+    let folder = Folder::new("busy-close");
+    let root = folder.path().join("root");
+    let file = folder.path().join("index");
+    write(root.join("busy/deep/tomato.txt"));
+    write(root.join("free/lettuce.txt"));
+    let held = hold_directory(&root.join("busy"));
+    let watched = Watched::start(&file, &root);
+    watched.expect("lettuce", 1);
+    let drawing = crate::hold_first_build();
+    drop(watched);
+    drop(drawing);
+    drop(held);
+    let loaded = saved::load(&file);
+    assert!(
+        loaded.index.is_none()
+            || loaded
+                .bookmarks
+                .iter()
+                .any(|(_, mark)| mark.starts_with(crate::journal::PARTIAL))
+    );
+    let watched = Watched::start(&file, &root);
+    watched.settled();
+    assert_eq!(watched.answer("tomato").total, 1);
+    assert_eq!(watched.answer("lettuce").total, 1);
+}
+
+#[test]
+fn a_busy_root_does_not_erase_the_loaded_index() {
+    let folder = Folder::new("busy-root");
+    let root = folder.path().join("root");
+    let file = folder.path().join("index");
+    write(root.join("deep/tomato.txt"));
+    let watched = Watched::start(&file, &root);
+    watched.settled();
+    drop(watched);
+    write(root.join("deep/lettuce.txt"));
+    let held = hold_directory(&root);
+    let watched = Watched::start(&file, &root);
+    assert!(matches!(
+        watched.events.recv_timeout(Duration::from_secs(20)),
+        Ok(Event::State(state)) if state.entries == 3
+    ));
+    std::thread::sleep(Duration::from_millis(450));
+    assert_eq!(watched.answer("tomato").total, 1);
+    assert!(watched.finder.state().reading);
+    drop(held);
+    watched.settled();
+    assert_eq!(watched.answer("lettuce").total, 1);
+}
+
+#[test]
+fn denied_folders_survive_a_restart_and_return_as_one_batch() {
+    use crate::testing::Denied;
+    let folder = Folder::new("denied");
+    let root = folder.path().join("root");
+    let file = folder.path().join("index");
+    write(root.join("quiet/lettuce.txt"));
+    for n in 0..300 {
+        write(root.join(format!("closed-{n}/tomato.txt")));
+    }
+    let denied = Denied::new(&root.join("closed-"), false);
+    let watched = Watched::start(&file, &root);
+    watched.settled();
+    assert_eq!(watched.finder.skipped_folders().0, 300);
+    assert_eq!(watched.answer("tomato").total, 0);
+    assert!(!watched.answer("lettuce").building());
+    assert_eq!(watched.answer("lettuce").total, 1);
+    assert_eq!(denied.calls(), 300);
+    assert!(file.exists());
+    let loaded = saved::load(&file);
+    assert_eq!(loaded.index.as_ref().unwrap().count(), 303);
+    assert!(
+        loaded
+            .bookmarks
+            .iter()
+            .any(|(_, bytes)| bytes.starts_with(b"RetryV1"))
+    );
+    drop(loaded);
+    drop(watched);
+
+    let quiet = Denied::new(&root.join("quiet"), false);
+    let watched = Watched::start(&file, &root);
+    assert!(
+        matches!(watched.events.recv_timeout(Duration::from_secs(20)),
+        Ok(Event::State(state)) if state.entries == 303)
+    );
+    watched.settled();
+    let current = crate::journal::drive_of(&wide(root.to_str().unwrap()))
+        .and_then(|drive| crate::journal::now(&drive));
+    if current.is_some() && crate::journal::is_direct(&wide(root.to_str().unwrap())) {
+        assert_eq!(quiet.calls(), 0, "the unrelated branch was read again");
+    }
+    drop(quiet);
+    let end = Instant::now() + Duration::from_secs(20);
+    while denied.calls() < 600 {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    watched.settled();
+    assert_eq!(watched.finder.skipped_folders().0, 300);
+    std::thread::sleep(Duration::from_millis(450));
+    assert_eq!(denied.calls(), 600, "a second quick retry for each denial");
+    drop(denied);
+    watched.expect("tomato", 300);
+    watched.settled();
+    assert_eq!(watched.finder.skipped_folders().0, 0);
+    drop(watched);
+    let loaded = saved::load(&file);
+    assert_eq!(loaded.index.unwrap().count(), 603);
+    assert!(
+        loaded
+            .bookmarks
+            .iter()
+            .all(|(_, bytes)| !bytes.starts_with(b"RetryV1"))
+    );
+}
+
+#[test]
+fn a_denied_root_keeps_its_names_and_catches_up_without_an_event() {
+    use crate::testing::Denied;
+    let folder = Folder::new("denied-root");
+    let root = folder.path().join("root");
+    let file = folder.path().join("index");
+    write(root.join("deep/tomato.txt"));
+    let watched = Watched::start(&file, &root);
+    watched.settled();
+    drop(watched);
+    write(root.join("deep/lettuce.txt"));
+    let denied = Denied::new(&root, false);
+    let watched = Watched::start(&file, &root);
+    watched.settled();
+    assert_eq!(watched.finder.skipped_folders().0, 1);
+    assert_eq!(watched.answer("tomato").total, 1);
+    assert_eq!(saved::load(&file).index.unwrap().count(), 3);
+    drop(denied);
+    watched.expect("lettuce", 1);
+    watched.settled();
+    assert_eq!(watched.finder.skipped_folders().0, 0);
+}
+
+#[test]
+fn a_denied_branch_keeps_old_names_while_other_changes_are_saved() {
+    let folder = Folder::new("denied-child");
+    let root = folder.path().join("root");
+    let branch = root.join("closed");
+    let file = folder.path().join("index");
+    write(branch.join("tomato.txt"));
+    let watched = Watched::start(&file, &root);
+    watched.settled();
+    drop(watched);
+    fs::remove_file(branch.join("tomato.txt")).unwrap();
+    write(branch.join("lemon.txt"));
+    write(root.join("lettuce.txt"));
+    let denied = crate::testing::Denied::new(&branch, false);
+    let watched = Watched::start(&file, &root);
+    watched.settled();
+    assert_eq!(watched.answer("tomato").total, 1);
+    assert_eq!(watched.answer("lettuce").total, 1);
+    assert_eq!(watched.finder.skipped_folders().0, 1);
+    drop(watched);
+    let loaded = saved::load(&file).index.unwrap();
+    assert_eq!(loaded.count(), 4);
+    assert!(
+        loaded
+            .find_path(&wide(branch.join("tomato.txt").to_str().unwrap()))
+            .is_some()
+    );
+    drop(loaded);
+    drop(denied);
+    let watched = Watched::start(&file, &root);
+    watched.expect("lemon", 1);
+    watched.settled();
+    assert_eq!(watched.answer("tomato").total, 0);
+    assert_eq!(watched.answer("lettuce").total, 1);
+    assert_eq!(watched.finder.skipped_folders().0, 0);
+}
+
+#[test]
+fn an_unavailable_watch_has_a_bounded_wait_and_recovers() {
+    use crate::testing::Denied;
+    let folder = Folder::new("denied-watch");
+    let root = folder.path().join("root");
+    let file = folder.path().join("index");
+    write(root.join("deep/tomato.txt"));
+    let denied = Denied::new(&root, true);
+    let watched = Watched::start(&file, &root);
+    watched.settled();
+    assert!((1..=6).contains(&denied.calls()));
+    assert_eq!(watched.finder.skipped_folders().0, 1);
+    assert_eq!(watched.answer("tomato").total, 1);
+    write(root.join("deep/lettuce.txt"));
+    drop(denied);
+    watched.expect("lettuce", 1);
+    watched.settled();
+    assert_eq!(watched.finder.skipped_folders().0, 0);
+    write(root.join("deep/lemon.txt"));
+    watched.expect("lemon", 1);
+}
+
+#[test]
+fn a_move_during_a_failed_listing_still_reads_the_contents() {
+    let folder = Folder::new("busy-move");
+    let root = folder.path().join("root");
+    let file = folder.path().join("index");
+    let branch = root.join("busy");
+    write(branch.join("deep/tomato.txt"));
+    write(root.join("free/lettuce.txt"));
+    let held = hold_directory(&branch);
+    let watched = Watched::start(&file, &root);
+    watched.expect("lettuce", 1);
+    drop(held);
+    fs::rename(&branch, root.join("moved")).unwrap();
+    watched.settled();
+    let answer = watched.answer("tomato");
+    assert_eq!(answer.total, 1);
+    assert_eq!(answer.hits[0].path, root.join("moved/deep/tomato.txt"));
+}
+
+#[test]
+fn a_failed_journal_listing_cannot_advance_the_bookmark() {
+    let folder = Folder::new("busy-journal");
+    let root = folder.path().join("root");
+    let file = folder.path().join("index");
+    let branch = root.join("busy");
+    write(branch.join("tomato.txt"));
+    let watched = Watched::start(&file, &root);
+    watched.settled();
+    drop(watched);
+    write(branch.join("lettuce.txt"));
+    let held = hold_directory(&branch);
+    let watched = Watched::start(&file, &root);
+    watched.expect("tomato", 1);
+    std::thread::sleep(Duration::from_millis(450));
+    assert!(watched.finder.state().reading);
+    drop(watched);
+    drop(held);
+    let watched = Watched::start(&file, &root);
+    watched.settled();
+    assert_eq!(watched.answer("lettuce").total, 1);
+    assert_eq!(watched.answer("tomato").total, 1);
+}
+
 #[test]
 fn the_finder_follows_a_folder() {
     let folder = Folder::new("follow");
