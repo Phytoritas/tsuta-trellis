@@ -73,5 +73,47 @@
     "en": "Median of fifteen alternating runs, with folders that had been read before and a few other programs in the background. For Explorer the time covers its file list only, for Trellis it runs from the click to the drawn names. Your numbers will differ with the drive and the folder.",
     "ko": "한 번 읽은 적이 있는 폴더를 번갈아 열다섯 번씩 재서 가운데 값을 골랐습니다. 다른 프로그램 몇 개가 함께 돌고 있었습니다. 탐색기는 파일 목록만, Trellis는 클릭부터 이름을 그릴 때까지의 시간입니다. 드라이브와 폴더에 따라 달라집니다."
   },
-  "tools": "https://github.com/Phytoritas/tsuta-trellis/tree/main/crates/app/examples"
+  "tools": "https://github.com/Phytoritas/tsuta-win/tree/main/crates/app/examples",
+  "win": {
+    "screens": {
+      "sheet": {
+        "firstMs": null,
+        "againP95Ms": null
+      },
+      "sound": {
+        "firstMs": null,
+        "againP95Ms": null
+      },
+      "find": {
+        "firstMs": null,
+        "againP95Ms": null
+      },
+      "tidy": {
+        "firstMs": null,
+        "againP95Ms": null
+      },
+      "resume": {
+        "firstMs": null,
+        "againP95Ms": null
+      },
+      "drawer": {
+        "firstMs": null,
+        "againP95Ms": null
+      },
+      "moments": {
+        "firstMs": null,
+        "againP95Ms": null
+      }
+    },
+    "startMiB": null,
+    "afterScreensMiB": null,
+    "idleCpuPercent": null,
+    "programBytes": null,
+    "firstIndexSeconds": null,
+    "firstIndexPeakMiB": null,
+    "method": {
+      "en": null,
+      "ko": null
+    }
+  }
 }

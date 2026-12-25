@@ -21,7 +21,7 @@ from fontTools.varLib import instancer
 
 SITE = pathlib.Path(__file__).resolve().parent
 OUT = SITE / "src" / "fonts"
-ORIGINALS = pathlib.Path(tempfile.gettempdir()) / "tsuta-trellis-fonts"
+ORIGINALS = pathlib.Path(tempfile.gettempdir()) / "tsuta-win-fonts"
 SOURCE = "https://raw.githubusercontent.com/google/fonts/main/ofl/"
 
 LATIN = "".join(map(chr, range(0x20, 0x7F))) + "\u00a0\u00a9\u00b0\u00b1\u00b5\u00b7\u00d7–—‘’“”…"
@@ -53,7 +53,7 @@ def texts(value):
 
 
 def cut(path, name, characters, axes=None):
-    font = TTFont(original(path))
+    font = TTFont(original(path), recalcTimestamp=False)
     options = subset.Options()
     options.layout_features = ["kern", "liga", "mark", "mkmk", "ccmp", "locl", "lnum", "tnum", "pnum"]
     options.flavor = "woff2"
@@ -79,11 +79,14 @@ def main():
     data = json.loads((SITE / "data" / "benchmarks.json").read_text("utf-8"))
 
     headings = [
+        korean["winPlate"]["title"], korean["chapter"]["title"], korean["speed"]["win"]["title"],
+        *(feature["title"] for feature in korean["winFeatures"]),
         korean["hero"]["title"], korean["plate"]["title"], korean["small"]["title"], korean["speed"]["title"],
         korean["download"]["title"], korean["privacy"]["title"], korean["footer"]["name"], korean["missing"]["title"],
         korean["download"]["installer"]["name"], korean["download"]["portable"]["name"],
         *(feature["title"] for feature in korean["features"]),
         *(thing["name"] for thing in korean["small"]["list"]),
+        *(thing["name"] for thing in korean["extras"]),
         *(figure["value"]["ko"] for figure in data["figures"]),
         "초 밀리초 분 배",
     ]

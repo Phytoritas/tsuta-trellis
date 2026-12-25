@@ -1,13 +1,14 @@
 {
   "lang": "en",
   "locale": "en_US",
-  "title": "Tsuta Trellis, a glass file manager for Windows",
-  "description": "A fast column file manager for Windows 11. Folders open side by side, documents open next to the list, and everything stays on your PC.",
+  "title": "Tsuta Win · A glass desktop bar for Windows 11",
+  "description": "A glass bar for Windows 11 with clipboard history, notes, search and five scenery sounds. Includes the Tsuta Trellis column file manager. Free and open source.",
   "menu": {
     "features": "Features",
     "speed": "Speed",
     "download": "Download",
-    "github": "GitHub"
+    "github": "GitHub",
+    "trellis": "Trellis"
   },
   "other": {
     "lang": "ko",
@@ -25,16 +26,18 @@
     "tools": "Measuring tools"
   },
   "hero": {
-    "title": "Your folders, on a trellis",
-    "lead": "Tsuta Trellis is a glass file manager for Windows 11. Each folder opens in the next column, a green branch marks the way you came, and documents unfold right beside the list.",
-    "share": "The Tsuta Trellis window in a tomato garden",
+    "title": "Your day, behind one leaf",
+    "lead": "Tsuta Win is a fast glass bar and workspace for Windows 11. It comes with Tsuta Trellis, a column file manager, in one native Rust download.",
+    "share": "The Tsuta Win bar and Full sheet on a Windows desktop",
     "main": "Download for Windows",
     "second": "View on GitHub",
     "below": "Version {version} · Windows 11, 64-bit · Free and open source",
-    "alt": "The Tsuta Trellis window behind a tomato truss. Four columns lead from Projects to a photo of a ripening truss, and the preview on the right shows the photo with its size, dates and tags."
+    "alt": "Full sheet brings clipboard history, notes, the calendar and media controls together.",
+    "bar": "The top bar, with music, app icons, the leaf for search and the clock for Full sheet.",
+    "scroll": "Scroll sideways to explore Full sheet"
   },
   "plate": {
-    "title": "Plate I. Anatomy of a window",
+    "title": "Plate II. Inside a Trellis window",
     "alt": "The Tsuta Trellis window with favorites on the left, four columns in the middle and the preview of a photo on the right.",
     "labels": {
       "favorites": "Favorites in your order",
@@ -85,6 +88,22 @@
     "title": "Small things for every day",
     "list": [
       {
+        "name": "Pick your spot",
+        "text": "Drag a pinned app along the bar to change its place. Middle-click its icon to ask for another window."
+      },
+      {
+        "name": "Share your screen",
+        "text": "Turn on screen sharing mode from the leaf menu to ask Windows to leave Tsuta Win out of captures."
+      },
+      {
+        "name": "One clip for later",
+        "text": "Select an item in the clipboard history and press [[Ctrl+D]] to put it in Drawer."
+      },
+      {
+        "name": "A little more room",
+        "text": "Right-click the leaf to hide the CPU, RAM and GPU readings or show them again."
+      },
+      {
         "name": "Undo",
         "text": "[[Ctrl+Z]] takes back a copy, a move, a new name or a trip to the Recycle Bin."
       },
@@ -94,7 +113,7 @@
       },
       {
         "name": "One shortcut away",
-        "text": "A closed window waits in the tray, and [[Win+Alt+E]] brings it back from any program."
+        "text": "When Trellis is running, [[Win+Alt+E]] shows or hides it if the shortcut is enabled and available."
       },
       {
         "name": "Tabs and two panes",
@@ -123,25 +142,55 @@
     "title": "Side by side with Windows Explorer",
     "text": "The time from opening a folder until its names are on the screen. Shorter is better.",
     "trellis": "Tsuta Trellis",
-    "explorer": "Windows Explorer"
+    "explorer": "Windows Explorer",
+    "win": {
+      "title": "Tsuta Win in motion and at rest",
+      "lead": "Tsuta Win draws its glass and text with Direct2D and Windows Composition. Panels open in milliseconds and the bar rests between changes.",
+      "method": "The benchmark times each panel from the open command to the first frame handed to Windows. The 95th percentile covers 95 out of every 100 repeat openings.",
+      "screen": "Panel",
+      "first": "First opening",
+      "again": "Open again (p95)",
+      "panels": {
+        "sheet": "Full sheet",
+        "sound": "Scenery sounds",
+        "find": "Find in one line",
+        "tidy": "Tidy windows",
+        "resume": "Pick up work",
+        "drawer": "Drawer",
+        "moments": "Moments"
+      },
+      "labels": {
+        "startMiB": "Memory after startup",
+        "afterScreensMiB": "Memory after all panels",
+        "idleCpuPercent": "Idle CPU, one core",
+        "programBytes": "Tsuta Win executable",
+        "firstIndexSeconds": "First file index",
+        "firstIndexPeakMiB": "Peak memory during indexing"
+      },
+      "index": "File index"
+    }
   },
   "download": {
-    "title": "Download Tsuta Trellis",
+    "title": "Download Tsuta Win",
     "version": "Version {version}",
     "installer": {
       "name": "Installer",
-      "text": "Installs for your account, with a Start menu entry and an uninstaller. No administrator rights needed."
+      "text": "Installs Tsuta Win and Tsuta Trellis for your account, with Start menu entries and an uninstaller. No administrator rights needed."
     },
     "portable": {
       "name": "Portable",
-      "text": "Unpack it anywhere and run it. Its settings live in your user folder."
+      "text": "Extract the whole ZIP. Keep both programs together and open tsuta-win.exe. Settings stay in your user folder."
     },
     "requirements": "Windows 11, 64-bit (x64). Windows 10 and ARM are untested.",
-    "warning": "The program isn't code signed yet, so Windows may show a warning at the first start. Choose More info, then Run anyway. The checksums let you verify the file first."
+    "warning": "Windows may warn you because these files have no code signature. Compare the SHA-256 result with the entry for your file in the checksum list.",
+    "choices": "On a fresh install, starting with Windows, replacing the taskbar and opening folders in Trellis are all off. Windows Explorer still runs the desktop.",
+    "verify": "With the GitHub CLI you can also check which repository built the installer.",
+    "help": "Setup, shortcuts and restoring Windows defaults"
   },
   "privacy": {
-    "title": "Everything stays on your PC",
-    "text": "Tsuta Trellis has no network code, no account and no tracking. Settings and tags are small JSON files in your user folder."
+    "title": "What stays on your PC",
+    "text": "No account or tracking. Files, settings and clipboard history stay on your PC. The optional activity record in Pick up work starts off and keeps 30 days locally. Trellis makes no network requests.",
+    "weather": "Choose a city for weather and Tsuta Win sends its coordinates to Open-Meteo. If you choose to search the web, your browser opens the search."
   },
   "footer": {
     "name": "Tsuta is the Japanese word for ivy. The columns are its trellis.",
@@ -154,5 +203,99 @@
   "missing": {
     "title": "Nothing grows at this address",
     "link": "Go to the start page"
-  }
+  },
+  "chapter": {
+    "title": "Your folders, on a trellis",
+    "lead": "Tsuta Trellis is a glass file manager for Windows 11. Each folder opens in the next column, a green branch marks the way you came, and documents unfold right beside the list.",
+    "alt": "The Tsuta Trellis window behind a tomato truss. Four columns lead from Projects to a photo of a ripening truss, and the preview on the right shows the photo with its size, dates and tags."
+  },
+  "winPlate": {
+    "title": "Plate I. The bar and Full sheet",
+    "lead": "Click the clock to see what’s next, paste a clip or change the music. The leaf opens a single line for finding files and apps. The speaker opens five places to listen to.",
+    "labels": {
+      "leaf": "Find in one line",
+      "clock": "Full sheet",
+      "music": "Now playing",
+      "clipboard": "Clipboard",
+      "weather": "Weather",
+      "volume": "Volume",
+      "notes": "Notes",
+      "plans": "Calendar"
+    }
+  },
+  "winFeatures": [
+    {
+      "clip": "win-sheet",
+      "title": "Back to the line you copied",
+      "text": "In Full sheet, choose an earlier clip and press [[Enter]] to paste it. Jot down a memo, give a task a time or add a note to an appointment.",
+      "alt": "Full sheet opens from the clock and shows the day’s tasks, clips and appointments."
+    },
+    {
+      "clip": "win-sound",
+      "title": "Rain on a glass roof",
+      "text": "Open Scenery sounds and step inside the greenhouse. Turn up the rain on the roof or bring out the sound of wet leaves. Try the five places here.",
+      "alt": "Scenery sounds with separate volume controls placed in the landscape."
+    },
+    {
+      "clip": "win-find",
+      "title": "A name, a sum, a date",
+      "text": "Press [[Alt+Space]] for Find in one line. Type part of a file name, open an app or work out a sum. Write a time and a few words to add an appointment.",
+      "alt": "A single search line with results underneath it."
+    },
+    {
+      "clip": "win-resume",
+      "title": "Pick up where you left off",
+      "text": "Save a desk in Pick up work. Bring its folders and windows back together, then use Tidy windows to place them side by side or in three columns. You can undo the layout.",
+      "alt": "Pick up work shows saved desks with miniature windows."
+    },
+    {
+      "clip": "win-drawer",
+      "title": "Gather a little at a time",
+      "text": "Drop files into Drawer. Add text or a picture you copied, then collect everything in a folder or ZIP. Moments helps you file a download, follow transfers, read text on screen and undo a single action.",
+      "alt": "Drawer collects items from several places and offers a folder or a ZIP file."
+    }
+  ],
+  "listen": {
+    "title": "Listen to a place",
+    "hint": "Choose a picture to listen. Choose it again to stop.",
+    "play": "Listen",
+    "stop": "Stop",
+    "error": "This sound could not play. Try again.",
+    "places": [
+      {
+        "file": "hill",
+        "name": "Hill"
+      },
+      {
+        "file": "greenhouse",
+        "name": "Greenhouse"
+      },
+      {
+        "file": "crossing",
+        "name": "Crossing"
+      },
+      {
+        "file": "rooftop",
+        "name": "Rooftop"
+      },
+      {
+        "file": "alley",
+        "name": "Alley"
+      }
+    ]
+  },
+  "extras": [
+    {
+      "name": "One name, many files",
+      "text": "Select several files and press [[F2]]. Replace a word or number a series. Check the new names before you apply them."
+    },
+    {
+      "name": "Who has the file open?",
+      "text": "When a file is in use, Trellis can show which app is holding it. Save your work before you ask the app to close."
+    },
+    {
+      "name": "Your choice of folders",
+      "text": "Choose folders and [[Win+E]] separately in Trellis settings. This PC, Recycle Bin, Network and Desktop stay with Windows Explorer. Some versions of Windows 11 open Explorer for [[Win+E]] regardless."
+    }
+  ]
 }

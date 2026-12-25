@@ -1,7 +1,7 @@
 // Builds the page into site/dist. Node 20 or newer, no packages.
 //
 //   node site/build.mjs
-//   node site/build.mjs --serve          builds and serves http://localhost:4173/tsuta-trellis/
+//   node site/build.mjs --serve          builds and serves http://localhost:4173/tsuta-win/
 //
 // RELEASE_JSON may name a file that takes the place of site/data/release.json.
 
@@ -13,8 +13,8 @@ import { fileURLToPath } from "node:url";
 
 const SITE = path.dirname(fileURLToPath(import.meta.url));
 const DIST = path.join(SITE, "dist");
-const ADDRESS = "https://phytoritas.github.io/tsuta-trellis/";
-const REPOSITORY = "https://github.com/Phytoritas/tsuta-trellis";
+const ADDRESS = "https://phytoritas.github.io/tsuta-win/";
+const REPOSITORY = "https://github.com/Phytoritas/tsuta-win";
 const LATEST = REPOSITORY + "/releases/latest/download/";
 const LANGUAGES = ["en", "ko"];
 
@@ -69,7 +69,7 @@ const NIGHT = "(prefers-color-scheme: dark)";
 
 // The dark sources carry their width condition in data-night, so that the
 // switch of the page can turn them on and off.
-function picture({ name, root, small, width, height, alt, lazy }) {
+function picture({ name, root, small, width, height, alt, priority }) {
   const file = (look, size = "") => root + "media/" + name(look) + size + ".webp";
   const source = (media, srcset, night) =>
     "<source media=\"" + media + "\" srcset=\"" + srcset + "\"" + (night === undefined ? "" : " data-night=\"" + night + "\"") + ">";
@@ -79,7 +79,9 @@ function picture({ name, root, small, width, height, alt, lazy }) {
     source(NIGHT, file("dark"), "all"),
     small ? source(PHONE, file("light", "-small")) : "",
     '<img src="' + file("light") + '" width="' + width + '" height="' + height + '" alt="' + escape(alt) + '"',
-    lazy ? ' loading="lazy"' : ' fetchpriority="high"',
+    // Let the saved theme select its source before the browser fetches either look.
+    ' loading="lazy"',
+    priority ? ' fetchpriority="high"' : '',
     ' decoding="async">',
     "</picture>",
   ].join("");
@@ -93,9 +95,8 @@ const round = (value) => Math.round(value * 100) / 100;
 
 // The figure is wider and higher than the window to leave room for the
 // labels. All of its positions are percentages of the figure.
-function anatomy(plate, words) {
+function anatomy(plate, words, W = 2220, H = 1289) {
   const { left, right, top, bottom } = plate.margins;
-  const [W, H] = [2220, 1289];
   const whole = { width: W * (1 + left + right), height: H * (1 + top + bottom) };
   const point = ([x, y]) => [round((x + left) * W), round((y + top) * H)];
   const marks = plate.marks.map((mark, index) => {
@@ -107,7 +108,7 @@ function anatomy(plate, words) {
     const [bx, by] = of(mark.badge);
     return {
       number: index + 1,
-      text: words.plate.labels[mark.name],
+      text: words.labels[mark.name],
       side: mark.side,
       x: round((label[0] / whole.width) * 100),
       y: round((label[1] / whole.height) * 100),
@@ -121,6 +122,7 @@ function anatomy(plate, words) {
     marks,
     viewBox: "0 0 " + round(whole.width) + " " + round(whole.height),
     box: [
+      "--image-ratio:" + H + "/" + W,
       "--ratio:" + round(whole.width) + "/" + round(whole.height),
       "--x:" + round(((left * W) / whole.width) * 100) + "%",
       "--y:" + round(((top * H) / whole.height) * 100) + "%",
@@ -129,7 +131,76 @@ function anatomy(plate, words) {
   };
 }
 
+// Plate I uses the same two cutouts as the desktop. The targets supplied
+// with the captures are in pixels, from the top left of the full desktop.
+function desktop(scene, words) {
+  const [x, y, w, h] = scene.sheet;
+  const height = y + h;
+  const placements = {
+    leaf: ["top"], clock: ["top"], music: ["top", .18], clipboard: ["top", .59],
+    weather: ["left", .65], volume: ["bottom"], notes: ["bottom"], plans: ["right", .7],
+  };
+  const marks = Object.entries(placements).map(([name, [side, level]]) => {
+    const [px, py] = scene.marks[name];
+    const badge = [px / scene.width, py / height];
+    const [u, v] = badge;
+    const label = {
+      top: [level ?? u, -.06], bottom: [u, 1.07], left: [-.025, level], right: [1.025, level],
+    }[side];
+    const start = {
+      top: [level ?? u, -.042], bottom: [u, 1.05], left: [-.014, level], right: [1.014, level],
+    }[side];
+    const leader = [start, badge];
+    return { name, side, label, leader, badge };
+  });
+  return {
+    ...anatomy({ margins: { left: .16, right: .16, top: .18, bottom: .18 }, marks }, words, scene.width, height),
+    pane: "--left:" + x / scene.width * 100 + "%;--width:" + w / scene.width * 100 + "%;--height:" + height / scene.width * 100 + "%",
+  };
+}
+
+function features(list, language, root) {
+  return list.map((feature, index) => {
+    const { clip } = feature;
+    const [width, height] = clip.startsWith("win-") ? [1600, 1000] : CLIPS[clip];
+    return {
+      formats: null, listenHere: clip === "win-sound",
+      ...feature, index, width, height, last: index === list.length - 1,
+      poster: picture({
+        name: (look) => "clips/" + clip + "-" + look + "-" + language,
+        small: ["light", "dark"].every((look) => existsSync(path.join(SITE, "media", "clips", clip + "-" + look + "-" + language + "-small.webp"))),
+        root, width, height, alt: feature.alt,
+      }),
+    };
+  });
+}
+
 // Data ---------------------------------------------------------------------
+
+function winSpeeds(data, words) {
+  const labels = words.speed.win;
+  const number = new Intl.NumberFormat(words.locale.replace("_", "-"), { maximumFractionDigits: 4 });
+  const units = { startMiB: "MiB", afterScreensMiB: "MiB", idleCpuPercent: "%", programBytes: "MiB", firstIndexSeconds: "s", firstIndexPeakMiB: "MiB" };
+  const figures = Object.entries(units).filter(([key]) => data[key] != null).map(([key, unit]) => {
+    const value = key === "programBytes" ? round(data[key] / 2 ** 20) : data[key];
+    return { label: labels.labels[key], value: number.format(value) + " " + unit };
+  });
+  const panels = Object.entries(data.screens).filter(([, row]) => row.firstMs != null || row.againP95Ms != null);
+  const columns = ["firstMs", "againP95Ms"].filter((key) => panels.some(([, row]) => row[key] != null));
+  const times = panels.length ? {
+    headings: columns.map((key) => key === "firstMs" ? labels.first : labels.again),
+    rows: panels.map(([key, row]) => ({
+      name: labels.panels[key],
+      values: columns.map((k) => row[k] == null ? "" : number.format(row[k]) + " ms"),
+    })),
+  } : null;
+  return {
+    ...labels, times, results: figures.length ? { figures } : null,
+    method: data.method[words.lang] || (times ? labels.method : null),
+    tools: REPOSITORY + "/blob/main/crates/win/examples/bench_win.rs",
+    indexTools: REPOSITORY + "/blob/main/crates/index/examples/measure_index.rs",
+  };
+}
 
 function speeds(data, words) {
   const longest = Math.max(...data.folders.flatMap((folder) => [folder.explorer, folder.trellis]));
@@ -150,6 +221,9 @@ function speeds(data, words) {
     })),
     figures: data.figures.map((figure) => ({ value: figure.value[words.lang], label: figure.label[words.lang] })),
     machine: data.machine[words.lang],
+    version: data.version,
+    measured: day(data.date, words.locale),
+    win: winSpeeds(data.win, words),
     method: data.method[words.lang],
     tools: data.tools,
   };
@@ -174,7 +248,7 @@ async function build() {
   await rm(DIST, { recursive: true, force: true });
   await mkdir(path.join(DIST, "ko"), { recursive: true });
 
-  const [template, missing, style, script, first, known, plate, benchmarks] = await Promise.all([
+  const [template, missing, style, script, first, known, plate, benchmarks, scene, plateTemplate, featureTemplate] = await Promise.all([
     read("src", "index.html"),
     read("src", "404.html"),
     read("src", "style.css"),
@@ -183,6 +257,9 @@ async function build() {
     json("src", "fonts", "characters.json"),
     json("src", "plate.json"),
     json("data", "benchmarks.json"),
+    json("src", "scene.json"),
+    read("src", "plate.html"),
+    read("src", "features.html"),
   ]);
   const release = JSON.parse(await readFile(process.env.RELEASE_JSON || path.join(SITE, "data", "release.json"), "utf8"));
   const version = String(release.version).replace(/^v/, "");
@@ -190,8 +267,8 @@ async function build() {
   const stamp = createHash("sha256").update(style).update(script).digest("hex").slice(0, 8);
 
   const links = {
-    setup: LATEST + "Tsuta-Trellis-Setup.exe",
-    portable: LATEST + "Tsuta-Trellis-Portable.zip",
+    setup: LATEST + "Tsuta-Win-Setup.exe",
+    portable: LATEST + "Tsuta-Win-Portable.zip",
     checksums: LATEST + "SHA256SUMS.txt",
     repository: REPOSITORY,
     problems: REPOSITORY + "/issues",
@@ -202,7 +279,10 @@ async function build() {
   for (const language of LANGUAGES) {
     const text = words[language];
     const root = language === "en" ? "" : "../";
-    const layer = (name, width, height, alt = "") => picture({ name, root, small: true, width, height, alt });
+    const layer = (name, width, height, alt = "", priority = false) => picture({ name, root, small: true, width, height, alt, priority });
+    const bar = layer((look) => "bar-" + look + "-" + language, scene.bar[2], scene.bar[3], text.hero.bar, true);
+    const sheet = layer((look) => "sheet-" + look + "-" + language, scene.sheet[2], scene.sheet[3], text.hero.alt, true);
+    const guide = desktop(scene, { ...text.winPlate, lang: language });
     const view = {
       ...text,
       root,
@@ -215,41 +295,32 @@ async function build() {
       share: ADDRESS + "media/og.jpg",
       otherHref: language === "en" ? "ko/" : "../",
       below: fill(text.hero.below, { version }),
+      help: REPOSITORY + "/blob/main/README" + (language === "ko" ? ".ko" : "") + ".md",
+      desktop: {
+        bar, sheet, width: scene.sheet[2] / scene.width * 100,
+        back: layer((look) => "scene-" + look, scene.width, scene.height, "", true),
+      },
       scene: {
         back: layer((look) => "back-" + look, 2560, 2300),
-        window: layer((look) => "window-" + look + "-" + language, 2220, 1289, text.hero.alt),
+        window: layer((look) => "window-" + look + "-" + language, 2220, 1289, text.chapter.alt),
         front: layer((look) => "front-" + look, 2560, 2300),
       },
-      plate: {
-        ...text.plate,
-        ...anatomy(plate, text),
-        picture: picture({
-          name: (look) => "plate-" + look + "-" + language,
-          root, small: true, width: 2220, height: 1289, alt: text.plate.alt, lazy: true,
-        }),
-      },
-      features: text.features.map((feature, index) => {
-        const [width, height] = CLIPS[feature.clip];
-        return {
-          formats: null,
-          ...feature,
-          index,
-          width,
-          height,
-          last: index === text.features.length - 1,
-          poster: picture({
-            name: (look) => "clips/" + feature.clip + "-" + look + "-" + language,
-            small: ["light", "dark"].every((look) => existsSync(path.join(SITE, "media", "clips", feature.clip + "-" + look + "-" + language + "-small.webp"))),
-            root, width, height, alt: feature.alt, lazy: true,
-          }),
-        };
+      plate: render(plateTemplate, {
+        ...text.plate, lead: null, ...anatomy(plate, { ...text.plate, lang: language }),
+        picture: layer((look) => "plate-" + look + "-" + language, 2220, 1289, text.plate.alt),
       }),
+      winPlate: render(plateTemplate, {
+        ...text.winPlate, ...guide,
+        picture: '<div class="specimen" style="' + guide.pane + '">' + bar + sheet + '</div>',
+      }),
+      features: render(featureTemplate, { features: features(text.features, language, root), win: false }),
+      winFeatures: render(featureTemplate, { features: features(text.winFeatures, language, root), win: true, listen: text.listen, root }),
       small: { ...text.small, list: text.small.list.map((thing) => ({ command: null, ...thing })) },
       speed: { ...text.speed, ...speeds(benchmarks, text) },
       release: {
         version: fill(text.download.version, { version }),
         date: release.date,
-        day: day(release.date, text.locale),
+        day: release.date ? day(release.date, text.locale) : null,
         setup: megabytes(release.setupBytes),
         portable: megabytes(release.portableBytes),
       },
@@ -283,11 +354,11 @@ async function serve(port) {
   const types = {
     ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
     ".svg": "image/svg+xml", ".webp": "image/webp", ".png": "image/png", ".jpg": "image/jpeg", ".ico": "image/x-icon",
-    ".mp4": "video/mp4", ".woff2": "font/woff2", ".txt": "text/plain; charset=utf-8",
+    ".mp4": "video/mp4", ".m4a": "audio/mp4", ".woff2": "font/woff2", ".txt": "text/plain; charset=utf-8",
   };
   const server = createServer(async (request, response) => {
     const address = decodeURIComponent(new URL(request.url, "http://localhost").pathname);
-    let file = path.join(DIST, path.normalize(address.replace(/^\/tsuta-trellis(?=\/|$)/, "") || "/"));
+    let file = path.join(DIST, path.normalize(address.replace(/^\/tsuta-win(?=\/|$)/, "") || "/"));
     let info = file.startsWith(DIST) ? await stat(file).catch(() => null) : null;
     if (info?.isDirectory()) {
       file = path.join(file, "index.html");
@@ -310,7 +381,7 @@ async function serve(port) {
       createReadStream(file).pipe(response);
     }
   });
-  server.listen(port, "127.0.0.1", () => console.log("http://localhost:" + port + "/tsuta-trellis/"));
+  server.listen(port, "127.0.0.1", () => console.log("http://localhost:" + port + "/tsuta-win/"));
 }
 
 await build();

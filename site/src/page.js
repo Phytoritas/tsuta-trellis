@@ -1,5 +1,5 @@
 // The page works without this file. It adds the look switch, the clips, the
-// slight movement of the garden, the growing bars and the copy button.
+// scenery player, the moving garden, the growing bars and the copy buttons.
 
 const root = document.documentElement;
 const night = matchMedia("(prefers-color-scheme: dark)");
@@ -42,7 +42,7 @@ button.addEventListener("click", async () => {
   try {
     localStorage.setItem("look", next);
   } catch {}
-  if (!document.startViewTransition || calm.matches) return change();
+  if (!document.startViewTransition || calm.matches || document.hidden) return change();
 
   // Fetch the other garden first, then day turns into night in one go.
   const now = look();
@@ -56,48 +56,99 @@ button.addEventListener("click", async () => {
     return other.decode().catch(() => {});
   });
   await Promise.race([Promise.all(ready), new Promise((done) => setTimeout(done, 1500))]);
-  document.startViewTransition(async () => {
+  if (document.hidden) return change();
+  const transition = document.startViewTransition(async () => {
     change();
     await Promise.all(visible.map((image) => image.decode().catch(() => {})));
   });
+  // A tab can go into the background while the new images decode.
+  transition.ready.catch(() => {});
 });
 night.addEventListener("change", () => {
   arrange();
   dispatchEvent(new Event("look"));
 });
 
-// Clips ------------------------------------------------------------------------
-// The still comes first and stays until the clip shows a frame. All stills are
-// fetched with the first gesture, the clips follow when they come near.
+// Desktop and garden ------------------------------------------------------------
 
+const strip = document.querySelector(".top-strip");
+const menu = document.querySelector(".bar");
+new IntersectionObserver(([entry]) => menu.classList.toggle("at-start", entry.isIntersecting)).observe(strip);
+const viewport = document.querySelector(".viewport");
+new ResizeObserver(() => {
+  if (viewport.scrollWidth > viewport.clientWidth) viewport.tabIndex = 0;
+  else viewport.removeAttribute("tabindex");
+}).observe(viewport);
+
+const decorations = new IntersectionObserver((entries) => {
+  for (const entry of entries) {
+    if (!entry.isIntersecting) continue;
+    entry.target.classList.add("near");
+    decorations.unobserve(entry.target);
+  }
+}, { rootMargin: "70% 0px" });
+for (const item of document.querySelectorAll(".download, .truss, .flowers, .fruit")) decorations.observe(item);
+
+// Scenery sounds ---------------------------------------------------------------
+// Give each selection its own element. A late play error from the previous
+// place cannot switch off the one the visitor just chose.
+const player = document.querySelector(".listen");
+const statusLine = player.querySelector('[role="status"]');
+const hint = statusLine.textContent;
+let current = null;
+
+function labelPlace(place, playing) {
+  const action = playing ? player.dataset.stop : player.dataset.play;
+  place.setAttribute("aria-pressed", String(playing));
+  place.setAttribute("aria-label", place.textContent.trim() + " · " + action);
+}
+
+function stop() {
+  if (!current) return;
+  const { place, audio } = current;
+  current = null;
+  audio.pause();
+  audio.removeAttribute("src");
+  audio.load();
+  labelPlace(place, false);
+  statusLine.textContent = hint;
+}
+
+for (const place of player.querySelectorAll("button")) {
+  labelPlace(place, false);
+  place.addEventListener("click", () => {
+    const same = current?.place === place;
+    stop();
+    if (same) return;
+    const audio = new Audio();
+    current = { place, audio };
+    audio.loop = true;
+    labelPlace(place, true);
+    const failed = () => {
+      if (current?.audio !== audio) return;
+      stop();
+      statusLine.textContent = player.dataset.error;
+    };
+    audio.addEventListener("error", failed);
+    audio.src = new URL("media/sounds/" + place.dataset.sound + ".m4a", files).href;
+    audio.play().catch(failed);
+  });
+}
+player.hidden = false;
+addEventListener("pagehide", stop);
+
+// Clips ------------------------------------------------------------------------
+// Load each still only when its figure approaches. No video requests in
+// reduced motion or data saving mode until the visitor presses play.
 const control = document.querySelector("#control").content.firstElementChild;
 const thrifty = () => calm.matches || navigator.connection?.saveData === true;
 root.classList.toggle("calm", thrifty());
-
 const figures = [...document.querySelectorAll(".clip")];
 const stills = figures.map((figure) => figure.querySelector("img"));
-
-function fetchStills() {
-  for (const still of stills) still.loading = "eager";
-  for (const figure of figures) figure.classList.add("near");
-}
-for (const gesture of ["scroll", "wheel", "touchstart", "pointerdown", "keydown", "beforeprint"]) {
-  addEventListener(gesture, fetchStills, { once: true, passive: true });
-}
-
-// The task in between lets the browser notice a change of look.
-async function stillsReady() {
-  await new Promise((done) => setTimeout(done));
-  await Promise.all(stills.map((still) => still.complete || new Promise((done) => {
-    still.addEventListener("load", done, { once: true });
-    still.addEventListener("error", done, { once: true });
-  })));
-}
 
 for (const [index, figure] of figures.entries()) {
   const knob = control.cloneNode(true);
   let video = null;
-  let near = false;
   let visible = false;
   let wanted = null; // the visitor's own choice, null as long as there is none
 
@@ -129,11 +180,9 @@ for (const [index, figure] of figures.entries()) {
       video.currentTime = at;
     }
   };
-  const settle = async () => {
+  const settle = () => {
     show(wish());
     if (!wish()) return video?.pause();
-    await stillsReady();
-    if (!wish()) return;
     load();
     video.play().catch(stopped);
   };
@@ -144,12 +193,11 @@ for (const [index, figure] of figures.entries()) {
   });
   figure.append(knob);
   show(false);
-  new IntersectionObserver(async ([entry]) => {
-    near = entry.isIntersecting;
-    if (!near) return;
-    fetchStills();
-    await stillsReady();
-    if (near && !thrifty()) load();
+  new IntersectionObserver(([entry]) => {
+    if (!entry.isIntersecting) return;
+    figure.classList.add("near");
+    stills[index].loading = "eager";
+    if (!thrifty()) load();
   }, { rootMargin: "60% 0px" }).observe(figure);
   new IntersectionObserver(([entry]) => {
     visible = entry.isIntersecting;
@@ -167,8 +215,7 @@ for (const [index, figure] of figures.entries()) {
 
 // Garden -----------------------------------------------------------------------
 
-const scene = document.querySelector(".scene");
-if (scene) {
+for (const scene of document.querySelectorAll(".scene, .desktop")) {
   const goal = { px: 0, py: 0, scroll: 0 };
   const now = { px: 0, py: 0, scroll: 0 };
   let frame = 0;
@@ -187,19 +234,21 @@ if (scene) {
     Object.assign(goal, change);
     frame ||= requestAnimationFrame(step);
   };
+  let visible = false;
+  new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; }).observe(scene);
   addEventListener("pointermove", (event) => {
-    if (event.pointerType !== "mouse" || scrollY > scene.offsetHeight) return;
+    if (event.pointerType !== "mouse" || !visible) return;
     move({ px: (event.clientX / innerWidth) * 2 - 1, py: (event.clientY / innerHeight) * 2 - 1 });
   }, { passive: true });
   addEventListener("scroll", () => {
-    if (scrollY < scene.offsetHeight) move({ scroll: scrollY / innerHeight });
+    if (visible) move({ scroll: Math.max(0, -scene.getBoundingClientRect().top / innerHeight) });
   }, { passive: true });
 }
 
 // Plate --------------------------------------------------------------------------
 
 for (const label of document.querySelectorAll(".labels li")) {
-  const leader = document.querySelector('.leaders [data-mark="' + label.dataset.mark + '"]');
+  const leader = label.closest(".figure").querySelector('.leaders [data-mark="' + label.dataset.mark + '"]');
   label.addEventListener("pointerenter", () => leader.classList.add("lit"));
   label.addEventListener("pointerleave", () => leader.classList.remove("lit"));
 }

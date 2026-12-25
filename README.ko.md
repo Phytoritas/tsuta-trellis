@@ -1,34 +1,103 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/win-hero-dark-ko.webp">
+  <img src="assets/win-hero-light-ko.webp" alt="Windows 바탕화면에 놓인 Tsuta Win 막대와 가득 펼침">
+</picture>
+
 <p align="right"><a href="README.md">English</a> · <b>한국어</b></p>
 
-<p align="center"><img src="site/media/icon-512.png" width="112" height="112" alt=""></p>
+<h1 align="center">Tsuta Win</h1>
 
-<h1 align="center">Tsuta Trellis</h1>
-
-<p align="center">
-  유리처럼 비치는 Windows 11용 파일 탐색기입니다.<br>
-  폴더는 옆 컬럼으로 이어서 열리고, 지나온 길은 초록 가지로 남고,<br>
-  문서는 목록 바로 옆에 펼쳐집니다.
-</p>
+<p align="center">유리처럼 비치는 Windows 11용 작업 표시줄과 편의 도구 모음입니다.<br>Rust로 만든 Tsuta Win과 컬럼 탐색기 Tsuta Trellis를 한 번에 내려받으세요.</p>
 
 <p align="center">
-  <a href="https://github.com/Phytoritas/tsuta-trellis/releases/latest/download/Tsuta-Trellis-Setup.exe"><img src="assets/download-ko.webp" height="52" alt="Windows용 내려받기"></a>
+  <a href="https://github.com/Phytoritas/tsuta-win/releases/latest/download/Tsuta-Win-Setup.exe"><img src="assets/download-ko.webp" height="52" alt="Windows용 내려받기"></a>
   &nbsp;
-  <a href="https://phytoritas.github.io/tsuta-trellis/ko/"><img src="assets/homepage-ko.webp" height="52" alt="홈페이지 보기"></a>
+  <a href="https://phytoritas.github.io/tsuta-win/ko/"><img src="assets/homepage-ko.webp" height="52" alt="홈페이지 보기"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Phytoritas/tsuta-trellis/releases/latest"><img src="https://img.shields.io/github/v/release/Phytoritas/tsuta-trellis?label=release&color=106854" alt="최신 릴리스"></a>
-  <a href="https://github.com/Phytoritas/tsuta-trellis/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Phytoritas/tsuta-trellis/ci.yml?branch=main&label=tests" alt="테스트 상태"></a>
+  <a href="https://github.com/Phytoritas/tsuta-win/releases/latest"><img src="https://img.shields.io/github/v/release/Phytoritas/tsuta-win?label=release&color=106854" alt="최신 릴리스"></a>
+  <a href="https://github.com/Phytoritas/tsuta-win/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Phytoritas/tsuta-win/ci.yml?branch=main&label=tests" alt="테스트 상태"></a>
   <img src="https://img.shields.io/badge/Windows%2011-x64-106854" alt="Windows 11 64비트">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-106854" alt="MIT 라이선스"></a>
 </p>
+
+시계를 누르면 클립보드, 메모, 일정과 미디어 조절이 한눈에 펼쳐집니다. 스피커를 누르면 다섯 가지 풍경 소리가 열리고, 잎을 누르면 파일과 앱을 한 줄에서 찾습니다.
+
+Tsuta Trellis에서는 폴더가 초록 가지로 이어진 컬럼으로 열리고 PDF, Office, 한글 문서가 그 옆에 펼쳐집니다. 작업하던 책상을 저장해 두거나 창을 정리하고, 여러 곳의 파일을 서랍에 모으세요. 작은 안내창에서 받은 파일을 옮기고 전송 상황을 살피고, 화면에서 글자를 뽑거나 방금 한 일 하나만 되돌릴 수 있습니다.
+
+Direct2D와 Windows Composition으로 직접 그려 메모리를 적게 씁니다. 창은 밀리초 단위로 열리고, 화면이 그대로면 아무것도 다시 그리지 않습니다. [측정 결과 보기](https://phytoritas.github.io/tsuta-win/ko/#speed)
+
+관리자 권한 없이 내 계정에만 설치합니다. Windows 탐색기는 그대로 두고, Windows 동작을 바꾸는 세 가지 스위치는 모두 꺼진 채로 시작합니다. 파일과 설정은 내 PC에 남습니다.
+
+## Tsuta Win으로 보내는 하루
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="assets/win-sheet-dark-ko.webp">
+  <source media="(prefers-reduced-motion: reduce)" srcset="assets/win-sheet-light-ko.webp">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/win-tour-dark-ko.webp">
+  <img src="assets/win-tour-light-ko.webp" alt="상단 막대에서 가득 펼침, 풍경 소리, 한 줄 찾기, 작업 이어하기와 모음 서랍을 여는 모습.">
+</picture>
+
+| 도구 | 이렇게 써 보세요 |
+| --- | --- |
+| 가득 펼침 | 시계를 누르세요. 복사한 내용을 고정하거나 붙여넣고, 할 일에 시간을 정하거나 짧은 메모를 남깁니다. |
+| 풍경 소리 | 스피커를 눌러 언덕에서 들리는 새와 파도, 전차 소리를 섞어 보세요. [다섯 곳의 소리 듣기](https://phytoritas.github.io/tsuta-win/ko/#listen) |
+| 한 줄 찾기 | <kbd>Alt</kbd>+<kbd>Space</kbd>로 파일을 찾고 앱을 엽니다. 계산을 하거나 일정도 추가할 수 있습니다. |
+| 작업 이어하기 | 지금 쓰는 책상을 메모와 함께 저장했다가 폴더와 창을 다시 엽니다. 활동 기록을 켜면 오늘 한 일을 돌아볼 수도 있습니다. |
+| 창 정리 | 잎을 오른쪽 버튼으로 눌러 창을 반씩 나누거나 세 칸에 배치합니다. 주로 쓰는 창의 너비를 바꾸거나 배치를 되돌려 보세요. |
+| 모음 서랍 | 파일과 링크, 그림, 글을 모아 한 폴더에 담거나 ZIP으로 묶습니다. |
+| 그때그때 | 받은 파일을 옮기고 전송을 잠시 멈춥니다. 화면에서 글자를 뽑거나 최근 작업 하나만 되돌릴 수도 있습니다. |
+| Tsuta Trellis | 가지를 따라 폴더를 열고 문서를 읽습니다. 여러 파일의 이름을 바꾸거나 파일을 쓰는 프로그램을 확인합니다. |
+
+<details>
+<summary>다섯 화면 살펴보기</summary>
+
+**아까 복사한 그 문장**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/win-sheet-dark-ko.webp">
+  <img src="assets/win-sheet-light-ko.webp" alt="시계에서 가득 펼침이 열리고 오늘 할 일과 복사한 내용, 일정이 보이는 모습.">
+</picture>
+
+**유리 지붕에 떨어지는 빗소리**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/win-sound-dark-ko.webp">
+  <img src="assets/win-sound-light-ko.webp" alt="풍경 곳곳에서 소리 크기를 따로 조절하는 모습.">
+</picture>
+
+**파일 이름도 계산도 한 줄에**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/win-find-dark-ko.webp">
+  <img src="assets/win-find-light-ko.webp" alt="한 줄 찾기에 입력한 글 아래로 결과가 나타나는 모습.">
+</picture>
+
+**어제 펼쳐 둔 창 그대로**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/win-resume-dark-ko.webp">
+  <img src="assets/win-resume-light-ko.webp" alt="작업 이어하기에 저장한 책상과 창 배치가 작게 보이는 모습.">
+</picture>
+
+**조금씩 모아서 한 번에**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/win-drawer-dark-ko.webp">
+  <img src="assets/win-drawer-light-ko.webp" alt="여러 곳에서 모은 항목을 폴더에 담거나 ZIP으로 묶는 모음 서랍.">
+</picture>
+
+</details>
+
+## Tsuta Trellis
+
+Tsuta Trellis는 유리처럼 비치는 Windows 11용 파일 탐색기입니다. 폴더는 옆 컬럼으로 이어서 열리고, 지나온 길은 초록 가지로 남고, 문서는 목록 바로 옆에 펼쳐집니다.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark-ko.webp">
   <img src="assets/hero-light-ko.webp" alt="토마토 정원에 걸린 Tsuta Trellis 창. 폴더 네 개가 나란히 열려 초록 가지로 이어지고, 오른쪽에 익어 가는 토마토 화방 사진이 보입니다.">
 </picture>
-
-## 움직이는 모습
 
 <picture>
   <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="assets/columns-dark-ko.webp">
@@ -36,8 +105,6 @@
   <source media="(prefers-color-scheme: dark)" srcset="assets/tour-dark-ko.webp">
   <img src="assets/tour-light-ko.webp" alt="20초 둘러보기. 폴더를 따라 사진까지 가고, PDF를 한 쪽씩 읽고, 다운로드 폴더를 종류별로 묶고, 폴더를 채운 것을 지도로 봅니다.">
 </picture>
-
-## 할 수 있는 일
 
 <table>
   <tr>
@@ -81,12 +148,13 @@
 - **지나온 길이 눈앞에.** 고른 폴더들이 가지로 이어져 있어서 어느 단계로든 한 번에 돌아갑니다.
 - **되돌리기.** <kbd>Ctrl</kbd>+<kbd>Z</kbd>로 복사, 이동, 이름 바꾸기, 휴지통으로 보낸 일을 되돌립니다.
 - **내 순서대로 즐겨찾기.** 위아래로 끌어 순서를 바꿉니다. 맨 위에 둔 폴더가 처음에 열립니다.
-- **단축키 하나로.** 닫은 창은 트레이에서 기다리고, 어디서든 <kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>E</kbd>로 다시 나타납니다.
 - **탭과 두 칸.** 폴더를 탭으로 열거나, 창을 나눠 이쪽에서 저쪽으로 복사합니다.
 - **따라다니는 태그.** Trellis에서 옮기거나 이름을 바꾸면 태그도 따라갑니다. 파일에는 아무것도 쓰지 않습니다.
 - **원하는 만큼 투명하게.** 밝은 화면과 어두운 화면에서 유리의 투명도를 조절합니다.
 - **망가진 문서 앞에서도 차분하게.** 문서는 별도 프로세스에서 읽으므로 하나가 잘못돼도 창은 계속 움직입니다.
 - **한국어와 영어.** Windows의 언어를 따르고, 설정에서 바꿀 수 있습니다.
+- **여러 이름을 한 번에.** 파일을 여러 개 고르고 <kbd>F2</kbd>를 누르세요. 이름에서 일부를 바꾸거나 일련번호를 붙입니다. 바뀔 이름을 먼저 확인할 수 있습니다.
+- **이 파일을 쓰는 프로그램.** 사용 중인 파일을 옮기거나 이름을 바꾸지 못할 때 어떤 프로그램에서 열어 두었는지 볼 수 있습니다. 닫기를 요청하기 전에 먼저 저장하세요.
 
 ## Windows 탐색기와 나란히 재 본 속도
 
@@ -97,38 +165,76 @@
   <img src="assets/speed-light-ko.webp" alt="Windows 폴더 다섯 개를 여는 시간. 항목이 25,942개인 WinSxS는 Tsuta Trellis 68 ms와 탐색기 162 ms, System32는 15와 135 ms, INF는 12와 25 ms, drivers는 16과 29 ms, Cursors는 10과 33 ms입니다.">
 </picture>
 
-AMD Ryzen 9 7950X3D, 메모리 64 GB, NVMe SSD, Windows 11 26H2인 PC에서 번갈아 열다섯 번씩 잰 가운데 값입니다. 한 번 읽은 적이 있는 폴더이고, 다른 프로그램 몇 개가 함께 돌고 있었습니다. 탐색기는 파일 목록만, Trellis는 클릭부터 이름을 그릴 때까지의 시간입니다. 드라이브와 폴더에 따라 달라지며, [측정 도구](crates/app/examples)로 내 폴더도 직접 재 볼 수 있습니다.
-
-실행하면 0.1초 만에 창이 보입니다. 트레이에서 기다릴 때는 메모리를 약 60 MB 쓰고 프로세서는 쓰지 않습니다.
+2026년 12월 23일에 Tsuta Trellis 0.1.0으로 측정했습니다. AMD Ryzen 9 7950X3D, 메모리 64 GB, NVMe SSD, Windows 11 26H2인 PC에서 번갈아 열다섯 번씩 잰 가운데 값입니다. 한 번 읽은 적이 있는 폴더이고, 다른 프로그램 몇 개가 함께 돌고 있었습니다. 탐색기는 파일 목록만, Trellis는 클릭부터 이름을 그릴 때까지의 시간입니다. 드라이브와 폴더에 따라 달라지며, [측정 도구](crates/app/examples)로 내 폴더도 직접 재 볼 수 있습니다.
 
 ## 내려받기
 
 | 파일 | 내용 |
 | --- | --- |
-| [Tsuta-Trellis-Setup.exe](https://github.com/Phytoritas/tsuta-trellis/releases/latest/download/Tsuta-Trellis-Setup.exe) | 내 계정에 설치하고 시작 메뉴와 제거 프로그램을 함께 넣습니다. 관리자 권한은 필요 없습니다. |
-| [Tsuta-Trellis-Portable.zip](https://github.com/Phytoritas/tsuta-trellis/releases/latest/download/Tsuta-Trellis-Portable.zip) | 아무 곳에나 풀어서 실행합니다. 설정은 사용자 폴더에 저장됩니다. |
-| [SHA256SUMS.txt](https://github.com/Phytoritas/tsuta-trellis/releases/latest/download/SHA256SUMS.txt) | 두 파일의 체크섬입니다. |
+| [Tsuta-Win-Setup.exe](https://github.com/Phytoritas/tsuta-win/releases/latest/download/Tsuta-Win-Setup.exe) | Tsuta Win과 Tsuta Trellis를 내 계정에 설치하고 시작 메뉴에 등록합니다. 제거 프로그램이 함께 들어 있고 관리자 권한은 필요 없습니다. |
+| [Tsuta-Win-Portable.zip](https://github.com/Phytoritas/tsuta-win/releases/latest/download/Tsuta-Win-Portable.zip) | ZIP을 통째로 풀고 두 프로그램을 같은 폴더에 둔 채 tsuta-win.exe를 여세요. 설정은 사용자 폴더에 남습니다. |
+| [SHA256SUMS.txt](https://github.com/Phytoritas/tsuta-win/releases/latest/download/SHA256SUMS.txt) | 두 파일의 SHA-256 체크섬입니다. |
 
-Windows 11 64비트(x64)에서 돌아갑니다. Windows 10과 ARM에서는 시험하지 않았습니다.
+Windows 11 64비트(x64). Windows 10과 ARM에서는 시험하지 않았습니다.
 
-> [!NOTE]
-> 아직 코드 서명이 없어서 처음 실행할 때 Windows가 경고를 보일 수 있습니다. **추가 정보**를 누른 뒤 **실행**을 고르면 됩니다.
-> 모든 릴리스는 GitHub Actions가 이 저장소의 소스로 빌드합니다. 받은 파일이 거기서 나왔는지는 [GitHub CLI](https://cli.github.com)로 확인할 수 있습니다.
->
-> ```powershell
-> gh attestation verify .\Tsuta-Trellis-Setup.exe --repo Phytoritas/tsuta-trellis
-> ```
+아직 코드 서명이 없어 Windows에서 경고가 나올 수 있습니다. 아래 명령으로 얻은 SHA-256 값을 체크섬 목록에서 같은 파일 이름 옆의 값과 비교하세요. 두 번째 명령은 [GitHub CLI](https://cli.github.com)로 이 저장소에서 빌드한 파일인지 확인합니다. 무설치판은 두 명령에서 파일 이름을 ZIP 이름으로 바꾸세요.
 
-새 버전으로 바꾸려면 새 설치 파일을 실행하면 됩니다. 켜져 있는 Trellis를 끝내고 프로그램을 바꾼 다음 열려 있던 탭을 다시 열고, 설정은 그대로 둡니다. Trellis가 스스로 새 버전을 확인하지는 않으므로, 소식을 받으려면 이 저장소의 릴리스를 Watch로 지켜봐 주세요.
+```powershell
+Get-FileHash .\Tsuta-Win-Setup.exe
+gh attestation verify .\Tsuta-Win-Setup.exe --repo Phytoritas/tsuta-win
+```
 
-## 처음 쓰기
+설치한 Tsuta Trellis 0.1.x를 업데이트하려면 진행 중인 파일 작업을 마치고 새 설치 파일을 실행하세요. 기존 폴더에 설치되며 설정은 유지됩니다. 새 버전 소식은 [릴리스](https://github.com/Phytoritas/tsuta-win/releases)에서 볼 수 있습니다.
 
-- 폴더를 누르면 옆 컬럼에서 열리고, 파일을 누르면 오른쪽에 미리보기가 나타납니다.
-- 창을 닫으면 트레이로 숨습니다. Windows 11은 새 트레이 아이콘을 ^ 안쪽에 넣어 두므로, 늘 보이게 하려면 한 번 끌어내 두세요. 완전히 끝내려면 <kbd>Ctrl</kbd>+<kbd>Q</kbd>를 누릅니다.
-- 빈 곳을 우클릭하면 묶기, 정렬, 새 폴더가 나옵니다. <kbd>Shift</kbd>+<kbd>F10</kbd>은 다른 프로그램의 항목이 들어 있는 Windows 메뉴를 엽니다.
-- OneCommander를 쓰고 있었다면 처음 켤 때 그 즐겨찾기를 읽어 옵니다. OneCommander의 설정은 그대로 둡니다.
+## 처음 켜기와 Windows 설정 되돌리기
+
+`tsuta-win.exe`와 `tsuta-trellis.exe`를 같은 폴더에 두고 `tsuta-win.exe`를 실행하세요. 첫 화면에서 Windows와 함께 켜기, 작업 표시줄 대신 쓰기, 폴더와 <kbd>Win</kbd>+<kbd>E</kbd>를 Trellis로 열기를 고릅니다. 세 가지를 꺼 두면 Windows 작업 표시줄과 나란히 써 볼 수 있습니다. Trellis만 따로 실행해도 됩니다.
+
+- **작업 표시줄.** 잎을 오른쪽 버튼으로 누르고 **Windows 작업 표시줄 대신 쓰기**를 끄세요. **Tsuta Win 끝내기**로 종료해도 작업 표시줄이 돌아옵니다. 바탕화면은 계속 Windows 탐색기가 맡습니다. **Windows를 켤 때 함께 켜기**도 같은 메뉴에 있습니다.
+- **폴더 열기.** Trellis에서 <kbd>Ctrl</kbd>+<kbd>,</kbd>를 누르고 **켜기와 닫기**로 가세요. **폴더를 Trellis로 열기**와 **Win+E로 Trellis 열기**를 따로 끌 수 있습니다. 그동안 다른 프로그램에서 바꾸지 않은 연결은 이전 설정으로 돌아갑니다.
+- **적용 범위.** 폴더나 드라이브 하나를 열 때 적용합니다. 내 PC, 휴지통, 네트워크, 바탕화면, 압축 폴더는 Windows 탐색기가 맡습니다. 탐색기를 직접 부르는 프로그램도 있습니다. 일부 Windows 11에서는 <kbd>Win</kbd>+<kbd>E</kbd>를 눌러도 탐색기가 열립니다. 이때는 Trellis 실행 중에 <kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>E</kbd>를 쓰세요. 해당 단축키를 켜고 다른 프로그램이 쓰지 않을 때 작동합니다.
+- **무설치판을 지울 때.** 두 프로그램을 지우기 전에 먼저 스위치를 끄세요. 벌써 지웠다면 <kbd>Win</kbd>+<kbd>R</kbd>에서 `explorer.exe`를 실행해 탐색기를 직접 여세요. 원래 경로에 ZIP을 다시 풀고 설정을 끄세요. 파일 작업이 끝나면 두 프로그램을 모두 종료하세요. 자동 시작과 실행 파일 경로 등록까지 지우려면 그 폴더에서 아래 명령을 실행하세요. 저장해 둔 자료는 남습니다.
+
+```powershell
+.\tsuta-win.exe --forget
+.\tsuta-trellis.exe --forget
+```
+
+<details>
+<summary>Trellis 실행 파일을 다시 구할 수 없을 때</summary>
+
+폴더를 Windows 탐색기로 다시 열려면 <kbd>Win</kbd>+<kbd>R</kbd>에서 `regedit`를 실행하세요. 먼저 바꾸려는 키를 내보내 백업하세요. 아래 조건과 일치하는 값만 지우고 키 전체나 다른 값은 그대로 두세요.
+
+1. `HKEY_CURRENT_USER\Software\Classes\Directory\shell`과 `HKEY_CURRENT_USER\Software\Classes\Drive\shell`을 각각 확인하세요. `shell`의 기본값이 `Tsuta.Trellis`이고 아래에 있는 `Tsuta.Trellis\command`의 기본값이 지운 Trellis를 가리킬 때만 `shell`의 기본값을 지우세요.
+2. Win+E는 `HKEY_CURRENT_USER\Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command`를 확인하세요. 기본값이 지운 Trellis의 경로와 `--new-tab`이고 `DelegateExecute`가 비어 있을 때만 두 값을 지우세요.
+3. 로그아웃했다가 다시 로그인하세요. 전에 다른 앱으로 폴더를 열었다면 그 앱의 설정에서 폴더 연결을 다시 켜세요. 수동으로 연결을 풀면 Trellis의 메뉴 항목이나 복구 기록이 남을 수 있습니다.
+
+</details>
 
 ## 키보드
+
+### Tsuta Win
+
+다른 프로그램에서 <kbd>Alt</kbd>+<kbd>Space</kbd>를 쓰지 않으면 어디에서든 이 단축키로 한 줄 찾기를 엽니다. 아래 단축키는 각 화면 안에서 씁니다.
+
+| 화면 | 단축키 | 하는 일 |
+| --- | --- | --- |
+| 가득 펼침 | <kbd>Ctrl</kbd>+<kbd>1</kbd>–<kbd>Ctrl</kbd>+<kbd>7</kbd> | 지금 한눈에, 클립보드, 메모, 일정, 작업 이어하기, 풍경 소리, 날씨 |
+| 가득 펼침 | <kbd>Tab</kbd>, <kbd>Shift</kbd>+<kbd>Tab</kbd>, 방향키 | 컬럼과 항목 사이로 이동 |
+| 클립보드 | <kbd>Enter</kbd>, <kbd>Ctrl</kbd>+<kbd>D</kbd> | 고른 항목 붙여넣기, 모음 서랍에 담기 |
+| 메모 | <kbd>Space</kbd>, <kbd>Enter</kbd> | 고른 할 일의 완료 여부 바꾸기, 수정 또는 저장 |
+| 한 줄 찾기 | <kbd>↑</kbd>, <kbd>↓</kbd>, <kbd>Enter</kbd> | 결과를 골라 열기 |
+| 파일 검색 결과 | <kbd>Ctrl</kbd>+<kbd>Enter</kbd>, <kbd>Ctrl</kbd>+<kbd>C</kbd>, <kbd>Ctrl</kbd>+<kbd>D</kbd> | 폴더 열기, 선택한 글이 없을 때 경로 복사, 서랍에 담기 |
+| 풍경 소리 | <kbd>Ctrl</kbd>+<kbd>1</kbd>–<kbd>Ctrl</kbd>+<kbd>5</kbd>, <kbd>Space</kbd> | 풍경 고르기, 재생하거나 고른 버튼 누르기 |
+| 소리 크기 조절 | 방향키, <kbd>Page Up</kbd>, <kbd>Page Down</kbd>, <kbd>Home</kbd>, <kbd>End</kbd> | 조금씩 조절, 크게 조절, 최소와 최대 |
+| 작업 이어하기 | <kbd>Ctrl</kbd>+<kbd>Tab</kbd>, <kbd>Ctrl</kbd>+<kbd>N</kbd>, <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | 책상과 하루 사이를 전환, 책상 화면에서 새 책상 만들기, 저장 |
+| 저장한 책상 | <kbd>F2</kbd>, <kbd>Ctrl</kbd>+<kbd>E</kbd>, <kbd>Delete</kbd> | 이름 바꾸기, 메모 고치기, 삭제 |
+| 창 정리 | <kbd>Ctrl</kbd>+<kbd>←</kbd>, <kbd>Ctrl</kbd>+<kbd>→</kbd>, <kbd>Ctrl</kbd>+<kbd>Z</kbd> | 주로 쓰는 창을 둘 쪽 고르기, 배치 되돌리기 |
+| 모음 서랍 | <kbd>Ctrl</kbd>+<kbd>D</kbd>, <kbd>Alt</kbd>+<kbd>↑</kbd>, <kbd>Alt</kbd>+<kbd>↓</kbd>, <kbd>Delete</kbd> | 마지막으로 복사한 항목 담기, 순서 바꾸기, 목록에서 빼기 |
+| 서랍 목록 | <kbd>Enter</kbd>, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> | 한 폴더에 모으기, ZIP으로 묶기 |
+| 그때그때 | <kbd>Tab</kbd>, <kbd>Enter</kbd>, <kbd>Ctrl</kbd>+<kbd>C</kbd> | 버튼 사이로 이동, 실행, 복사가 가능할 때 복사 |
+
+### Tsuta Trellis
 
 | 키 | 하는 일 |
 | --- | --- |
@@ -141,15 +247,16 @@ Windows 11 64비트(x64)에서 돌아갑니다. Windows 10과 ARM에서는 시�
 | <kbd>Ctrl</kbd>+<kbd>G</kbd> | 확장자별로 묶어 보기 |
 | <kbd>Ctrl</kbd>+<kbd>L</kbd> | 경로 입력 |
 | <kbd>Ctrl</kbd>+<kbd>Z</kbd> | 마지막 작업 되돌리기, 진행 중이면 멈추고 되돌리기 |
-| <kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>E</kbd> | 다른 프로그램을 쓰는 중에도 창을 불러내고 숨기기 |
+| <kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>E</kbd> | 단축키 사용이 가능할 때 실행 중인 Trellis 불러내기와 숨기기 |
 
 <details>
-<summary><b>모든 단축키</b></summary>
+<summary><b>더 많은 단축키</b></summary>
 
 | 키 | 하는 일 |
 | --- | --- |
 | <kbd>Ctrl</kbd>+<kbd>C</kbd>, <kbd>Ctrl</kbd>+<kbd>X</kbd>, <kbd>Ctrl</kbd>+<kbd>V</kbd> | 복사, 잘라내기, 붙여넣기 |
-| <kbd>F2</kbd> | 이름 바꾸기 |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> | Tsuta Win 실행 중에 선택한 항목을 모음 서랍에 담기 |
+| <kbd>F2</kbd> | 하나 또는 여러 항목의 이름 바꾸기 |
 | <kbd>Delete</kbd>, <kbd>Ctrl</kbd>+<kbd>D</kbd> | 휴지통으로 보내기 |
 | <kbd>Shift</kbd>+<kbd>Delete</kbd> | 물어본 뒤 완전히 지우기 |
 | <kbd>Ctrl</kbd>+<kbd>A</kbd> | 모두 고르기 |
@@ -195,9 +302,24 @@ Windows 11 64비트(x64)에서 돌아갑니다. Windows 10과 ARM에서는 시�
 
 한 번 켜고 나면 Windows가 이 이름을 기억하므로 실행 창에서 바로 부를 수 있고, 터미널에서는 `start tsuta-trellis`로 부릅니다.
 
-## 모든 것이 내 PC에
+## 개인정보와 저장 파일
 
-Tsuta Trellis에는 네트워크 코드도, 계정도, 추적도 없습니다. 설정 화면의 GitHub 링크는 브라우저에서 열립니다. Trellis가 기억하는 것은 `%APPDATA%\Tsuta Trellis` 폴더에 있습니다.
+두 프로그램 모두 계정이 필요 없고 사용자를 추적하지 않습니다. Trellis에는 네트워크 통신 코드가 없습니다. Tsuta Win은 날씨를 볼 도시를 고른 뒤에만 그 도시의 좌표를 Open-Meteo에 보내 날씨를 받아 옵니다. **웹에서 찾기**를 고르면 브라우저에서 검색합니다. 클립보드 기록은 내 PC에 남고, 고정한 항목은 다시 켜도 보입니다. 작업 이어하기의 활동 기록은 처음에는 꺼져 있습니다. 켜면 이 PC에 30일치만 보관합니다.
+
+Tsuta Win은 기본으로 `%LOCALAPPDATA%\Tsuta Win`에 저장합니다.
+
+| 파일과 폴더 | 내용 |
+| --- | --- |
+| `settings.json`, `pins.json` | 언어, 모양, 풍경 소리 설정, 날씨를 볼 도시, 고정한 앱 |
+| `notes.json` | 할 일, 짧은 메모, 일정 |
+| `clipboard\pinned.json`, `clipboard\*.png` | 고정한 클립보드 항목과 그림 |
+| `drawer.json`, `drawer\` | 서랍 목록과 담은 자료의 사본 |
+| `desks\`, `days\` | 저장한 책상과 선택 사항인 활동 기록 |
+| `index.bin` | 내 PC의 검색 색인 |
+| `weather.json`, `download-folders.json` | 받아 둔 일기예보와 최근 파일을 옮긴 폴더 |
+| `taskbar.json` | Windows 작업 표시줄을 숨긴 동안 보관하는 복구 정보 |
+
+Trellis는 기본으로 `%APPDATA%\Tsuta Trellis`에 저장합니다.
 
 | 파일 | 내용 |
 | --- | --- |
@@ -211,7 +333,7 @@ Tsuta Trellis에는 네트워크 코드도, 계정도, 추적도 없습니다. �
 - PDF 쪽은 Windows에 들어 있는 렌더러로 그립니다. 투명해지는 그러데이션처럼 몇 가지 효과는 빠집니다.
 - HWP, HWPX, DOCX, PPTX 쪽은 Trellis가 직접 그립니다. 글꼴과 줄 간격, 복잡한 표가 원래 프로그램과 다를 수 있습니다.
 - 스캔한 문서는 글자가 그림으로 들어 있어서 내용 찾기로 찾을 수 없습니다.
-- 미리보기는 문서 192 MiB, 시트마다 첫 50,000행, 텍스트 앞부분 256 KB까지 보여 줍니다.
+- 미리보기는 문서 192 MiB, 시트마다 첫 50,000행, 텍스트 앞부분 256 KiB까지 보여 줍니다.
 - 다른 프로그램에서 옮긴 파일에는 태그가 따라가지 않습니다.
 - 지운 직후에 끝내면 Windows가 최근 폴더 목록을 정리하는 동안 프로세스가 몇 초 더 남아 있을 수 있습니다. 그사이에도 새 창은 바로 열립니다.
 - 화면 읽기 프로그램, 네트워크 드라이브와 클라우드 드라이브에 쓰기는 아직 시험하지 않았습니다.
@@ -221,29 +343,31 @@ Tsuta Trellis에는 네트워크 코드도, 계정도, 추적도 없습니다. �
 Windows 11과 [Rust](https://rustup.rs) 1.98 이상이 필요합니다.
 
 ```powershell
-git clone https://github.com/Phytoritas/tsuta-trellis
-cd tsuta-trellis
-cargo run --release
+git clone https://github.com/Phytoritas/tsuta-win
+cd tsuta-win
+cargo build --release --locked -p tsuta-win -p tsuta-trellis
 ```
 
-`install.ps1`은 빌드해서 내 계정에 설치하고 트레이에서 켭니다.
+실행 파일 두 개는 `target\release`에 생깁니다. `.\target\release\tsuta-win.exe --trial`로 Windows 작업 표시줄을 유지한 채 막대를 띄워 볼 수 있습니다. 소스에서 설치하려면 `.\install.ps1`을 실행하세요. 두 프로그램을 빌드하고 내 계정에 설치할 수 있는 창을 엽니다.
 
 | 폴더 | 내용 |
 | --- | --- |
+| `crates/win` | 상단 막대와 각 화면, 메모, 날씨 |
+| `crates/shell` | 창과 모니터, 클립보드, 저장한 책상과 활동 기록 |
+| `crates/ui` | 공통 그리기, 유리, 글자, 움직임 |
+| `crates/index`, `crates/audio` | 한 줄 찾기와 풍경 소리 |
 | `crates/app` | 창과 그리기, 키보드와 마우스, 태그, 설정 |
 | `crates/files` | 목록, 정렬, 묶기, 찾기, 크기 계산, 변경 감시, 미리보기, 썸네일 |
 | `crates/documents` | 문서를 쪽과 표로 읽기 |
 | `crates/actions` | 복사, 이동, 이름 바꾸기, 휴지통, 되돌리기, 클립보드, 끌어다 놓기 |
-| `crates/words` | 프로그램에 나오는 모든 영어와 한국어 문구 |
+| `crates/words` | Trellis의 영어와 한국어 문구 |
 | `installer` | 설치 파일과 무설치판 |
 | `site` | 홈페이지 |
-
-파일을 읽고 쓰는 일은 모두 엔진의 스레드에서 하고, 창은 결과만 받아 Direct2D로 그립니다.
 
 의견, 문제 제보, 풀 리퀘스트 모두 환영합니다. 바꾼 것을 시험하는 방법과 언어를 더하는 방법은 [CONTRIBUTING.md](CONTRIBUTING.md)에 있습니다.
 
 ## 라이선스
 
-Tsuta Trellis는 [MIT 라이선스](LICENSE)로 자유롭게 쓸 수 있습니다. 함께 쓰인 라이브러리는 저마다의 라이선스를 따르며, 목록은 [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md)에 있습니다.
+Tsuta Win과 Tsuta Trellis는 [MIT 라이선스](LICENSE)로 자유롭게 쓸 수 있습니다. 함께 쓰인 라이브러리는 저마다의 라이선스를 따르며, 목록은 [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md)에 있습니다.
 
 그림 속 사진은 생성한 것이고 화면 속 파일은 지어낸 것입니다. *Tsuta*(蔦)는 담쟁이를 뜻하는 일본어이고, 컬럼은 담쟁이가 타고 오르는 시렁입니다.

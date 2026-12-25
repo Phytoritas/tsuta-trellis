@@ -1,0 +1,18 @@
+<section class="plate">
+  <h2>{{title}}</h2>
+  {{#lead}}<p class="lead">{{.}}</p>{{/lead}}
+  <div class="sheet">
+    <div class="figure" style="{{{box}}}">
+      {{{picture}}}
+      <svg class="leaders" viewBox="{{viewBox}}" aria-hidden="true">
+        {{#marks}}<g data-mark="{{number}}"><path class="halo" d="{{path}}"/><path d="{{path}}"/>{{#bracket}}<path d="{{bracket}}"/>{{/bracket}}{{#dot}}<circle cx="{{x}}" cy="{{y}}" r="8"/>{{/dot}}</g>
+        {{/marks}}
+      </svg>
+      {{#marks}}<span class="badge" style="--bx:{{badge.x}};--by:{{badge.y}}" aria-hidden="true">{{number}}</span>{{/marks}}
+      <ol class="labels">
+        {{#marks}}<li class="{{side}}" data-mark="{{number}}" style="left:{{x}}%;top:{{y}}%">{{text}}</li>
+        {{/marks}}
+      </ol>
+    </div>
+  </div>
+</section>
