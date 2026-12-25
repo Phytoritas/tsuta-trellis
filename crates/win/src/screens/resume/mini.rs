@@ -103,10 +103,6 @@ pub fn scene_of(date: tsuta_index::Date) -> Scene {
     }
 }
 
-fn is_dark(scene: Scene) -> bool {
-    matches!(scene, Scene::Greenhouse | Scene::Crossing)
-}
-
 /// Takes some ten milliseconds for a large picture.
 pub fn paint(orders: &[Order]) -> Result<Vec<Vec<Piece>>> {
     let mut canvas = Canvas::new(Device::quick()?)?;
@@ -114,7 +110,7 @@ pub fn paint(orders: &[Order]) -> Result<Vec<Vec<Piece>>> {
 }
 
 fn paint_one(canvas: &mut Canvas, order: &Order) -> Result<Vec<Piece>> {
-    let base = if is_dark(order.scene) { &DESK_DARK } else { &DESK_LIGHT };
+    let base = if order.scene.is_dark() { &DESK_DARK } else { &DESK_LIGHT };
     let pixels = |length: f32, scale: f32| (length * scale).round().max(1.0) as u32;
     let mut pieces = Vec::new();
     for (place, board) in order.boards.iter().enumerate() {
