@@ -1,5 +1,7 @@
 //! The window. It hands input to the state, shows the pictures and does what only a window can do.
 
+mod win;
+use crate::aloud;
 use crate::app::{App, Button, Mods, Progress, Request, Target};
 use crate::canvas::Canvas;
 use crate::choosing::Question;
@@ -38,6 +40,7 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, Error, HSTRING, PCWSTR, Result, w};
 
+const EXTRA: PCWSTR = w!("TsutaTrellisExtra");
 const CLASS: PCWSTR = w!("TsutaTrellisWindow");
 /// Another class, so nobody who looks for the usual window finds one that only waits for an answer.
 const CHOOSER: PCWSTR = w!("TsutaTrellisChooser");
@@ -90,6 +93,7 @@ struct Window {
 }
 
 struct State {
+    aloud: Option<std::sync::Arc<aloud::Page>>,
     app: App,
     canvas: Canvas,
     surface: Option<Surface>,
@@ -179,7 +183,7 @@ struct Opening {
 }
 
 /// Shows the window until it is closed. Returns the folder that was chosen, if one was asked for.
-fn live(mut app: App, opening: Opening, only: Option<Only>) -> Result<Option<PathBuf>> {
+fn create(mut app: App, opening: Opening) -> Result<Rc<Window>> {
     let Opening { class, style, owner, area, placement, hidden } = opening;
     let choosing = app.choosing.is_some();
     unsafe {
@@ -224,7 +228,15 @@ fn live(mut app: App, opening: Opening, only: Option<Only>) -> Result<Option<Pat
         let window = Rc::new(Window {
             handle,
             owner,
-            state: RefCell::new(State { app, canvas, surface: None, clicks: Clicks::default(), tracked: false, half: None }),
+            state: RefCell::new(State {
+                aloud: None,
+                app,
+                canvas,
+                surface: None,
+                clicks: Clicks::default(),
+                tracked: false,
+                half: None,
+            }),
             drops: RefCell::new(None),
             timer: Cell::new(None),
             card: load_card(handle.0 as isize),
@@ -257,23 +269,35 @@ fn live(mut app: App, opening: Opening, only: Option<Only>) -> Result<Option<Pat
             false => window.show(),
         }
         window.state.borrow().app.engine.results.announce_to(handle.0 as isize);
-        PostMessageW(Some(handle), WM_READY, WPARAM(0), LPARAM(0))?;
-
-        let mut message = MSG::default();
-        while GetMessageW(&mut message, None, 0, 0).as_bool() {
-            let is_key = matches!(message.message, WM_KEYDOWN | WM_SYSKEYDOWN) && message.hwnd == handle;
-            if is_key && window.key(&message) {
-                continue;
-            }
-            let _ = TranslateMessage(&message);
-            DispatchMessageW(&message);
+        if class != EXTRA {
+            let _ = PostMessageW(Some(handle), WM_READY, WPARAM(0), LPARAM(0));
         }
+        Ok(window)
+    }
+}
+
+fn live(app: App, opening: Opening, only: Option<Only>) -> Result<Option<PathBuf>> {
+    let enabled = app.choosing.is_none() && (app.resident || settings::own_home().is_some());
+    let window = create(app, opening)?;
+    let question = window.state.borrow().app.choosing.is_some().then(|| window.clone());
+    let mut desk = win::Desk::new(window, enabled);
+    desk.call();
+    unsafe {
+        let mut message = MSG::default();
+        while !desk.windows.is_empty() && GetMessageW(&mut message, None, 0, 0).as_bool() {
+            if !desk.dispatch(&message) {
+                let _ = TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+            desk.after();
+        }
+        drop(desk);
         shell::keep_clipboard();
         // Windows may be busy for a while with work that is done already, or a window of its menu is still open.
         // Another start does not have to wait for that.
         drop(only);
-        let answer = window.state.borrow_mut().app.choosing.take().and_then(|choosing| choosing.answer);
-        drop(window);
+        let answer =
+            question.and_then(|window| window.state.borrow_mut().app.choosing.take()).and_then(|choosing| choosing.answer);
         trellis_actions::wait_for_shell();
         OleUninitialize();
         Ok(answer)
@@ -368,7 +392,7 @@ const END: usize = 2;
 /// Gives the text to the window that is there already. Returns false when it does not answer.
 fn send_over(what: usize, text: &str) -> bool {
     unsafe {
-        let Ok(open) = FindWindowW(CLASS, None) else {
+        let Ok(open) = FindWindowW(CLASS, None).or_else(|_| FindWindowW(EXTRA, None)) else {
             return false;
         };
         let mut process = 0;
@@ -712,7 +736,41 @@ impl Window {
                 DONE
             }
             WM_DESTROY => {
-                unsafe { PostQuitMessage(0) };
+                self.closing.set(true);
+                if let Ok(mut state) = self.state.try_borrow_mut() {
+                    state.app.win.forget();
+                }
+                // A synchronous WM_CLOSE can arrive while GetMessage is waiting.
+                let _ = unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_NULL, WPARAM(0), LPARAM(0)) };
+                DONE
+            }
+            WM_GETOBJECT if lparam.0 as i32 == windows::Win32::UI::Accessibility::UiaRootObjectId => {
+                let page = self.with(|state| {
+                    let page = state.aloud.get_or_insert_with(|| aloud::Page::new(handle.into())).clone();
+                    if state.app.spoken.is_none() {
+                        state.app.spoken = Some(Vec::new());
+                        state.paint(handle);
+                    }
+                    page
+                })?;
+                aloud::answer(&page, wparam, lparam)
+            }
+            aloud::WM_PRESS => {
+                self.with_picture(|state| {
+                    let Some(page) = &state.aloud else {
+                        return;
+                    };
+                    let Ok(part) = page.part(wparam.0) else {
+                        return;
+                    };
+                    let point = state.point(halves(lparam));
+                    if !part.area.contains(point) {
+                        return;
+                    }
+                    let app = &mut state.app;
+                    app.mouse_down(point, Button::Left, Mods::default(), 1);
+                    app.mouse_up(point, Button::Left);
+                });
                 DONE
             }
             WM_CHAR | WM_IME_SETCONTEXT | WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION | WM_IME_ENDCOMPOSITION => {
@@ -1397,6 +1455,9 @@ impl State {
             canvas.begin(app.scale);
             moving = app.paint(canvas);
         })?;
+        if let (Some(page), Some(parts)) = (&self.aloud, &app.spoken) {
+            page.write(parts.clone(), app.scale);
+        }
         app.dirty = moving;
         Ok(())
     }

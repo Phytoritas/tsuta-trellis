@@ -59,7 +59,7 @@ struct Tagged {
 }
 
 /// The tags of a place before an action, and those that arrived there with it.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Met {
     path: PathBuf,
     before: Vec<u32>,
@@ -80,8 +80,9 @@ pub struct Removed {
     paths: Vec<PathBuf>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Tags {
+    pub(crate) revision: u64,
     /// In the order they were made.
     pub known: Vec<Tag>,
     /// Numbers are not used twice before the next start.
@@ -327,7 +328,12 @@ impl App {
 
     fn tags_changed(&mut self) {
         self.tags.changed = true;
+        self.tags.revision += 1;
         self.tags.keep(&self.engine.store);
+        self.tags_arrived();
+    }
+
+    pub(crate) fn tags_arrived(&mut self) {
         // Names need room for the dots beside them.
         let columns = self.tabs.iter_mut().flat_map(|tab| &mut tab.panes).flat_map(|pane| &mut pane.columns);
         columns.for_each(|column: &mut Column| column.measured = None);

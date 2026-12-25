@@ -412,6 +412,7 @@ impl App {
             }
             Target::ChooseGroup { pane, column, section } => self.choose_group(pane, column, section, false),
             Target::Menu(index) => self.use_menu(index),
+            Target::Names(button) => self.names_button(button),
             Target::Dialog(button) => self.answer(button),
             Target::ForAll => self.toggle_for_all(),
             Target::GitHub => {
@@ -636,6 +637,10 @@ impl App {
         if self.menu.is_some() || !self.dialogs.is_empty() {
             return;
         }
+        if let Some(batch) = &mut self.batch {
+            batch.scroll((-down * 3.0).round() as isize);
+            return;
+        }
         let target = self.target_at(point);
         let subject = &mut self.subject;
         if matches!(target, Some(Target::TableName(_))) {
@@ -760,6 +765,8 @@ impl App {
         self.reconsider();
         let used = if !self.dialogs.is_empty() {
             self.dialog_key(key, repeat)
+        } else if self.batch.is_some() {
+            self.names_key(key, mods, repeat)
         } else if self.menu.is_some() {
             self.menu_key(key)
         } else if self.editing.is_some() && self.field_key(key, mods) {
@@ -866,12 +873,21 @@ impl App {
         match key {
             // A key that is still held down was meant for something else.
             VK_RETURN | VK_ESCAPE | VK_SPACE if repeat || !self.takes_answers() => {}
-            VK_LEFT | VK_UP => self.dialog_button = self.dialog_button.checked_sub(1).unwrap_or(last),
-            VK_RIGHT | VK_DOWN | VK_TAB => {
-                self.dialog_button = if self.dialog_button >= last { 0 } else { self.dialog_button + 1 }
-            }
+            VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN | VK_TAB => loop {
+                self.dialog_button = if matches!(key, VK_LEFT | VK_UP) {
+                    self.dialog_button.checked_sub(1).unwrap_or(last)
+                } else if self.dialog_button >= last {
+                    0
+                } else {
+                    self.dialog_button + 1
+                };
+                if !matches!(self.dialogs.front(),Some(Dialog::Held(h)) if !h.enabled(self.dialog_button)) {
+                    break;
+                }
+            },
             VK_RETURN => self.answer(self.dialog_button),
             VK_ESCAPE => self.answer(last),
+            VK_SPACE if matches!(self.dialogs.front(), Some(Dialog::Held(_))) => self.answer(self.dialog_button),
             VK_SPACE => self.toggle_for_all(),
             _ => return false,
         }
@@ -912,7 +928,7 @@ impl App {
         true
     }
 
-    fn field_key(&mut self, key: VIRTUAL_KEY, mods: Mods) -> bool {
+    pub(crate) fn field_key(&mut self, key: VIRTUAL_KEY, mods: Mods) -> bool {
         let Some(editing) = &mut self.editing else {
             return false;
         };
@@ -1004,6 +1020,7 @@ impl App {
             (VK_RETURN, false, false, false) => Command::Open,
             (VK_RETURN, false, false, true) => Command::Properties,
             (VK_F2, false, false, false) => Command::Rename,
+            (VK_D, true, true, false) => Command::Gather,
             (VK_DELETE, false, false, false) | (VK_D, true, false, false) => Command::Recycle,
             (VK_DELETE, false, true, false) => Command::DeleteForever,
             (VK_X, true, false, false) => Command::Cut,

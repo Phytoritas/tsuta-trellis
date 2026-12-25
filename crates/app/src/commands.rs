@@ -441,6 +441,7 @@ impl App {
 
     /// Drops what was typed.
     pub fn cancel_editing(&mut self) {
+        self.batch = None;
         if self.editing.take().is_some() {
             self.requests.push(Request::EndComposition);
             self.dirty = true;
@@ -503,6 +504,10 @@ impl App {
         editing.field.settle();
         let text = editing.field.text().trim().to_owned();
         match editing.purpose.clone() {
+            Purpose::Names => {
+                self.names_button(crate::names::Button::Apply);
+                return self.batch.is_none();
+            }
             Purpose::Rename { folder, name, is_folder } => {
                 if !text.is_empty() && *text != *composed(&name.to_string_lossy()) {
                     if text.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) {
@@ -691,6 +696,10 @@ impl App {
 
     /// Call whenever the text of the search field may have changed.
     pub fn find_typed(&mut self) {
+        if self.batch.is_some() {
+            self.check_names();
+            return;
+        }
         let Some(Editing { purpose: Purpose::Find, field, .. }) = &self.editing else {
             return;
         };
@@ -756,6 +765,16 @@ impl App {
             _ => [None, None],
         };
         asked.drives = places.into_iter().flatten().flat_map(|path| self.letters_of(path)).collect();
+        if matches!(
+            request,
+            actions::Request::Move { .. }
+                | actions::Request::Rename { .. }
+                | actions::Request::RenameMany { .. }
+                | actions::Request::Recycle { .. }
+                | actions::Request::DeleteForever { .. }
+        ) {
+            asked.retry = Some(request.clone());
+        }
         asked.since = self.focus_of_panes();
         let id = self.engine.actions.run(request);
         self.started(id, asked);
@@ -769,7 +788,7 @@ impl App {
     }
 
     /// Whoever starts something new is not leaving any more, even when the last work ended just now.
-    fn started(&mut self, id: actions::ActionId, asked: Asked) {
+    pub(crate) fn started(&mut self, id: actions::ActionId, asked: Asked) {
         self.leaving = Leaving::No;
         self.requests.retain(|request| *request != Request::Close);
         self.asked.insert(id, asked);
@@ -900,6 +919,8 @@ impl App {
                 self.requests.push(Request::CopyText(lines.join("\r\n")));
                 self.say(words().path_copied, None, false);
             }
+            Command::Gather => self.gather(paths),
+            Command::Rename if count > 1 && self.choosing.is_none() => self.begin_names(items),
             Command::Rename => {
                 if let Some(path) = self.first_to_rename(&paths) {
                     self.begin_rename(&path);
@@ -1209,6 +1230,10 @@ impl App {
 
     /// Answers the dialog in front with one of its buttons.
     pub fn answer(&mut self, button: usize) {
+        if matches!(self.dialogs.front(), Some(Dialog::Held(_))) {
+            self.held_button(button);
+            return;
+        }
         let Some(dialog) = self.dialogs.pop_front() else {
             return;
         };
@@ -1232,7 +1257,7 @@ impl App {
                 };
                 self.engine.actions.answer(id, actions::Answer { choice, for_all });
             }
-            Dialog::Failures(_) => {}
+            Dialog::Failures(_) | Dialog::Held(_) => {}
             Dialog::Leave => match button {
                 0 => {
                     self.leaving = Leaving::AfterWork;
@@ -1331,6 +1356,9 @@ impl App {
             entries.push(self.entry(Copy, words().copy, Icon::Copy, "Ctrl+C"));
             entries.push(self.entry(Paste, words().paste, Icon::Paste, "Ctrl+V"));
             entries.push(self.entry(CopyPath, words().copy_path, Icon::Link, "Ctrl+Shift+C"));
+            if self.win.connected() {
+                entries.push(self.entry(Gather, words().to_drawer, Icon::Plus, "Ctrl+Shift+D"));
+            }
             entries.push(line(self.entry(Rename, words().rename, Icon::Pencil, "F2")));
             entries.push(self.entry(Recycle, words().recycle, Icon::Trash, "Delete"));
             entries.push(self.entry(Tags, words().tags, Icon::Tag, ""));

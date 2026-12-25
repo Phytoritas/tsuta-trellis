@@ -4,6 +4,7 @@ mod choice;
 mod columns;
 mod header;
 mod map;
+mod moments;
 mod overlay;
 mod preview;
 pub mod reading;
@@ -50,6 +51,9 @@ impl App {
         self.painted = self.now;
         self.frame += 1;
         self.areas.clear();
+        if let Some(parts) = &mut self.spoken {
+            parts.clear();
+        }
         self.names.clear();
         self.wanted.clear();
         self.tip = None;
@@ -61,7 +65,7 @@ impl App {
         let menu = self.menu.is_some();
         let settings = self.settings_open.is_some();
         let card = matches!(self.editing, Some(Editing { purpose: Purpose::Tag { .. }, .. }));
-        self.covered = dialog || menu || settings || card || self.large.is_some() || self.drop.is_some();
+        self.covered = self.batch.is_some() || dialog || menu || settings || card || self.large.is_some() || self.drop.is_some();
         self.paint_glass(canvas, &frame);
         self.paint_header(canvas, &frame);
         if let Some(area) = frame.tabs {
@@ -88,7 +92,11 @@ impl App {
         self.covered = dialog;
         self.paint_menu(canvas);
         self.covered = false;
+        if !dialog {
+            self.paint_names(canvas);
+        }
         self.paint_dialog(canvas);
+        self.speak_controls();
         self.paint_tip(canvas);
 
         self.keep_thumbnails();
