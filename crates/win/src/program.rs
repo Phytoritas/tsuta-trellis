@@ -847,6 +847,17 @@ impl<F: Frames> Program<F> {
         if self.panes[index].is_open() {
             self.panes[index].shown.pointer(&self.state, &mut self.canvas, pointer, mods);
         }
+        // A screen that waits for something from another window outlasts the way there. A press that goes nowhere
+        // closes it like the others.
+        let nowhere = self.panes[index].shown.orders.commands.is_empty();
+        if is_bar && nowhere && matches!(pointer, Pointer::Up(_, Button::Left)) {
+            for other in 0..self.panes.len() {
+                let pane = &self.panes[other];
+                if pane.is_open() && pane.manners.focus && !pane.manners.leaves {
+                    self.leave(other, true);
+                }
+            }
+        }
         self.settle();
         if ends && !self.pressed_with.is_empty() {
             // The button of an open screen has closed it by now, or shows another part of it.

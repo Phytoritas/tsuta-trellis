@@ -269,6 +269,14 @@ fn a_press_anywhere_on_the_bar_closes_the_open_screen() {
     assert_eq!(walk.open().len(), 1);
     walk.press_bar(Some("RAM"));
     assert!(walk.open().is_empty());
+    // The keys of a calendar are fetched from the browser, so the way there leaves the screen open.
+    let calendars = |walk: &Walk| walk.program.screen(Screen::Calendars).is_some_and(|pane| pane.is_open());
+    walk.program.command(Command::Open(Screen::Calendars, Part::Usual));
+    walk.wait(400);
+    walk.press_bar(Some("Edge"));
+    assert!(calendars(&walk));
+    walk.press_bar(None);
+    assert!(!calendars(&walk));
 }
 
 fn work(lane: usize, from: f32, to: f32, name: &str) -> Work {
