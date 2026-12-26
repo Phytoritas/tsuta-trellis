@@ -46,12 +46,17 @@ Install both programs for your account without administrator rights. Windows Exp
 | Wallpaper | Click the picture icon on the bar to put one of the five places on every monitor. Its sounds come along, and the button beside the icon plays or pauses them. The last tile brings back your previous wallpaper. |
 | Light and dark | Click the half-filled circle on the bar to switch the theme. The wallpaper pane has the same choice at the top and can follow Windows. |
 | Switch windows | Hold <kbd>Alt</kbd> and press <kbd>Tab</kbd>. The windows stand together by app, with live previews and the monitor each one is on. |
-| Find in one line | Press <kbd>Alt</kbd>+<kbd>Space</kbd> to search for a file, launch an app, calculate a result or add an appointment. |
+| Find in one line | Press <kbd>Alt</kbd>+<kbd>Space</kbd> to search for a file, launch an app, open a page of Windows Settings, calculate a result or add an appointment. |
+| App icons | Right-click an app on the bar for its recent files and its tasks. Drop a file on the icon to open it in that app. |
 | Pick up work | Save the current desk with a note and reopen its folders and windows later. An optional record helps you retrace the day. |
-| Tidy windows | Right-click the leaf to place windows in halves or columns, on one monitor or on all of them. Change the width of your main window or undo the layout. |
-| Connections and alerts | Click the network or Bluetooth icon to join Wi-Fi and connect devices. Click the bell to read your notifications by app. |
+| Tidy windows | Right-click the leaf to place windows in halves or columns, on one monitor or on all of them. Change the width of your main window or undo the layout. Switch virtual desktops in the same pane. |
+| Quick settings | Click the network or Bluetooth icon to join Wi-Fi and connect devices, a VPN or a hotspot. Set the brightness of each monitor and the volume. |
+| Notifications | Click the bell to read your notifications by app, with a calendar of the month below. Choose a day to see its appointments. |
+| Volume | Turn the mouse wheel over the bar to make the whole PC louder or quieter. |
+| Running programs | Click the CPU, RAM and GPU rings to see which programs use them, and end one that hangs. The other tab turns startup programs on and off. |
 | Calendars | Connect Google Calendar and Talk Calendar of KakaoTalk with an app key of your own. Their appointments join the ones you keep on this PC, and new ones go to the calendar you choose. |
-| Tray icons | Click the arrow to see the hidden icons and pin the ones you want on the bar. |
+| Tray icons | Click the arrow to see the hidden icons and pin the ones you want on the bar. Click the USB icon to open a drive or eject it safely. |
+| Folder icons | Choose one of eight colors in the wallpaper pane, and the folders in Explorer and on the desktop look like those in Trellis. |
 | Drawer | Gather files, links, pictures and text. Collect them in a folder or create a ZIP. |
 | Moments | Choose where to put a download, pause a transfer, read text in a region of the screen or undo one recent action. |
 | Tsuta Trellis | Follow a branch through folders, preview documents, rename a selection and see which app has a file open. |
@@ -175,6 +180,9 @@ Tsuta Trellis is a glass file manager for Windows 11. Each folder opens in the n
 - **English and Korean.** The language follows Windows, and the settings can change it.
 - **One name, many files.** Select several files and press <kbd>F2</kbd>. Replace a word or number a series. Check the new names before you apply them.
 - **Who has the file open?** When a file is in use, Trellis can show which app is holding it. Save your work before you ask the app to close.
+- **WSL and the cloud in the sidebar.** Browse installed WSL distributions and cloud folders. Phones and cameras open in Explorer.
+- **Straight to your tools.** Open the selection in VS Code, or start a terminal as administrator in this folder.
+- **A color for every folder.** Give a local folder one of eight colors and restore its original icon at any time.
 
 ## Side by side with Windows Explorer
 
@@ -210,8 +218,9 @@ To upgrade an installed Tsuta Trellis 0.1.x, finish file operations and run the 
 
 Start `tsuta-win.exe` with `tsuta-trellis.exe` beside it. The welcome screen lets you start Tsuta Win with Windows, replace the taskbar, use a scene as wallpaper, give Windows the same theme, or open folders and <kbd>Win</kbd>+<kbd>E</kbd> in Trellis. Leave them all off to try the bar alongside Windows. You can run Trellis on its own.
 
-- **Taskbar.** Right-click the leaf. Turn off **Replace the Windows taskbar** to bring it back, or choose **Quit Tsuta Win**. The taskbar returns when Tsuta Win exits. Windows Explorer continues to draw the desktop. **Start with Windows** is in the same menu. While the taskbar is replaced, the <kbd>Win</kbd> key opens At a glance, <kbd>Win</kbd>+<kbd>N</kbd> the notifications and <kbd>Win</kbd>+<kbd>A</kbd> the connections. <kbd>Alt</kbd>+<kbd>Tab</kbd> groups the windows by app. The same menu turns both off.
+- **Taskbar.** Right-click the leaf. Turn off **Replace the Windows taskbar** to bring it back, or choose **Quit Tsuta Win**. The taskbar returns when Tsuta Win exits. Windows Explorer continues to draw the desktop. **Start with Windows** is in the same menu. While the taskbar is replaced, the <kbd>Win</kbd> key opens At a glance, <kbd>Win</kbd>+<kbd>N</kbd> the notifications and <kbd>Win</kbd>+<kbd>A</kbd> the quick settings. <kbd>Alt</kbd>+<kbd>Tab</kbd> groups the windows by app. The same menu turns both off.
 - **Theme.** **Use this theme in Windows** in the same menu gives Explorer, Settings and title bars the colors of Tsuta Win. Apps that draw their own title bar keep their look. Your previous colors return when you turn it off or quit Tsuta Win.
+- **Folder icons.** Windows asks an administrator once when you choose a color. Each folder on the desktop gets a hidden `desktop.ini` file, and folders with a picture of their own keep it. The last choice in the wallpaper pane brings the original icons back. The color you chose stays after you quit Tsuta Win.
 - **Folders.** In Trellis, press <kbd>Ctrl</kbd>+<kbd>,</kbd> and go to **Startup and exit**. Turn off **Open folders in Trellis** and **Open Trellis with Win+E** separately. Trellis restores the previous settings for entries that still point to it.
 - **Limits.** The folder setting covers individual folders and drives. This PC, Recycle Bin, Network, Desktop and compressed folders stay with Windows Explorer. Some versions of Windows 11 open folders and <kbd>Win</kbd>+<kbd>E</kbd> in Explorer regardless. While Tsuta Win is running it passes them on to Trellis, so an Explorer window can appear for a moment. Without Tsuta Win, use <kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>E</kbd> while Trellis is running if that shortcut is enabled and available.
 - **Removing a portable copy.** Turn the switches off before deleting either program. If you already deleted them, press <kbd>Win</kbd>+<kbd>R</kbd> and run `explorer.exe` to open Explorer directly. Extract the ZIP to the original location, switch the options off and wait for file operations to finish. Then quit both programs. To clear their startup and program path entries too, run the following from that folder. The commands leave your saved data in place.
@@ -249,6 +258,9 @@ To send folders back to Windows Explorer, use <kbd>Win</kbd>+<kbd>R</kbd> to ope
 | Anywhere | <kbd>Alt</kbd>+<kbd>Tab</kbd>, <kbd>Alt</kbd>+<kbd>`</kbd> | Go to the next app, or to the next window of this app |
 | While <kbd>Alt</kbd> is held | <kbd>↑</kbd>, <kbd>↓</kbd>, <kbd>1</kbd>–<kbd>9</kbd> | Choose a window of the app |
 | While <kbd>Alt</kbd> is held | <kbd>Space</kbd>, <kbd>Shift</kbd>+<kbd>Enter</kbd>, <kbd>Delete</kbd> | Show all monitors or only this one, bring the window to this monitor, close it |
+| While the bar replaces the taskbar | <kbd>Win</kbd>, <kbd>Win</kbd>+<kbd>S</kbd>, <kbd>Win</kbd>+<kbd>R</kbd>, <kbd>Win</kbd>+<kbd>V</kbd> | At a glance, search, run a command, clipboard |
+| While the bar replaces the taskbar | <kbd>Win</kbd>+<kbd>N</kbd>, <kbd>Win</kbd>+<kbd>A</kbd> | Notifications with the calendar, quick settings |
+| While the bar replaces the taskbar | <kbd>Win</kbd>+<kbd>1</kbd>–<kbd>Win</kbd>+<kbd>0</kbd>, <kbd>Win</kbd>+<kbd>Ctrl</kbd>+<kbd>1</kbd>–<kbd>Win</kbd>+<kbd>Ctrl</kbd>+<kbd>9</kbd> | Open an app of the bar, go to a desktop |
 | Scenery sounds | <kbd>Ctrl</kbd>+<kbd>1</kbd>–<kbd>Ctrl</kbd>+<kbd>5</kbd>, <kbd>Space</kbd> | Choose a landscape, toggle playback or the focused control |
 | Volume controls | Arrow keys, <kbd>Page Up</kbd>, <kbd>Page Down</kbd>, <kbd>Home</kbd>, <kbd>End</kbd> | Small steps, large steps, minimum and maximum |
 | Pick up work | <kbd>Ctrl</kbd>+<kbd>Tab</kbd>, <kbd>Ctrl</kbd>+<kbd>N</kbd>, <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | Switch between desks and the day, start a new desk in the desks view, save it |
@@ -342,6 +354,7 @@ Tsuta Win uses `%LOCALAPPDATA%\Tsuta Win` by default.
 | `desks\`, `days\` | Saved desks and the optional activity record |
 | `index.bin` | The local search index |
 | `weather.json`, `download-folders.json` | Cached forecast and recent destinations |
+| `icons\`, `folder-icons.json`, `desktop-folders.json` | Pictures for the folder icons and the original values to restore |
 | `taskbar.json` | What to restore while the Windows taskbar is hidden |
 
 Trellis uses `%APPDATA%\Tsuta Trellis` by default.
@@ -350,6 +363,7 @@ Trellis uses `%APPDATA%\Tsuta Trellis` by default.
 | --- | --- |
 | `settings.json` | Look, favorites, position of the window, open tabs |
 | `tags.json` | Tags and the paths they belong to |
+| `folder-icons\`, `folder-colours.json` | Folders with a color and the original values to restore |
 | `unfinished.txt` | Temporary files of an interrupted copy, which the next start tidies up |
 | `crash.txt` | Notes about a crash |
 

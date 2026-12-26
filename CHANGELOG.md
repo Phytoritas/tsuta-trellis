@@ -6,13 +6,20 @@
 
 - The leaf, Alt+Space and the Windows key open At a glance right below the bar. Start typing and the results of the search appear in the same place. The clock opens the calendar.
 - While Tsuta Win replaces the taskbar, the Windows key opens At a glance. Other shortcuts with the Windows key work as before.
-- Click the network or Bluetooth icon on the bar to join Wi-Fi, pair devices and connect headphones.
-- Click the bell to read notifications by app, open the app or clear notifications. Screen sharing hides the messages.
+- Click the network or Bluetooth icon on the bar for quick settings. Join Wi-Fi, pair devices, connect headphones or a VPN, share your connection as a hotspot, and set the brightness of each monitor and the volume.
+- Click the bell to read notifications by app, open the app or clear notifications. A calendar below them shows the month and the appointments of the day you choose. Screen sharing hides the messages and the calendar.
 - Clear one notification, all of an app or everything, as fast as you like. The middle button and Delete clear too. **Undo** takes the last step back for a few seconds.
 - Connect Google Calendar and Talk Calendar of KakaoTalk. Their appointments stand in the same lists as your own, and you choose where a new one goes. You need an app key of your own from Google or Kakao, and the pane shows the steps.
-- While Tsuta Win replaces the taskbar, Win+N opens the notifications and Win+A opens the connections of the bar. The menu of the leaf turns this off.
-- Click the arrow beside the tray icons to see all of them, and pin the ones you want on the bar. The arrow carries a dot when a hidden icon changed.
-- Tidy the windows of one monitor or of all monitors in one step. Drag a window to another monitor in the same pane.
+- While Tsuta Win replaces the taskbar, Win+N opens the notifications and Win+A opens the quick settings of the bar. The menu of the leaf turns this off.
+- While Tsuta Win replaces the taskbar, more keys open its own panes. Win+R runs a command and remembers it, Win+S and Win+Q search, Win+V shows your clips, Win+1 to Win+0 open the apps of the bar and Win+Ctrl+1 to Win+Ctrl+9 go to a desktop.
+- Right-click an app on the bar for its pinned and recent files and its tasks. The menu also runs the app as administrator, shows where its file is and ends an app that hangs. Drop files on an app to open them there.
+- Turn the wheel over the bar to change the volume of the PC. The picture, scenery and desktop buttons keep a wheel of their own.
+- Click the arrow beside the tray icons to see all of them, and pin the ones you want on the bar. The arrow carries a dot when a hidden icon changed. Network, Bluetooth and sound have their places on the bar, so the list leaves them out.
+- The USB icon stands on the bar as soon as something is plugged in. Click it to open a drive or to eject a device. When a program still uses the device, the bar tells you which one.
+- Click the CPU, RAM and GPU rings to see which programs use them, and end one that hangs. The second tab turns startup programs on and off.
+- Tidy the windows of one monitor or of all monitors in one step. Drag a window to another monitor in the same pane, or switch, add and close virtual desktops there.
+- Capture an area or a window or record the screen from the bar.
+- The search opens 62 pages of Windows Settings and 16 Windows tools by name. It also empties the Recycle Bin, ends a program and sets the brightness, as in "brightness 40".
 - Turn on **Use as wallpaper** to show the selected scene on every monitor. Turn it off to restore your previous wallpaper.
 - Change the wallpaper from the bar. Click the picture icon to choose a scene, or turn the wheel over it to go to the next one. The last tile brings back your previous wallpaper.
 - Switch between light and dark with the half-filled circle on the bar. The wallpaper pane shows the same choice at the top, together with **Follow Windows**.
@@ -21,12 +28,19 @@
 - The scenes are now drawn in 4K.
 - Alt+Tab groups the windows by app, with live previews and a small map of the monitors. A quick tap goes back to the app before. While you hold Alt, choose a window with the arrow keys or its number, bring it to this monitor with Shift+Enter or close it with Delete. Alt+` goes through the windows of the app in front. The menu of the leaf turns this off.
 - Turn on **Use this theme in Windows** to give Explorer, Settings and title bars the colors of Tsuta Win. Turn it off to restore your previous colors.
+- Choose one of eight colors for **Folder icons** in the wallpaper pane to draw the folders of Windows like those in Trellis, in Explorer and on the desktop. Windows asks an administrator once. The last choice brings the original folders back.
 - The bar is lower and clearer, has round corners and leaves more space between icons.
 - Pinned tray icons stand closer together, so more of them fit on the bar.
 - A click on the bar closes an open pane, as a click anywhere else does.
+- Browse installed WSL distributions and cloud folders in Trellis, and open portable devices in Explorer.
+- Open a selection of Trellis in VS Code or start a terminal as administrator.
+- Give local folders one of eight colors in Trellis and restore their original icons at any time.
 
 ### Fixed
 
+- The search finds every program of the Start menu, by its Korean and its English name, also right after an update.
+- Pressing the Windows key several times in a row, or Win+N and Win+A while a pane is open, no longer brings up the panes of Windows.
+- Tsuta Win needs far less of the processor when a program animates its tray icon.
 - The bar stands at the upper edge when the taskbar of Windows is there too.
 - Tray icons show the picture the program shows right now, with its dot for unread messages, also on Windows 11 26H2. Clicks and double clicks reach the program directly.
 - Each tray icon appears once, with its own picture and pin, and its menu opens even if Explorer was busy when Tsuta Win started.
