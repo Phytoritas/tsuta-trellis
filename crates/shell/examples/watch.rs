@@ -110,6 +110,7 @@ fn kind(event: &Event) -> String {
             WindowChange::Changed(_) => "Windows changed",
             WindowChange::Closed(_) => "Windows closed",
             WindowChange::Active(_) => "Windows active",
+            WindowChange::Calls => "Windows calls",
             WindowChange::Ready => "Windows ready",
             WindowChange::Refused { .. } => "Windows refused",
         },

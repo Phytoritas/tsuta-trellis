@@ -452,9 +452,11 @@ fn merge(icons: &mut Vec<TrayIcon>, clients: Vec<Client>, pins: &HashMap<String,
                 promoted: place(&client.key).is_some(),
                 picture: None,
                 plain: false,
+                process: None,
             });
             additional.last_mut().unwrap()
         };
+        icon.process = Some(client.recipient.process);
         if client.recipient.ready() {
             icon.id = client.id;
         }
@@ -515,6 +517,7 @@ mod tests {
             name: "Test".into(),
             picture: Some(picture(10)),
             plain: false,
+            process: None,
         };
         link.fallback(vec![saved], false);
         let mut icons = Vec::new();

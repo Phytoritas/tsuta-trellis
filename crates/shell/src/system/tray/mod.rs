@@ -57,6 +57,8 @@ pub struct TrayIcon {
     pub picture: Option<Picture>,
     /// It is a sign in one grey tone, made for the ground of the taskbar. On another one it needs another colour.
     pub plain: bool,
+    /// Known as soon as the program itself has told about the icon.
+    pub process: Option<u32>,
 }
 
 /// What the user wants from them.
@@ -442,6 +444,7 @@ impl Keeper {
                     name,
                     picture,
                     plain,
+                    process: None,
                 },
                 print: mark.or_else(|| before.and_then(|known| known.print)),
                 button: button.clone(),

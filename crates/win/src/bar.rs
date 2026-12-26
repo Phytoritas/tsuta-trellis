@@ -348,8 +348,10 @@ impl Bar {
                 let battery = state.power.as_ref().and_then(|power| power.battery.as_ref());
                 battery.map(|battery| (battery.percent, battery.charging)).hash(hash);
             }
-            Piece::Tray(id) => tray(state, id).map(|icon| (address_of(&icon.look), icon.plain, icon.initial())).hash(hash),
-            Piece::More => (state.tray_attention, self.is_lit(&piece, state)).hash(hash),
+            Piece::Tray(id) => {
+                tray(state, id).map(|icon| (address_of(&icon.look), icon.plain, icon.calls, icon.initial())).hash(hash);
+            }
+            Piece::More => (state.hidden_icons_call(), self.is_lit(&piece, state)).hash(hash),
             Piece::Sound => (state.sounds.muted, self.is_lit(&piece, state)).hash(hash),
             Piece::Clock => {
                 let clock = Clock::of(state);
@@ -752,8 +754,8 @@ impl Bar {
                     let first = app.name.chars().next().map(|letter| letter.to_uppercase().to_string()).unwrap_or_default();
                     canvas.text(&first, body, bold(12.0).aligned(Align::Center), desk.ink_soft);
                 }
-                if !app.windows.is_empty() && !self.progress.iter().any(|(piece, _)| *piece == spot.piece) {
-                    let calls = app.wants_attention();
+                let calls = app.wants_attention();
+                if (calls || !app.windows.is_empty()) && !self.progress.iter().any(|(piece, _)| *piece == spot.piece) {
                     let width = if calls || app.is_active() { 12.0 } else { 5.0 };
                     let mark = Rect::new(body.center().x - width / 2.0, 31.0, width, 2.5);
                     canvas.round(mark, 1.25, if calls { desk.warm } else { desk.accent });
@@ -779,7 +781,7 @@ impl Bar {
             Piece::More => {
                 let icon = if view.room.at_bottom { Icon::Up } else { Icon::Down };
                 sign(canvas, icon, body.center().x, 13.0, desk.ink_soft);
-                if state.tray_attention {
+                if state.hidden_icons_call() {
                     canvas.circle(Point { x: body.center().x + 5.5, y: MIDDLE - 5.5 }, 2.25, desk.accent);
                 }
             }

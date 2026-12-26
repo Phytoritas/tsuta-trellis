@@ -324,6 +324,7 @@ mod tests {
                 pixels: [0, 0, 0, 255].into(),
             }),
             plain: true,
+            process: None,
         }
     }
 

@@ -173,6 +173,35 @@ fn a_flash_is_a_call_for_attention() {
 }
 
 #[test]
+fn a_window_put_away_still_calls_for_attention() {
+    let (windows, told) = started();
+    let window = TestWindow::new("Tsuta hidden window");
+    wait_for(&told, window.id, |_| true);
+    let _ = unsafe { ShowWindow(window.id.handle(), SW_HIDE) };
+    let until = |wanted: fn(&WindowChange) -> bool| {
+        while !wanted(&told.recv_timeout(SOON).unwrap()) {}
+    };
+    until(|change| matches!(change, WindowChange::Closed(_)));
+    let about = FLASHWINFO {
+        cbSize: size_of::<FLASHWINFO>() as u32,
+        hwnd: window.id.handle(),
+        dwFlags: FLASHW_TRAY,
+        uCount: 2,
+        dwTimeout: 100,
+    };
+    let _ = unsafe { FlashWindowEx(&about) };
+    until(|change| matches!(change, WindowChange::Calls));
+    let calls = |windows: &Windows| {
+        let list = windows.list();
+        list.calls.iter().any(|call| call.window == window.id)
+    };
+    std::thread::sleep(Duration::from_millis(2_200));
+    assert!(calls(&windows), "it stays when the blinking is over");
+    windows.answered(std::process::id());
+    assert!(!calls(&windows));
+}
+
+#[test]
 fn a_slow_open_does_not_block_window_actions() {
     let (windows, _events) = started();
     let (busy, wait) = channel();

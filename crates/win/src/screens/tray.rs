@@ -31,6 +31,9 @@ impl TrayIcon {
             }
             Look::Icon(icon) => parts::sign(canvas, *icon, area, desk.ink_soft),
         }
+        if self.calls {
+            canvas.circle(Point { x: area.right() - 0.5, y: area.y + 1.0 }, 3.0, desk.accent);
+        }
     }
 }
 
@@ -390,7 +393,7 @@ impl Panel for Tray {
 
 fn same_picture(row: &Row, old: &Row) -> bool {
     match (&row.icon, &old.icon) {
-        (Some(a), Some(b)) if a.plain == b.plain => match (&a.look, &b.look) {
+        (Some(a), Some(b)) if (a.plain, a.calls) == (b.plain, b.calls) => match (&a.look, &b.look) {
             (Look::Picture(a), Look::Picture(b)) => std::sync::Arc::ptr_eq(a, b),
             (Look::Icon(a), Look::Icon(b)) => a == b,
             _ => false,

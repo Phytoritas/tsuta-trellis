@@ -336,6 +336,12 @@ impl Engines {
             let key = place.map_or(&entry.program.key, |place| &apps[place].key);
             self.programs.insert(key.clone(), entry.program.clone());
         }
+        for call in &list.calls {
+            let pinned = Pin::place(&self.pins, &call.program);
+            if let Some(place) = pinned.or_else(|| apps.iter().position(|app| app.key == call.program.key)) {
+                apps[place].calls = true;
+            }
+        }
         for app in &mut apps {
             app.icon = state.icons.get(&app.key).cloned();
             if let Some(name) = self.names.get(&app.key).filter(|_| app.pin.is_none()) {
@@ -711,6 +717,7 @@ impl Engines {
                 state.hides_icons = tray.hidden;
                 state.tray_attention = tray.attention;
                 self.tray = tray.icons;
+                self.see_calls(state);
                 reply.change(What::Tray);
             }
             Event::Load(load) => {
@@ -821,7 +828,19 @@ impl Engines {
             name: icon.name.clone(),
             look,
             plain: icon.plain,
+            calls: false,
         }
+    }
+
+    /// Marks the icons of programs that want the user to look, and tells whether that changed anything.
+    fn see_calls(&self, state: &mut State) -> bool {
+        let list = self.shell.windows().map(|windows| windows.list()).unwrap_or_default();
+        let mut changed = false;
+        for (icon, shown) in self.tray.iter().zip(&mut state.tray) {
+            let calls = icon.process.is_some_and(|process| list.is_calling(process));
+            changed |= std::mem::replace(&mut shown.calls, calls) != calls;
+        }
+        changed
     }
 
     /// The icons beside the clock of Windows tell nothing by themselves.
@@ -1364,7 +1383,15 @@ impl Engine for Engines {
                 self.read_day(date);
             }
 
-            Command::Tray(wish) => self.look_at_tray(wish),
+            Command::Tray(wish) => {
+                if let TrayWish::Press(id) | TrayWish::Double(id) = &wish
+                    && let Some(process) = self.tray.iter().find(|icon| icon.id == *id).and_then(|icon| icon.process)
+                    && let Some(windows) = self.shell.windows()
+                {
+                    windows.answered(process);
+                }
+                self.look_at_tray(wish);
+            }
             Command::Capture => self.open_address(w!("ms-screenclip:")),
             Command::AlertSettings => self.open_address(w!("ms-settings:notifications")),
             Command::AlertAccess => self.request_alert_access(state, &mut reply),
@@ -1457,6 +1484,9 @@ impl Engine for Engines {
         self.prompt(state, previous, &mut reply);
         if reply.changed.iter().any(|what| matches!(what, What::Windows | What::Icons)) {
             self.list_apps(state);
+            if self.see_calls(state) {
+                reply.change(What::Tray);
+            }
         }
         if reply.changed.contains(&What::Icons) {
             self.hear(state);

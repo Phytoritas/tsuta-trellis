@@ -312,9 +312,8 @@ pub fn state(dark: bool) -> State {
     let app = |(place, (key, name)): (usize, (&str, &str))| App {
         key: key.to_owned(),
         name: name.to_owned(),
-        icon: None,
         pin: Some(place),
-        windows: Vec::new(),
+        ..App::default()
     };
     state.apps = apps().into_iter().enumerate().map(app).collect();
     run(&mut state, &[TRELLIS, "word", "edge"]);
@@ -431,6 +430,7 @@ fn tray() -> Vec<TrayIcon> {
             name: name.to_owned(),
             look: Look::Icon(icon),
             plain: true,
+            calls: false,
         })
         .collect()
 }

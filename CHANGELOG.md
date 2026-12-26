@@ -26,6 +26,7 @@
 - The bar stands at the upper edge when the taskbar of Windows is there too.
 - Tray icons show the picture the program shows right now, with its dot for unread messages, also on Windows 11 26H2. Clicks and double clicks reach the program directly.
 - Each tray icon appears once, with its own picture and pin, and its menu opens even if Explorer was busy when Tsuta Win started.
+- When a program has put its window away beside the clock and wants you to look, as messengers do for a new message, its tray icon and its pinned app carry a mark until you open it.
 - Win+E and new folder windows open in Trellis on Windows 11 26H2.
 - Shortcuts also work with an on-screen keyboard and with programs that remap keys.
 - Programs that ask Windows whether they may show a notification get an answer again.

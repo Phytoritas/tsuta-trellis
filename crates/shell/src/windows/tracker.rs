@@ -1,7 +1,7 @@
 //! Follows the program windows. Windows tells about every change, so nothing is asked again and again.
 
 use super::rules::Facts;
-use super::{Entry, List, Program, WindowChange};
+use super::{Call, Entry, List, Program, WindowChange};
 use crate::counts::{Woke, woke};
 use crate::monitors::monitor_of;
 use crate::pump::{Ear, Listener, Pump, WM_SEEN, Watch, lock};
@@ -122,6 +122,7 @@ impl Tracker {
             }
         };
         let title = title(window);
+        let called = lock(&self.list).answer(|call| call.window == id).is_some();
         let entry = Entry {
             window: id,
             process: super::program::process_of(window),
@@ -133,7 +134,7 @@ impl Tracker {
                 .cloned()
                 .unwrap_or(title.into()),
             minimized: unsafe { IsIconic(window) }.as_bool(),
-            flashing: known.as_ref().is_some_and(|entry| entry.flashing),
+            flashing: known.as_ref().map_or(called, |entry| entry.flashing),
             here: facts.cloak != super::rules::Cloak::Elsewhere,
             monitor: monitor_of(window),
         };
@@ -181,7 +182,12 @@ impl Tracker {
 
     fn redrawn(&mut self, window: HWND) {
         let id = WindowId::from(window);
-        if lock(&self.list).get(id).is_some_and(|entry| entry.flashing) {
+        let calls = {
+            let list = lock(&self.list);
+            list.get(id).is_some_and(|entry| entry.flashing)
+                || list.calls.iter().any(|call| call.window == id)
+        };
+        if calls {
             self.calming.push(id);
             unsafe { SetTimer(Some(self.window), CALM, CALM_AFTER, None) };
         }
@@ -224,6 +230,9 @@ impl Tracker {
 
     fn flash(&mut self, window: WindowId, on: bool) {
         self.calming.retain(|calming| *calming != window);
+        if lock(&self.list).get(window).is_none() {
+            return self.call(window, on);
+        }
         let change = {
             let mut list = lock(&self.list);
             let entry = list
@@ -234,6 +243,24 @@ impl Tracker {
                     flashing: on,
                     ..entry
                 })
+            })
+        };
+        change.into_iter().for_each(&self.tell);
+    }
+
+    /// A program that waits beside the clock calls from a window it has hidden.
+    fn call(&mut self, window: WindowId, on: bool) {
+        let known = |call: &Call| call.window == window;
+        let change = if !on {
+            lock(&self.list).answer(known)
+        } else if lock(&self.list).calls.iter().any(known) {
+            None
+        } else {
+            let program = self.shared(Program::of(window.handle()));
+            lock(&self.list).call(Call {
+                window,
+                process: super::program::process_of(window.handle()),
+                program,
             })
         };
         change.into_iter().for_each(&self.tell);
@@ -256,7 +283,10 @@ impl Tracker {
                 }
                 self.refresh(window, false);
             }
-            HSHELL_WINDOWDESTROYED => self.forget(window.into()),
+            HSHELL_WINDOWDESTROYED => {
+                self.forget(window.into());
+                self.call(window.into(), false);
+            }
             HSHELL_MONITORCHANGED => self.refresh(window, false),
             HSHELL_REDRAW => self.redrawn(window),
             code if code == HSHELL_REDRAW | HIGH => self.flash(window.into(), true),

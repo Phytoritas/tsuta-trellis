@@ -35,6 +35,8 @@ pub enum WindowChange {
     Closed(WindowId),
     /// The window that takes the keyboard now, or none of the list.
     Active(Option<WindowId>),
+    /// Another program calls from a window outside the list, or one of them was answered.
+    Calls,
     /// All windows that were there at the start are in the list.
     Ready,
     /// Usually because the program runs as administrator. A start has no window.
@@ -44,10 +46,19 @@ pub enum WindowChange {
     },
 }
 
+/// A window outside the list that asks for attention. Programs that wait beside the clock hide theirs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Call {
+    pub window: WindowId,
+    pub process: u32,
+    pub program: Arc<Program>,
+}
+
 /// Windows in the order in which they were opened.
 #[derive(Clone, Debug, Default)]
 pub struct List {
     pub entries: Vec<Entry>,
+    pub calls: Vec<Call>,
     pub active: Option<WindowId>,
 }
 
@@ -61,6 +72,29 @@ pub struct Group<'a> {
 impl List {
     pub fn get(&self, window: WindowId) -> Option<&Entry> {
         self.entries.iter().find(|entry| entry.window == window)
+    }
+
+    /// Whether the program with this process wants the user to look.
+    pub fn is_calling(&self, process: u32) -> bool {
+        self.calls.iter().any(|call| call.process == process)
+            || self
+                .entries
+                .iter()
+                .any(|entry| entry.flashing && entry.process == process)
+    }
+
+    pub(super) fn call(&mut self, call: Call) -> Option<WindowChange> {
+        if self.calls.iter().any(|known| known.window == call.window) {
+            return None;
+        }
+        self.calls.push(call);
+        Some(WindowChange::Calls)
+    }
+
+    pub(super) fn answer(&mut self, answered: impl Fn(&Call) -> bool) -> Option<WindowChange> {
+        let before = self.calls.len();
+        self.calls.retain(|call| !answered(call));
+        (self.calls.len() != before).then_some(WindowChange::Calls)
     }
 
     /// One group per program, in the order in which the programs came.
@@ -110,6 +144,10 @@ impl List {
     pub(super) fn activate(&mut self, window: Option<WindowId>) -> Vec<WindowChange> {
         let window = window.filter(|window| self.get(*window).is_some());
         let mut changes = Vec::new();
+        if let Some(entry) = window.and_then(|window| self.get(window)) {
+            let (process, key) = (entry.process, entry.program.key.clone());
+            changes.extend(self.answer(|call| call.process == process || call.program.key == key));
+        }
         if let Some(entry) = self
             .entries
             .iter_mut()
@@ -177,6 +215,26 @@ mod tests {
             list.activate(Some(WindowId(9)))[..],
             [WindowChange::Active(None)]
         ));
+    }
+
+    #[test]
+    fn a_hidden_window_calls_until_its_program_is_used() {
+        let call = |window, process, key: &str| Call {
+            window: WindowId(window),
+            process,
+            program: Arc::new(Program::new(None, Some(key.into()))),
+        };
+        let mut list = List::default();
+        list.put(entry(1, "a"));
+        assert!(list.call(call(7, 5, "a")).is_some());
+        assert!(list.call(call(7, 5, "a")).is_none(), "every blink tells it");
+        assert!(list.call(call(8, 6, "b")).is_some());
+        assert!(list.is_calling(5) && list.is_calling(6) && !list.is_calling(1));
+        assert!(matches!(
+            list.activate(Some(WindowId(1)))[..],
+            [WindowChange::Calls, WindowChange::Active(_)]
+        ));
+        assert!(!list.is_calling(5) && list.is_calling(6));
     }
 
     #[test]

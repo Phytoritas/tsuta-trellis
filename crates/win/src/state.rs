@@ -42,6 +42,8 @@ pub struct App {
     pub pin: Option<usize>,
     /// In the order they were opened.
     pub windows: Vec<Open>,
+    /// It wants the user to look, but has hidden the window.
+    pub calls: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -64,7 +66,7 @@ impl App {
     }
 
     pub fn wants_attention(&self) -> bool {
-        self.windows.iter().any(|window| window.attention)
+        self.calls || self.windows.iter().any(|window| window.attention)
     }
 
     /// Trellis is shown as a folder of its own look.
@@ -83,6 +85,8 @@ pub struct TrayIcon {
     pub look: Look,
     /// Its picture has only one grey tone, so it is shown in the colour of the text.
     pub plain: bool,
+    /// Its program wants the user to look.
+    pub calls: bool,
 }
 
 /// What a media player plays.
@@ -318,6 +322,13 @@ pub struct State {
 }
 
 impl State {
+    /// An icon behind the arrow has a new picture, or its program wants the user to look.
+    pub fn hidden_icons_call(&self) -> bool {
+        let shown = self.tray_pins();
+        let hidden = |icon: &TrayIcon| !shown.iter().any(|pin| pin.id == icon.id);
+        self.tray_attention || self.tray.iter().any(|icon| icon.calls && hidden(icon))
+    }
+
     /// Keep deliberate pins in the order chosen, followed by Windows' defaults.
     pub fn tray_pins(&self) -> Vec<&TrayIcon> {
         let pins = &self.settings.tray_pins;

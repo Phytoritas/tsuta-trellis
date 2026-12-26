@@ -17,7 +17,7 @@ mod tracker;
 pub use crate::explorer::leave_in_explorer;
 pub use borrowed::trellis_path;
 pub use helper::serve_looks;
-pub use list::{Action, Entry, Group, List, WindowChange};
+pub use list::{Action, Call, Entry, Group, List, WindowChange};
 pub use looks::Look;
 pub use pins::{Pin, Pins};
 pub use program::Program;
@@ -72,6 +72,14 @@ impl Windows {
     /// The windows as they are now.
     pub fn list(&self) -> List {
         lock(&self.list).clone()
+    }
+
+    /// The user turned to this program, so its hidden windows need not call any longer.
+    pub fn answered(&self, process: u32) {
+        let change = lock(&self.list).answer(|call| call.process == process);
+        if let Some(change) = change {
+            (self.sink)(Event::Windows(change));
+        }
     }
 
     /// Titles change many times a minute, which only matters while somebody can read them. On at the start.
