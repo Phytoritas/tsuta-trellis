@@ -10,7 +10,7 @@ use crate::{
     state::{Command, State, What},
     words::{self, either},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tsuta_shell::system::{
     alerts::{Alert, Key as Id, Problem, Wish},
     quiet::Quiet,
@@ -24,20 +24,28 @@ use tsuta_ui::{
     motion::Curve,
 };
 
+/// So long a step that cleared something can be taken back. A pointer on the button makes it wait.
+const UNDO: Duration = Duration::from_secs(6);
+/// The line at the lower edge that offers it.
+const FOOT: f32 = 46.;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
     Quiet,
     Clear,
     Access,
     Retry,
+    Undo,
     Open(Id),
     Remove(Id),
+    /// Everything of the app that this one belongs to.
+    Group(Id),
 }
 
 impl Act {
     fn row(self) -> Option<Id> {
         match self {
-            Self::Open(id) | Self::Remove(id) => Some(id),
+            Self::Open(id) | Self::Remove(id) | Self::Group(id) => Some(id),
             _ => None,
         }
     }
@@ -49,15 +57,24 @@ impl Act {
             Self::Access if s.alerts.problem == Some(Problem::Unspecified) => either("권한 요청", "Allow"),
             Self::Access => either("권한 설정", "Settings"),
             Self::Retry => either("다시 시도", "Try again"),
+            Self::Undo => words::take_back(),
             Self::Remove(_) => either("알림 지우기", "Dismiss notification"),
+            Self::Group(_) => either("이 앱 알림 모두 지우기", "Clear all from this app"),
             Self::Open(_) => either("앱 열기", "Open app"),
         }
     }
 }
 
+/// Stands above the first notification of an app, with the widths of its name and of the number behind it.
+struct Head {
+    name: f32,
+    count: usize,
+    number: f32,
+}
+
 struct Row {
     key: Id,
-    group: bool,
+    head: Option<Head>,
     y: f32,
     h: f32,
 }
@@ -71,7 +88,15 @@ pub struct Alerts {
     limit: f32,
     hover: Option<Act>,
     pressed: Option<Act>,
+    /// Pressed with the middle button, which clears.
+    middle: Option<Act>,
     focus: Option<Act>,
+    /// Where the pointer is. The list moves under it when something goes.
+    at: Option<Point>,
+    /// What the last step cleared, in words, with their width.
+    note: Option<(String, f32)>,
+    held: usize,
+    due: Option<Instant>,
     begun: bool,
     sharing: bool,
 }
@@ -82,6 +107,23 @@ fn app(a: &Alert) -> &str {
 
 fn title(a: &Alert) -> &str {
     if a.title.is_empty() { either("새 알림", "New notification") } else { &a.title }
+}
+
+fn same_app(one: &Alert, other: &Alert) -> bool {
+    one.app == other.app && (!one.app.is_empty() || one.name == other.name)
+}
+
+/// What a step has cleared.
+fn cleared(step: &[Alert]) -> String {
+    let count = step.len();
+    let of_one = step.first().filter(|first| step.iter().all(|a| same_app(first, a))).map(app);
+    match (of_one, words::is_korean()) {
+        _ if count == 1 => either("알림을 지웠어요", "Notification dismissed").into(),
+        (Some(app), true) => format!("{app} 알림 {count}개를 지웠어요"),
+        (Some(app), false) => format!("{count} from {app} cleared"),
+        (None, true) => format!("알림 {count}개를 지웠어요"),
+        (None, false) => format!("{count} notifications cleared"),
+    }
 }
 
 fn message(s: &State) -> Option<(&'static str, Option<Act>)> {
@@ -100,6 +142,7 @@ fn message(s: &State) -> Option<(&'static str, Option<Act>)> {
             (either("Windows에서 알림을 읽을 권한이 필요해요.", "Allow notification access in Windows."), Some(Act::Access))
         }
         Some(Problem::Read) => (either("알림을 불러오지 못했어요.", "Couldn’t load notifications."), Some(Act::Retry)),
+        _ if !inbox.held.is_empty() => (either("알림을 모두 지웠어요.", "All notifications cleared."), Some(Act::Undo)),
         _ if inbox.pending.is_some() => (either("알림을 불러오고 있어요.", "Loading notifications…"), None),
         _ if inbox.cleared => (either("알림을 모두 지웠어요.", "All notifications cleared."), None),
         _ => (either("지금은 알림이 없어요.", "You’re all caught up."), None),
@@ -109,7 +152,7 @@ fn message(s: &State) -> Option<(&'static str, Option<Act>)> {
 impl Alerts {
     fn list(&self) -> Rect {
         let p = self.pane;
-        Rect::new(p.x + 8., p.y + 53., p.w - 16., p.h - 64.)
+        Rect::new(p.x + 8., p.y + 53., p.w - 16., p.h - 64. - if self.note.is_some() { FOOT } else { 0. })
     }
 
     fn area(&self, row: &Row) -> Rect {
@@ -121,7 +164,24 @@ impl Alerts {
         Rect::new(r.right() - 34., r.y + 1., 26., 26.)
     }
 
-    fn header(&self, s: &State) -> Vec<(Act, Rect)> {
+    fn chip(&self, row: Rect) -> Rect {
+        Rect::new(self.pane.x + 14., row.y - 33., 28., 28.)
+    }
+
+    /// Clears an app. It stands behind the name, because the next heading comes to where the last notification of an
+    /// app was, and another click there should not clear a whole app.
+    fn sweep(&self, row: Rect, head: &Head) -> Rect {
+        let chip = self.chip(row);
+        Rect::new(chip.right() + 9. + head.name + head.number + 4., chip.y + 2., 24., 24.)
+    }
+
+    /// The button that takes the last step back. It stays on the left for the same reason.
+    fn undo(&self) -> Option<Rect> {
+        let (_, width) = self.note.as_ref()?;
+        Some(Rect::new(self.pane.x + 14. + width + 10., self.pane.bottom() - 38., 80., 28.))
+    }
+
+    fn buttons(&self, s: &State) -> Vec<(Act, Rect)> {
         let p = self.pane;
         let mut right = p.right() - 14.;
         let mut head = vec![];
@@ -135,34 +195,46 @@ impl Alerts {
         }
         let width = if words::is_korean() { 108. } else { 142. };
         head.insert(0, (Act::Quiet, Rect::new(right - width, p.y + 10., width, 28.)));
+        head.extend(self.undo().map(|area| (Act::Undo, area)));
         head
     }
 
     fn hit(&self, s: &State, at: Point) -> Option<Act> {
-        if let Some((a, _)) = self.header(s).into_iter().find(|(_, r)| r.contains(at)) {
+        if let Some((a, _)) = self.buttons(s).into_iter().find(|(_, r)| r.contains(at)) {
             return Some(a);
         }
         if message(s).is_some() || !self.list().contains(at) {
             return None;
         }
-        let row = self.rows.iter().find(|row| self.area(row).contains(at))?;
-        if Self::dismiss(self.area(row)).contains(at) { Some(Act::Remove(row.key)) } else { Some(Act::Open(row.key)) }
+        self.rows.iter().find_map(|row| {
+            let area = self.area(row);
+            if row.head.as_ref().is_some_and(|head| self.sweep(area, head).contains(at)) {
+                Some(Act::Group(row.key))
+            } else if !area.contains(at) {
+                None
+            } else if Self::dismiss(area).contains(at) {
+                Some(Act::Remove(row.key))
+            } else {
+                Some(Act::Open(row.key))
+            }
+        })
     }
 
     fn invoke(&mut self, a: Act, cx: &mut Cx) {
-        if a != Act::Quiet && (cx.state.tidying.sharing || cx.state.alerts.pending.is_some()) {
+        let inbox = &cx.state.alerts;
+        let known = |key| inbox.rows.iter().find(|row| row.key == key);
+        let waits = matches!(a, Act::Access | Act::Retry) && inbox.pending.is_some();
+        if a != Act::Quiet && (cx.state.tidying.sharing || waits) || a.row().is_some_and(|key| known(key).is_none()) {
             return;
         }
-        if let Some(key) = a.row()
-            && !cx.state.alerts.rows.iter().any(|row| row.key == key)
-        {
-            return;
-        }
+        let keys = |wanted: &dyn Fn(&Alert) -> bool| inbox.rows.iter().filter(|a| wanted(a)).map(|a| a.key).collect();
         let command = match a {
             Act::Quiet => Command::AlertSettings,
-            Act::Clear => Command::Alert(Wish::Clear),
+            Act::Clear => Command::DismissAlerts(keys(&|_| true)),
             Act::Open(id) => Command::Alert(Wish::Open(id, None)),
-            Act::Remove(id) => Command::Alert(Wish::Remove(id)),
+            Act::Remove(id) => Command::DismissAlerts(vec![id]),
+            Act::Group(id) => Command::DismissAlerts(keys(&|a| known(id).is_some_and(|first| same_app(first, a)))),
+            Act::Undo => Command::RestoreAlerts,
             Act::Access => Command::AlertAccess,
             Act::Retry => Command::Alert(Wish::Read),
         };
@@ -173,7 +245,7 @@ impl Alerts {
         if let Some(key) = self.focus.and_then(Act::row)
             && let Some(row) = self.rows.iter().find(|r| r.key == key)
         {
-            let top = row.y - if row.group { 37. } else { 0. };
+            let top = row.y - if row.head.is_some() { 37. } else { 0. };
             self.scroll = self.scroll.max(row.y + row.h - self.list().h).min(top).clamp(0., self.limit);
         }
     }
@@ -185,14 +257,18 @@ impl Panel for Alerts {
         let w = 376f32.min(free.w - 16.);
         let mut y = 0.;
         self.rows.clear();
+        self.note = None;
         if message(s).is_none() {
             let style = parts::fact(s.dark);
-            for (i, a) in s.alerts.rows.iter().enumerate() {
-                let group = i == 0 || {
-                    let before = &s.alerts.rows[i - 1];
-                    before.app != a.app || a.app.is_empty() && before.name != a.name
-                };
-                if group {
+            let all = &s.alerts.rows;
+            for (i, a) in all.iter().enumerate() {
+                let head = (i == 0 || !same_app(&all[i - 1], a)).then(|| {
+                    let count = all[i..].iter().take_while(|other| same_app(a, other)).count();
+                    let number = if count > 1 { c.width(&count.to_string(), parts::small(s.dark)).ceil() + 7. } else { 0. };
+                    let name = c.width(app(a), parts::bold(13.)).ceil().min(w - 85. - number);
+                    Head { name, count, number }
+                });
+                if head.is_some() {
                     y += 37.;
                 }
                 let body = if a.body.is_empty() {
@@ -201,11 +277,17 @@ impl Panel for Alerts {
                     c.paragraph_height(&a.body, w - 68., style).min(2. * style.line_height()).ceil()
                 };
                 let h = 32. + body;
-                self.rows.push(Row { key: a.key, group, y, h });
+                self.rows.push(Row { key: a.key, head, y, h });
                 y += h;
             }
+            self.note = s.alerts.held.last().map(|step| {
+                let words = cleared(step);
+                let width = c.width(&words, style).ceil().min(w - 28. - 80. - 10. - 34.);
+                (words, width)
+            });
         }
-        let h = (y + 64.).clamp(106., 504.).min(free.h - 16.);
+        let foot = if self.note.is_some() { FOOT } else { 0. };
+        let h = (y + 64. + foot).clamp(106., 504.).min(free.h - 16.);
         let mut frame = room.beside_bar(w, h, BELOW_BAR);
         frame.x = (room.anchor.map_or(free.right(), |r| r.right()).min(free.right() - 8.) - w).max(free.x + 8.);
         self.dy = if room.at_bottom { 8. } else { -8. };
@@ -214,6 +296,10 @@ impl Panel for Alerts {
         self.limit = (y - self.list().h).max(0.);
         self.scroll = self.scroll.min(self.limit);
         self.reveal();
+        // The next one lies under the pointer now and can be cleared without moving it.
+        if let Some(at) = self.at.filter(|_| !room.at_bottom) {
+            self.hover = self.hit(s, at);
+        }
         window
     }
     fn holds(&self, at: Point) -> bool {
@@ -225,7 +311,10 @@ impl Panel for Alerts {
     fn opened(&mut self, cx: &mut Cx) {
         self.hover = None;
         self.pressed = None;
+        self.middle = None;
         self.focus = None;
+        self.at = None;
+        (self.held, self.due) = (0, None);
         self.scroll = 0.;
         if !self.begun || cx.stage.all.opacity(cx.now) < 0.001 {
             cx.stage.all.move_to(Point { x: 0., y: self.dy }, Motion::AT_ONCE);
@@ -253,6 +342,7 @@ impl Panel for Alerts {
                 self.focus = None;
                 self.hover = None;
                 self.pressed = None;
+                self.middle = None;
                 cx.send(Command::VisitAlerts(!self.sharing));
                 cx.orders.place_again();
                 cx.orders.repaint();
@@ -260,13 +350,22 @@ impl Panel for Alerts {
             What::Alerts | What::Language => {
                 self.hover = None;
                 self.pressed = None;
-                if let Some(id) = self.focus.and_then(Act::row)
-                    && !cx.state.alerts.rows.iter().any(|a| a.key == id)
-                {
-                    let index = self.rows.iter().position(|r| r.key == id).unwrap_or_default();
-                    self.focus =
-                        cx.state.alerts.rows.get(index).or_else(|| cx.state.alerts.rows.last()).map(|a| Act::Open(a.key));
+                self.middle = None;
+                let inbox = &cx.state.alerts;
+                let stays = |id| inbox.rows.iter().any(|a| a.key == id);
+                if self.focus.and_then(Act::row).is_some_and(|id| !stays(id)) {
+                    let first = self.rows.iter().position(|r| !stays(r.key)).unwrap_or_default();
+                    self.focus = inbox.rows.get(first).or_else(|| inbox.rows.last()).map(|a| Act::Open(a.key));
                 }
+                let held = inbox.held.len();
+                if held == 0 {
+                    self.due = None;
+                    self.focus = self.focus.filter(|a| *a != Act::Undo);
+                } else if held != self.held {
+                    self.due = Some(cx.now + UNDO);
+                    cx.orders.wake_at(cx.now + UNDO);
+                }
+                self.held = held;
                 cx.orders.place_again();
                 cx.orders.repaint();
             }
@@ -277,12 +376,25 @@ impl Panel for Alerts {
     fn paint(&mut self, c: &mut Canvas, _: Rect, v: &View) {
         self.draw(c, v)
     }
+    fn woke(&mut self, cx: &mut Cx) {
+        let Some(due) = self.due else { return };
+        if cx.now < due {
+            cx.orders.wake_at(due);
+        } else if [self.hover, self.focus].contains(&Some(Act::Undo)) {
+            self.due = Some(cx.now + UNDO / 4);
+            cx.orders.wake_at(cx.now + UNDO / 4);
+        } else {
+            self.due = None;
+            cx.send(Command::ForgetAlerts);
+        }
+    }
     fn pointer(&mut self, pointer: Pointer, _: Mods, cx: &mut Cx) {
         let old = (self.hover, self.pressed, self.focus, self.scroll);
-        self.hover = match pointer {
+        self.at = match pointer {
             Pointer::Leave => None,
-            Pointer::Move(at) | Pointer::Down(at, ..) | Pointer::Up(at, _) | Pointer::Wheel(at, _) => self.hit(cx.state, at),
+            Pointer::Move(at) | Pointer::Down(at, ..) | Pointer::Up(at, _) | Pointer::Wheel(at, _) => Some(at),
         };
+        self.hover = self.at.and_then(|at| self.hit(cx.state, at));
         match pointer {
             Pointer::Down(_, Button::Left, _) => {
                 self.pressed = self.hover;
@@ -295,7 +407,15 @@ impl Panel for Alerts {
                     self.invoke(a, cx)
                 }
             }
-            Pointer::Leave => self.pressed = None,
+            Pointer::Down(_, Button::Middle, _) => self.middle = self.hover,
+            Pointer::Up(_, Button::Middle) => match (self.middle.take(), self.hover) {
+                (Some(Act::Group(id)), Some(Act::Group(over))) if id == over => self.invoke(Act::Group(id), cx),
+                (Some(Act::Open(id) | Act::Remove(id)), Some(Act::Open(over) | Act::Remove(over))) if id == over => {
+                    self.invoke(Act::Remove(id), cx)
+                }
+                _ => {}
+            },
+            Pointer::Leave => (self.pressed, self.middle) = (None, None),
             Pointer::Wheel(at, amount) => {
                 self.focus = None;
                 self.scroll = (self.scroll - amount * 50.).clamp(0., self.limit);
@@ -311,50 +431,59 @@ impl Panel for Alerts {
         }
     }
     fn key(&mut self, key: Key, mods: Mods, cx: &mut Cx) -> bool {
-        let mut controls: Vec<_> = self.header(cx.state).into_iter().map(|(a, _)| a).collect();
+        let mut controls: Vec<_> = self.buttons(cx.state).into_iter().map(|(a, _)| a).collect();
         let rows = message(cx.state).is_none() && !self.rows.is_empty();
         if rows {
+            let undo = controls.pop_if(|a| *a == Act::Undo);
             for row in &self.rows {
+                controls.extend(row.head.is_some().then_some(Act::Group(row.key)));
                 controls.extend([Act::Open(row.key), Act::Remove(row.key)])
             }
+            controls.extend(undo);
         }
         let at = controls.iter().position(|a| Some(*a) == self.focus);
         let n = controls.len();
-        let first = controls.iter().position(|a| a.row().is_some()).unwrap_or(0);
+        let chosen = self.focus.and_then(Act::row).and_then(|key| self.rows.iter().position(|r| r.key == key));
         match key {
             Key::Escape => cx.orders.close(),
             Key::Enter | Key::Space => {
                 if let Some(i) = at {
                     self.invoke(controls[i], cx)
                 } else if self.focus.is_none() && rows {
-                    self.invoke(controls[first], cx)
+                    self.invoke(Act::Open(self.rows[0].key), cx)
                 }
             }
             Key::Delete => {
                 if let Some(id) = self.focus.and_then(Act::row) {
-                    self.invoke(Act::Remove(id), cx)
+                    self.invoke(if mods.shift { Act::Group(id) } else { Act::Remove(id) }, cx)
                 }
             }
+            Key::Letter('Z') if mods.ctrl && !cx.state.alerts.held.is_empty() => self.invoke(Act::Undo, cx),
             Key::Tab | Key::Left | Key::Right | Key::Up | Key::Down | Key::Home | Key::End | Key::PageUp | Key::PageDown => {
-                let next = match key {
-                    Key::Home => first,
-                    Key::End if rows => n - 2,
-                    Key::End => n - 1,
-                    Key::PageUp | Key::PageDown if rows => {
+                let last = self.rows.len().saturating_sub(1);
+                let row = match key {
+                    _ if !rows => None,
+                    Key::Home => Some(0),
+                    Key::End => Some(last),
+                    Key::PageUp | Key::PageDown => {
                         let delta = if key == Key::PageDown { self.list().h } else { -self.list().h };
-                        let y =
-                            self.rows.iter().find(|r| Some(r.key) == self.focus.and_then(Act::row)).map_or(self.scroll, |r| r.y);
-                        let i = self.rows.partition_point(|r| r.y < y + delta).min(self.rows.len() - 1);
-                        first + 2 * i
+                        let y = chosen.map_or(self.scroll, |i| self.rows[i].y);
+                        Some(self.rows.partition_point(|r| r.y < y + delta).min(last))
                     }
-                    Key::Up | Key::Down if rows => {
-                        let step = if key == Key::Up { n - 2 } else { 2 };
-                        at.filter(|i| *i >= first).map_or(first, |i| (i + step) % n)
-                    }
-                    _ if matches!(key, Key::Left | Key::Up) || key == Key::Tab && mods.shift => (at.unwrap_or(0) + n - 1) % n,
-                    _ => at.map_or(0, |i| (i + 1) % n),
+                    Key::Up => Some(chosen.map_or(0, |i| i.checked_sub(1).unwrap_or(last))),
+                    Key::Down => Some(chosen.map_or(0, |i| if i == last { 0 } else { i + 1 })),
+                    _ => None,
                 };
-                self.focus = Some(controls[next]);
+                self.focus = Some(match row {
+                    Some(i) => Act::Open(self.rows[i].key),
+                    None if key == Key::Home => controls[0],
+                    None if key == Key::End => controls[n - 1],
+                    None if matches!(key, Key::Left | Key::Up | Key::PageUp) || key == Key::Tab && mods.shift => {
+                        controls[(at.unwrap_or(0) + n - 1) % n]
+                    }
+                    None => controls[at.map_or(0, |i| (i + 1) % n)],
+                });
+                self.at = None;
                 self.hover = None;
                 self.pressed = None;
                 self.reveal();

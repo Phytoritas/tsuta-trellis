@@ -50,8 +50,6 @@ impl std::fmt::Debug for Alert {
 pub enum Wish {
     Read,
     Open(Key, Option<WindowId>),
-    Remove(Key),
-    Clear,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,7 +59,6 @@ pub enum Problem {
     Read,
     Open,
     Remove,
-    Clear,
 }
 
 #[derive(Clone, Debug)]
@@ -69,10 +66,13 @@ pub enum Change {
     Added,
     Removed(u32),
     Answer(u64, Wish, std::result::Result<Vec<Alert>, Problem>),
+    /// Windows was asked to forget these. The second list holds the ones it still has.
+    Dismissed(Vec<Key>, Vec<Key>),
 }
 
 enum News {
     Request(u64, Wish),
+    Dismiss(Vec<Key>),
     Added,
     Removed(u32),
 }
@@ -118,6 +118,10 @@ impl Alerts {
     }
     pub fn ask(&self, visit: u64, wish: Wish) {
         self.courier.tell(News::Request(visit, wish))
+    }
+    /// Names each one, because clearing the whole list would take newer ones along that nobody has seen.
+    pub fn dismiss(&self, keys: Vec<Key>) {
+        self.courier.tell(News::Dismiss(keys))
     }
 }
 
@@ -195,6 +199,14 @@ impl Watch {
         }
         (self.sink)(Event::Alerts(Change::Answer(visit, wish, result)));
     }
+
+    fn dismiss(&mut self, keys: Vec<Key>) {
+        let refused = match self.connect() {
+            Ok(listener) => refused(listener, &keys),
+            Err(_) => keys.clone(),
+        };
+        (self.sink)(Event::Alerts(Change::Dismissed(keys, refused)));
+    }
 }
 
 impl Reader for Watch {
@@ -213,6 +225,7 @@ impl Reader for Watch {
             match n {
                 News::Added => added = true,
                 News::Removed(id) => (self.sink)(Event::Alerts(Change::Removed(id))),
+                News::Dismiss(keys) => self.dismiss(keys),
                 News::Request(visit, wish) => {
                     if wish == Wish::Read {
                         added = false;
@@ -279,7 +292,8 @@ fn read(n: UserNotification) -> Result<Alert> {
     })
 }
 
-fn grouped(mut rows: Vec<Alert>) -> Vec<Alert> {
+/// The newest first, and all of one program together.
+pub fn grouped(mut rows: Vec<Alert>) -> Vec<Alert> {
     rows.sort_by_key(|a| std::cmp::Reverse((a.key.stamp, a.key.id)));
     let mut groups = std::collections::HashMap::new();
     let mut ordered: Vec<Vec<Alert>> = Vec::new();
@@ -302,7 +316,6 @@ trait Source {
     fn list(&self) -> Result<Vec<Alert>>;
     fn launch(&self, key: Key, window: Option<WindowId>) -> Result<()>;
     fn remove(&self, key: Key) -> Result<()>;
-    fn clear(&self) -> Result<()>;
 }
 
 impl Source for Listener {
@@ -328,14 +341,19 @@ impl Source for Listener {
         apps::start_now(&Target::app(&id).into())
     }
     fn remove(&self, expected: Key) -> Result<()> {
-        if key(&self.GetNotification(expected.id)?)? != expected {
-            return Err(windows::Win32::Foundation::E_FAIL.into());
+        // The program may have taken it back already, and a newer one may carry its id.
+        match self.GetNotification(expected.id).and_then(|n| key(&n)) {
+            Ok(found) if found == expected => self.RemoveNotification(expected.id),
+            _ => Ok(()),
         }
-        self.RemoveNotification(expected.id)
     }
-    fn clear(&self) -> Result<()> {
-        self.ClearNotifications()
-    }
+}
+
+fn refused(source: &impl Source, keys: &[Key]) -> Vec<Key> {
+    keys.iter()
+        .copied()
+        .filter(|key| source.remove(*key).is_err())
+        .collect()
 }
 
 fn apply(source: &impl Source, wish: Wish) -> std::result::Result<Vec<Alert>, Problem> {
@@ -345,8 +363,6 @@ fn apply(source: &impl Source, wish: Wish) -> std::result::Result<Vec<Alert>, Pr
             source.launch(key, window).map_err(|_| Problem::Open)?;
             source.remove(key).map_err(|_| Problem::Remove)?
         }
-        Wish::Remove(key) => source.remove(key).map_err(|_| Problem::Remove)?,
-        Wish::Clear => source.clear().map_err(|_| Problem::Clear)?,
     }
     Ok(Vec::new())
 }

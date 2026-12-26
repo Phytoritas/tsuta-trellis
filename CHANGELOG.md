@@ -8,6 +8,7 @@
 - While Tsuta Win replaces the taskbar, the Windows key opens At a glance. Other shortcuts with the Windows key work as before.
 - Click the network or Bluetooth icon on the bar to join Wi-Fi, pair devices and connect headphones.
 - Click the bell to read notifications by app, open the app or clear notifications. Screen sharing hides the messages.
+- Clear one notification, all of an app or everything, as fast as you like. The middle button and Delete clear too. **Undo** takes the last step back for a few seconds.
 - While Tsuta Win replaces the taskbar, Win+N opens the notifications and Win+A opens the connections of the bar. The menu of the leaf turns this off.
 - Click the arrow beside the tray icons to see all of them, and pin the ones you want on the bar. The arrow carries a dot when a hidden icon changed.
 - Tidy the windows of one monitor or of all monitors in one step. Drag a window to another monitor in the same pane.
@@ -32,6 +33,7 @@
 - Shortcuts also work with an on-screen keyboard and with programs that remap keys.
 - Programs that ask Windows whether they may show a notification get an answer again.
 - The sound list shows the icon of a program that plays without a window.
+- Icons of programs have clean edges. Bright broken lines around them are gone.
 
 ## 0.2.0
 

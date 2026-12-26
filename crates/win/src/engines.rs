@@ -1397,6 +1397,12 @@ impl Engine for Engines {
             Command::AlertAccess => self.request_alert_access(state, &mut reply),
             Command::VisitAlerts(open) => self.visit_alerts(state, open, &mut reply),
             Command::Alert(wish) => self.ask_alerts(state, wish, &mut reply),
+            Command::DismissAlerts(keys) => self.dismiss_alerts(state, &keys, &mut reply),
+            Command::RestoreAlerts => self.restore_alerts(state, &mut reply),
+            Command::ForgetAlerts => {
+                self.forget_alerts(state);
+                reply.change(What::Alerts);
+            }
             Command::BluetoothSettings => self.open_address(w!("ms-settings:bluetooth")),
             Command::LocationSettings => self.open_address(w!("ms-settings:privacy-location")),
             Command::WindowsSettings => self.open_address(w!("ms-settings:")),

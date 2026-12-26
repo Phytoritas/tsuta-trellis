@@ -66,7 +66,7 @@ fn a_long_list_scrolls_by_key_and_actions_keep_their_identity() {
     assert!(names.iter().any(|n| n.name.contains("알림 69")));
     shown.key(&state, &mut canvas, Key::Tab, Mods::default());
     shown.key(&state, &mut canvas, Key::Enter, Mods::default());
-    assert!(matches!(shown.orders.commands.pop(),Some(Command::Alert(Wish::Remove(id))) if id.id==69));
+    assert!(matches!(shown.orders.commands.pop(),Some(Command::DismissAlerts(ids)) if ids.len()==1&&ids[0].id==69));
     shown.key(&state, &mut canvas, Key::Home, Mods::default());
     shown.key(&state, &mut canvas, Key::Enter, Mods::default());
     assert!(matches!(shown.orders.commands.pop(),Some(Command::Alert(Wish::Open(id,None))) if id.id==1));
@@ -83,7 +83,97 @@ fn only_a_matched_press_and_release_can_clear_or_dismiss() {
         shown.pointer(&state, &mut canvas, Pointer::Down(a, Button::Left, 1), Mods::default());
         shown.pointer(&state, &mut canvas, Pointer::Up(b, Button::Left), Mods::default());
     }
-    assert!(matches!(shown.orders.commands.as_slice(), [Command::Alert(Wish::Remove(_)), Command::Alert(Wish::Clear)]));
+    let all = state.alerts.rows.len();
+    assert!(matches!(shown.orders.commands.as_slice(), [Command::DismissAlerts(one), Command::DismissAlerts(every)]
+        if one.len() == 1 && every.len() == all));
+}
+
+/// Carries out what was asked for, as the engine does.
+fn settle(shown: &mut Shown, canvas: &mut Canvas, state: &mut State) {
+    for command in std::mem::take(&mut shown.orders.commands) {
+        let changed = match command {
+            Command::DismissAlerts(keys) => state.alerts.dismiss(&keys),
+            Command::RestoreAlerts => state.alerts.restore(),
+            Command::ForgetAlerts => !state.alerts.settle().is_empty(),
+            other => panic!("{other:?}"),
+        };
+        assert!(changed);
+        shown.ask(state, canvas, |p, cx| p.changed(What::Alerts, cx));
+        shown.place(state, canvas);
+    }
+}
+
+fn area(shown: &Shown, state: &State, name: &str) -> Option<Rect> {
+    shown.panel.names(&shown.view(state)).into_iter().find(|n| n.name.contains(name)).map(|n| n.area)
+}
+
+fn click(shown: &mut Shown, canvas: &mut Canvas, state: &mut State, at: Point, button: Button) {
+    shown.pointer(state, canvas, Pointer::Down(at, button, 1), Mods::default());
+    shown.pointer(state, canvas, Pointer::Up(at, button), Mods::default());
+    settle(shown, canvas, state);
+}
+
+#[test]
+fn each_step_that_clears_can_be_taken_back_in_turn() {
+    let _turn = crate::words::speak(Language::Korean);
+    let (mut shown, mut canvas, mut state) = panel();
+    let before: Vec<_> = state.alerts.rows.iter().map(|a| a.key).collect();
+    let first = state.alerts.rows[0].clone();
+    let of_first = state.alerts.rows.iter().filter(|a| a.app == first.app).count();
+    assert!(of_first > 1 && before.len() > of_first + 1);
+    let group = area(&shown, &state, &format!("{} · 이 앱 알림 모두 지우기", first.name)).unwrap().center();
+    click(&mut shown, &mut canvas, &mut state, group, Button::Left);
+    assert!(state.alerts.rows.iter().all(|a| a.app != first.app));
+    assert!(area(&shown, &state, &format!("{} 알림 {of_first}개를 지웠어요", first.name)).is_some());
+    // The middle button clears one of them, and Ctrl+Z takes back the last step only.
+    let next = state.alerts.rows[0].clone();
+    let row = area(&shown, &state, &next.title).unwrap();
+    click(&mut shown, &mut canvas, &mut state, Point { x: row.x + 60., y: row.center().y }, Button::Middle);
+    assert!(state.alerts.rows.iter().all(|a| a.key != next.key));
+    assert!(area(&shown, &state, "알림을 지웠어요").is_some());
+    shown.key(&state, &mut canvas, Key::Letter('Z'), Mods { ctrl: true, ..Mods::default() });
+    settle(&mut shown, &mut canvas, &mut state);
+    assert_eq!(state.alerts.rows.len(), before.len() - of_first);
+    let undo = area(&shown, &state, "되돌리기").unwrap().center();
+    click(&mut shown, &mut canvas, &mut state, undo, Button::Left);
+    assert_eq!(state.alerts.rows.iter().map(|a| a.key).collect::<Vec<_>>(), before);
+    assert!(area(&shown, &state, "되돌리기").is_none());
+}
+
+#[test]
+fn clicks_in_one_place_clear_one_after_another_and_never_an_app_or_the_undo() {
+    let _turn = crate::words::speak(Language::Korean);
+    let (mut shown, mut canvas, mut state) = panel();
+    let count = state.alerts.rows.len();
+    let names = shown.panel.names(&shown.view(&state));
+    let at = names.iter().find(|n| n.name.starts_with("알림 지우기")).unwrap().area.center();
+    for _ in 0..count * 2 {
+        let before = state.alerts.rows.len();
+        click(&mut shown, &mut canvas, &mut state, at, Button::Left);
+        assert!(before - state.alerts.rows.len() <= 1, "{before}");
+    }
+    assert!(state.alerts.rows.len() < count);
+}
+
+#[test]
+fn the_undo_waits_for_the_pointer_and_then_goes() {
+    let _turn = crate::words::speak(Language::Korean);
+    let (mut shown, mut canvas, mut state) = panel();
+    let clear = area(&shown, &state, "모두 지우기").unwrap().center();
+    click(&mut shown, &mut canvas, &mut state, clear, Button::Left);
+    assert!(state.alerts.rows.is_empty() && area(&shown, &state, "알림을 모두 지웠어요.").is_some());
+    let undo = area(&shown, &state, "되돌리기").unwrap().center();
+    shown.pointer(&state, &mut canvas, Pointer::Move(undo), Mods::default());
+    for (seconds, over) in [(3, true), (4, true), (3, false)] {
+        tsuta_ui::layers::pass(Duration::from_secs(seconds));
+        if !over {
+            shown.pointer(&state, &mut canvas, Pointer::Leave, Mods::default());
+        }
+        shown.ask(&state, &mut canvas, |p, cx| p.woke(cx));
+        assert_eq!(shown.orders.commands.is_empty(), over, "{seconds}");
+    }
+    settle(&mut shown, &mut canvas, &mut state);
+    assert!(area(&shown, &state, "되돌리기").is_none() && area(&shown, &state, "알림을 모두 지웠어요.").is_some());
 }
 
 #[test]

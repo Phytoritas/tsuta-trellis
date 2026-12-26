@@ -14,12 +14,19 @@ fn only_undecided_permission_can_still_be_requested() {
 }
 
 struct Fake {
-    calls: RefCell<Vec<Wish>>,
-    fail: Option<Wish>,
+    calls: RefCell<Vec<Call>>,
+    fail: Option<Call>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Call {
+    List,
+    Launch(Key, Option<WindowId>),
+    Remove(Key),
 }
 
 impl Fake {
-    fn record(&self, action: Wish) -> Result<()> {
+    fn record(&self, action: Call) -> Result<()> {
         self.calls.borrow_mut().push(action);
         if self.fail == Some(action) {
             Err(E_FAIL.into())
@@ -30,39 +37,42 @@ impl Fake {
 }
 impl Source for Fake {
     fn list(&self) -> Result<Vec<Alert>> {
-        self.record(Wish::Read)?;
+        self.record(Call::List)?;
         Ok(Vec::new())
     }
     fn launch(&self, key: Key, window: Option<WindowId>) -> Result<()> {
-        self.record(Wish::Open(key, window))
+        self.record(Call::Launch(key, window))
     }
     fn remove(&self, key: Key) -> Result<()> {
-        self.record(Wish::Remove(key))
-    }
-    fn clear(&self) -> Result<()> {
-        self.record(Wish::Clear)
+        self.record(Call::Remove(key))
     }
 }
 
 #[test]
 fn only_a_successful_open_dismisses_and_neither_action_enumerates() {
     let key = Key { id: 1, stamp: 2 };
-    let open = Wish::Open(key, Some(WindowId(3)));
+    let window = Some(WindowId(3));
+    let (open, launch) = (Wish::Open(key, window), Call::Launch(key, window));
     let mut fake = Fake {
         calls: RefCell::default(),
-        fail: Some(open),
+        fail: Some(launch),
     };
     assert_eq!(apply(&fake, open).unwrap_err(), Problem::Open);
-    assert_eq!(fake.calls.take(), [open]);
+    assert_eq!(fake.calls.take(), [launch]);
     fake.fail = None;
     apply(&fake, open).unwrap();
-    assert_eq!(fake.calls.take(), [open, Wish::Remove(key)]);
-    fake.fail = Some(Wish::Clear);
-    assert_eq!(apply(&fake, Wish::Clear).unwrap_err(), Problem::Clear);
-    assert_eq!(fake.calls.take(), [Wish::Clear]);
-    fake.fail = None;
-    apply(&fake, Wish::Clear).unwrap();
-    assert_eq!(fake.calls.take(), [Wish::Clear]);
+    assert_eq!(fake.calls.take(), [launch, Call::Remove(key)]);
+}
+
+#[test]
+fn clearing_names_each_one_and_reports_those_that_stay() {
+    let keys = [1, 2, 3].map(|id| Key { id, stamp: 7 });
+    let fake = Fake {
+        calls: RefCell::default(),
+        fail: Some(Call::Remove(keys[1])),
+    };
+    assert_eq!(refused(&fake, &keys), [keys[1]]);
+    assert_eq!(fake.calls.take(), keys.map(Call::Remove));
 }
 
 #[test]

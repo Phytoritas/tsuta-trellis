@@ -685,6 +685,11 @@ pub enum Command {
     AlertAccess,
     VisitAlerts(bool),
     Alert(tsuta_shell::system::alerts::Wish),
+    DismissAlerts(Vec<tsuta_shell::system::alerts::Key>),
+    /// Takes back the last step that cleared notifications.
+    RestoreAlerts,
+    /// The time to take it back is over.
+    ForgetAlerts,
     NetworkSettings,
     BluetoothSettings,
     LocationSettings,

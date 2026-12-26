@@ -1062,6 +1062,13 @@ impl Engine for Demo {
             Command::Alert(wish) if !state.tidying.sharing => {
                 state.alerts.finish(wish, Ok(Vec::new()), &mut reply);
             }
+            Command::DismissAlerts(keys) if state.alerts.dismiss(&keys) => reply.change(What::Alerts),
+            Command::RestoreAlerts if state.alerts.restore() => reply.change(What::Alerts),
+            Command::ForgetAlerts => {
+                state.alerts.settle();
+                state.alerts.gone.clear();
+                reply.change(What::Alerts);
+            }
             Command::Link(wish) => {
                 demo_link(&mut state.links, wish);
                 reply.change(What::Network);

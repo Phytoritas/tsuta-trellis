@@ -1,5 +1,5 @@
 use super::*;
-use tsuta_shell::system::alerts::{Change, Problem, Wish};
+use tsuta_shell::system::alerts::{Change, Key, Problem, Wish};
 
 /// Parts of Windows sign their notifications with names that no app has. These are the apps they belong to.
 fn shown_as(app: &str) -> &str {
@@ -51,10 +51,36 @@ impl Engines {
     }
 
     pub(super) fn visit_alerts(&self, state: &mut State, open: bool, reply: &mut Reply) {
+        self.forget_alerts(state);
         let inbox = &mut state.alerts;
-        *inbox = crate::alerts::Inbox { visit: inbox.visit.wrapping_add(1), unread: inbox.unread, ..Default::default() };
+        *inbox = crate::alerts::Inbox {
+            visit: inbox.visit.wrapping_add(1),
+            unread: inbox.unread,
+            gone: std::mem::take(&mut inbox.gone),
+            ..Default::default()
+        };
         if open && !state.tidying.sharing {
             self.ask_alerts(state, Wish::Read, reply);
+        }
+    }
+
+    pub(super) fn dismiss_alerts(&self, state: &mut State, keys: &[Key], reply: &mut Reply) {
+        if state.is_open(Screen::Alerts) && !state.tidying.sharing && state.alerts.dismiss(keys) {
+            reply.change(What::Alerts);
+        }
+    }
+
+    pub(super) fn restore_alerts(&self, state: &mut State, reply: &mut Reply) {
+        if state.is_open(Screen::Alerts) && !state.tidying.sharing && state.alerts.restore() {
+            reply.change(What::Alerts);
+        }
+    }
+
+    /// Now Windows forgets what was cleared.
+    pub(super) fn forget_alerts(&self, state: &mut State) {
+        let keys = state.alerts.settle();
+        if let Some(service) = self.shell.alerts().filter(|_| !keys.is_empty()) {
+            service.dismiss(keys);
         }
     }
 
@@ -63,20 +89,20 @@ impl Engines {
             return;
         }
         let inbox = &mut state.alerts;
-        if inbox.pending.is_some() {
-            inbox.again |= wish == Wish::Read;
-            return;
-        }
-        if let Wish::Open(key, _) | Wish::Remove(key) = wish {
-            let Some(row) = inbox.rows.iter().find(|n| n.key == key) else { return };
-            if matches!(wish, Wish::Open(..)) {
-                let window =
-                    state.apps.iter().find(|a| a.key == row.app).and_then(|a| a.windows.iter().find(|w| w.here)).map(|w| w.id);
-                wish = Wish::Open(key, window);
+        match inbox.pending {
+            // A click counts at once. The list is read again if the app does not open.
+            Some(Wish::Read) if matches!(wish, Wish::Open(..)) => inbox.again = true,
+            Some(_) => {
+                inbox.again |= wish == Wish::Read;
+                return;
             }
+            None => {}
         }
-        if wish == Wish::Clear && inbox.rows.is_empty() {
-            return;
+        if let Wish::Open(key, _) = wish {
+            let Some(row) = inbox.rows.iter().find(|n| n.key == key) else { return };
+            let window =
+                state.apps.iter().find(|a| a.key == row.app).and_then(|a| a.windows.iter().find(|w| w.here)).map(|w| w.id);
+            wish = Wish::Open(key, window);
         }
         if let Some(service) = self.shell.alerts() {
             inbox.pending = Some(wish);
@@ -99,13 +125,20 @@ impl Engines {
                 }
             }
             Change::Removed(id) if visible => {
-                state.alerts.rows.retain(|a| a.key.id != id);
+                state.alerts.lost(id);
                 reply.change(What::Alerts);
+            }
+            Change::Dismissed(keys, refused) => {
+                state.alerts.dismissed(&keys, &refused, reply);
+                if visible && !refused.is_empty() {
+                    self.ask_alerts(state, Wish::Read, reply);
+                }
             }
             Change::Answer(visit, wish, result)
                 if visible && visit == state.alerts.visit && state.alerts.pending == Some(wish) =>
             {
                 let inbox = &mut state.alerts;
+                let leaves = matches!(wish, Wish::Open(..)) && result.is_ok();
                 inbox.finish(wish, result, reply);
                 if wish == Wish::Read
                     && let Some(windows) = self.shell.windows()
@@ -123,7 +156,7 @@ impl Engines {
                         });
                     }
                 }
-                if std::mem::take(&mut inbox.again) && !matches!(wish, Wish::Open(..)) {
+                if std::mem::take(&mut inbox.again) && !leaves {
                     self.ask_alerts(state, Wish::Read, reply)
                 }
             }
