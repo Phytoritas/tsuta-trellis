@@ -1,15 +1,26 @@
 //! One worker owns the WLAN handle, radio subscriptions and device watchers.
 //! Only explicit wishes change Windows. Neither secrets nor names go into Debug.
+mod airplane;
 mod bluetooth;
+mod brightness;
+mod sharing;
+mod vpn;
 mod wifi;
 use crate::counts::Woke;
 use crate::courier::{Courier, Reader, Teller};
 use crate::{Event, Sink};
+pub use brightness::{DisplayId, Level};
+pub use sharing::Hotspot;
 use std::{fmt, time::Duration};
+pub use vpn::{Vpn, VpnId, VpnState};
 use windows::core::GUID;
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Links {
+    pub brightness: Vec<Level>,
+    pub airplane: Option<bool>,
+    pub hotspot: Option<Hotspot>,
+    pub vpns: Vec<Vpn>,
     pub wifi: Option<bool>,
     pub bluetooth: Option<bool>,
     pub networks: Vec<Network>,
@@ -70,6 +81,10 @@ pub enum Kind {
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum Target {
+    Airplane,
+    Brightness,
+    Hotspot,
+    Vpn(VpnId),
     Wifi,
     Bluetooth,
     Network(NetworkId),
@@ -85,6 +100,10 @@ pub enum Challenge {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Problem {
+    Brightness,
+    Hotspot,
+    Vpn,
+    VpnSignIn,
     Denied,
     Password,
     Missing,
@@ -102,6 +121,13 @@ pub enum Problem {
 #[derive(Clone)]
 pub enum Wish {
     Open(bool),
+    Airplane(bool),
+    Brightness(Option<DisplayId>, u8),
+    Hotspot(bool),
+    Reveal(bool),
+    Clients,
+    Vpn(VpnId, bool),
+    Settings(Page),
     Wifi(bool),
     Bluetooth(bool),
     Connect(NetworkId, bool, String),
@@ -114,6 +140,13 @@ pub enum Wish {
     Respond(String, Option<String>),
     Unpair(String),
     Timeout(Target),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Night,
+    Display,
+    Energy,
 }
 
 impl fmt::Debug for Wish {
@@ -133,11 +166,13 @@ impl fmt::Debug for Links {
 pub(crate) struct Service(Courier<News>);
 enum News {
     Wish(Wish),
+    Brightness(brightness::Report),
+    Sharing(sharing::Answer),
     Wifi(wifi::Change),
     Bluetooth(bluetooth::Change),
 }
 impl Service {
-    pub(crate) fn start(sink: Sink) -> std::io::Result<Self> {
+    pub(crate) fn start(sink: Sink, radios: std::path::PathBuf) -> std::io::Result<Self> {
         Courier::start(
             "connections",
             move |tell| {
@@ -145,6 +180,10 @@ impl Service {
                 let bt = bluetooth::Bluetooth::new(tell.clone());
                 tell.tell(News::Bluetooth(bluetooth::Change::Radios));
                 Ok(Worker {
+                    tell,
+                    displays: Default::default(),
+                    airplane: airplane::Airplane::new(radios),
+                    sharing: Default::default(),
                     wifi,
                     bt,
                     sink,
@@ -162,6 +201,10 @@ impl Service {
 }
 
 struct Worker {
+    tell: Teller<News>,
+    displays: brightness::Displays,
+    airplane: airplane::Airplane,
+    sharing: sharing::Sharing,
     sink: Sink,
     open: bool,
     state: Links,
@@ -172,7 +215,7 @@ impl Reader for Worker {
     type News = News;
     const KIND: Woke = Woke::Network;
     fn pause(item: &News) -> Duration {
-        if matches!(item, News::Wish(_)) {
+        if matches!(item, News::Wish(_) | News::Brightness(_) | News::Sharing(_)) {
             Duration::ZERO
         } else {
             Duration::from_millis(50)
@@ -193,11 +236,30 @@ impl Reader for Worker {
                     refresh = on;
                     scan = on;
                     self.state.problem = None;
+                    self.sharing.visit(on, &self.tell, &mut self.state);
+                    if on {
+                        self.displays.open(&self.tell, &mut self.state, None);
+                        self.airplane.snapshot(&mut self.state);
+                    }
                     if !on {
                         self.bt.close(&mut self.state);
                         self.state.networks.clear();
                         self.state.location = false;
                     }
+                }
+                News::Brightness(report) => self.displays.heard(report, &mut self.state),
+                News::Sharing(answer) => self.sharing.heard(answer, &mut self.state),
+                News::Wish(Wish::Brightness(id, percent)) => {
+                    self.state.problem = None;
+                    if self.open {
+                        self.displays.set(id, percent.min(100), &mut self.state);
+                    } else if id.is_none() {
+                        self.displays
+                            .open(&self.tell, &mut self.state, Some(percent.min(100)));
+                    }
+                }
+                News::Wish(wish @ (Wish::Clients | Wish::Reveal(_))) if self.open => {
+                    self.sharing.act(wish, &mut self.state);
                 }
                 News::Wish(Wish::Timeout(target)) => {
                     if self.state.waiting.as_ref() == Some(&target) {
@@ -210,6 +272,15 @@ impl Reader for Worker {
                 News::Wish(wish)
                     if self.state.waiting.is_some()
                         && !matches!(wish, Wish::Respond(..) | Wish::Discover(false)) => {}
+                News::Wish(Wish::Airplane(on)) => {
+                    self.airplane.act(on, &mut self.state);
+                    devices = true;
+                    refresh = true;
+                    scan = !on;
+                }
+                News::Wish(wish @ (Wish::Vpn(..) | Wish::Hotspot(_))) if self.open => {
+                    self.sharing.act(wish, &mut self.state);
+                }
                 News::Wish(wish) if self.open => {
                     self.state.problem = None;
                     if matches!(

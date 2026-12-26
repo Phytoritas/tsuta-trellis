@@ -2,6 +2,7 @@
 //! sorting. A press never transfers to the device that moved under the pointer.
 mod layout;
 mod paint;
+mod quick;
 #[cfg(test)]
 mod tests;
 use crate::{
@@ -29,6 +30,11 @@ pub struct Connections {
     expanded: Option<Target>,
     focus: Option<Act>,
     pressed: Option<Act>,
+    monitors: bool,
+    profiles: bool,
+    reveal_for: Option<String>,
+    dragged: Option<u8>,
+    clients: Option<Instant>,
     hover: Option<Act>,
     secret: TextField,
     show: bool,
@@ -36,7 +42,7 @@ pub struct Connections {
     auto: bool,
     scroll: f32,
     follow: bool,
-    jump: bool,
+    bluetooth: bool,
     begun: bool,
     timeout: Option<(Target, Instant)>,
 }
@@ -47,9 +53,6 @@ impl Connections {
     fn close_button(&self) -> Rect {
         Rect::new(self.pane.right() - 37., self.pane.y + 6., 30., 30.)
     }
-    fn settings(&self) -> Rect {
-        Rect::new(self.pane.x + 8., self.pane.bottom() - FOOT + 4., self.pane.w - 16., FOOT - 8.)
-    }
     fn at(&self, r: Rect) -> Rect {
         r.moved(self.pane.x, self.body().y - self.scroll)
     }
@@ -57,13 +60,25 @@ impl Connections {
         if self.close_button().contains(at) {
             return Some(Act::Close);
         }
-        if self.settings().contains(at) {
-            return Some(Act::Settings);
+        for (action, _, _, area) in self.foot() {
+            if area.contains(at) {
+                return Some(action);
+            }
         }
         if !self.body().contains(at) {
             return None;
         }
-        self.layout.items.iter().find(|i| self.at(i.rect).contains(at)).and_then(|i| i.a.clone())
+        self.layout
+            .items
+            .iter()
+            .find(|i| {
+                let rect = self.at(i.rect);
+                match i.a {
+                    Some(Act::Brightness(id)) => quick::track(rect, id).inset(-8., 0.).contains(at),
+                    _ => rect.contains(at),
+                }
+            })
+            .and_then(|i| i.a.clone())
     }
     fn limit(&self) -> f32 {
         (self.layout.y - self.body().h).max(0.)
@@ -111,7 +126,17 @@ impl Connections {
         if s.waiting.is_some()
             && !matches!(
                 act,
-                Act::Close | Act::Settings | Act::Accept | Act::Cancel | Act::Show | Act::Field | Act::Row(_) | Act::Discover
+                Act::Close
+                    | Act::Settings
+                    | Act::Page(_)
+                    | Act::Password
+                    | Act::Monitors
+                    | Act::Accept
+                    | Act::Cancel
+                    | Act::Show
+                    | Act::Field
+                    | Act::Row(_)
+                    | Act::Discover
             )
         {
             return;
@@ -121,17 +146,56 @@ impl Connections {
                 cx.orders.close();
                 return;
             }
-            Act::Settings | Act::Location | Act::System => {
+            Act::Settings | Act::Page(_) | Act::Location | Act::System => {
                 cx.send(match act {
                     Act::Location => Command::LocationSettings,
                     Act::System => Command::NetworkSettings,
+                    Act::Page(page) => Command::Link(Wish::Settings(page)),
                     _ => Command::WindowsSettings,
                 });
                 cx.orders.close();
                 return;
             }
-            Act::Wifi => Some(Wish::Wifi(s.wifi != Some(true))),
-            Act::Bluetooth => Some(Wish::Bluetooth(s.bluetooth != Some(true))),
+            Act::Wifi => {
+                if s.wifi != Some(true) {
+                    self.bluetooth = false;
+                }
+                Some(Wish::Wifi(s.wifi != Some(true)))
+            }
+            Act::Bluetooth => {
+                if s.bluetooth != Some(true) {
+                    self.bluetooth = true;
+                }
+                Some(Wish::Bluetooth(s.bluetooth != Some(true)))
+            }
+            Act::List(bluetooth) => {
+                self.clear();
+                self.bluetooth = bluetooth;
+                self.scroll = 0.;
+                (!bluetooth && s.discovering).then_some(Wish::Discover(false))
+            }
+            Act::Airplane => s.airplane.map(|on| Wish::Airplane(!on)),
+            Act::Hotspot => s.hotspot.as_ref().map(|spot| Wish::Hotspot(!spot.on)),
+            Act::Password => {
+                if self.reveal_for.take().is_none() {
+                    self.reveal_for = s.hotspot.as_ref().map(|spot| spot.name.clone());
+                }
+                Some(Wish::Reveal(self.reveal_for.is_some()))
+            }
+            Act::Profiles => {
+                self.profiles = !self.profiles;
+                None
+            }
+            Act::Vpn(id) => s
+                .vpns
+                .iter()
+                .find(|v| v.id == id && v.state != VpnState::Changing)
+                .map(|v| Wish::Vpn(id, v.state != VpnState::Connected)),
+            Act::Brightness(Some(_)) => None,
+            Act::Monitors | Act::Brightness(None) => {
+                self.monitors = !self.monitors;
+                None
+            }
             Act::Discover => {
                 self.clear();
                 Some(Wish::Discover(!s.discovering))
@@ -205,6 +269,21 @@ impl Connections {
     }
     fn sync(&mut self, cx: &mut Cx) {
         let s = &cx.state.links;
+        if let Some(spot) = s.hotspot.as_ref().filter(|spot| spot.on) {
+            if self.reveal_for.as_ref() != Some(&spot.name)
+                || (matches!(s.problem, Some((Target::Hotspot, _))) && spot.password.is_none())
+            {
+                self.reveal_for = None;
+            }
+            if self.clients.is_none() {
+                let next = cx.now + Duration::from_secs(5);
+                self.clients = Some(next);
+                cx.orders.wake_at(next);
+            }
+        } else {
+            self.clients = None;
+            self.reveal_for = None;
+        }
         if let Some(target) = &s.waiting {
             if self.timeout.as_ref().is_none_or(|(t, _)| t != target) {
                 let end = cx.now + Duration::from_secs(60);
@@ -249,19 +328,16 @@ impl Connections {
     }
 }
 impl Panel for Connections {
-    fn place(&mut self, room: &Room, state: &State, _: &mut Canvas) -> Rect {
+    fn place(&mut self, room: &Room, state: &State, canvas: &mut Canvas) -> Rect {
         let free = room.free();
-        let width = (free.w - 16.).clamp(1., 348.);
-        self.layout = Layout::new(self, state, width);
-        let height = (HEAD + FOOT + self.layout.y).min((free.h - 16.).clamp(1., 660.));
+        let width = (free.w - 16.).clamp(1., 372.);
+        self.layout = Layout::new(self, state, width, canvas);
+        let height = (HEAD + FOOT + self.layout.y).min((free.h - 16.).clamp(1., 620.));
         let mut p = room.beside_bar(width, height, tsuta_ui::desk::BELOW_BAR);
         let right = room.anchor.map_or(free.right() - 8., |a| a.right());
         p.x = (right - width).min(free.right() - width - 8.).max(free.x + 8.);
         let window = parts::around(p);
         self.pane = parts::inner(Rect { x: 0., y: 0., ..window });
-        if self.jump {
-            self.scroll = self.layout.bluetooth;
-        }
         if self.follow {
             self.reveal();
             self.follow = false;
@@ -283,8 +359,11 @@ impl Panel for Connections {
     fn opened(&mut self, cx: &mut Cx) {
         self.clear();
         self.scroll = 0.;
-        self.jump = cx.part == Part::Bluetooth;
-        self.focus = self.jump.then_some(Act::Bluetooth);
+        self.profiles = false;
+        self.monitors = false;
+        self.reveal_for = None;
+        self.bluetooth = cx.part == Part::Bluetooth;
+        self.focus = self.bluetooth.then_some(Act::Bluetooth);
         if !self.begun || cx.stage.all.opacity(cx.now) < 0.001 {
             cx.stage.all.move_to(self.offset(cx), Motion::AT_ONCE);
             cx.stage.all.fade_to(0., Motion::AT_ONCE);
@@ -302,6 +381,8 @@ impl Panel for Connections {
         self.hover = None;
         self.pressed = None;
         self.timeout = None;
+        self.clients = None;
+        self.reveal_for = None;
         cx.send(Command::Link(Wish::Open(false)));
         let leave = Motion::new(130, Curve::LEAVE);
         cx.stage.all.move_to(self.offset(cx), leave);
@@ -314,6 +395,13 @@ impl Panel for Connections {
         }
     }
     fn woke(&mut self, cx: &mut Cx) {
+        if let Some(next) = &mut self.clients {
+            if cx.now >= *next {
+                cx.send(Command::Link(Wish::Clients));
+                *next = cx.now + Duration::from_secs(5);
+            }
+            cx.orders.wake_at(*next);
+        }
         if let Some((t, end)) = &self.timeout {
             if cx.now >= *end {
                 cx.send(Command::Link(Wish::Timeout(t.clone())));
@@ -337,15 +425,13 @@ impl Panel for Connections {
                 names.push(item.name(r));
             }
         }
-        names
-            .push(Named { area: self.settings(), name: either("Windows 설정", "Windows Settings").into(), role: Role::Button });
+        names.extend(self.foot().into_iter().map(|(_, _, name, area)| Named { area, name: name.into(), role: Role::Button }));
         names
     }
     fn pointer(&mut self, ptr: Pointer, _: Mods, cx: &mut Cx) {
         let at = match ptr {
             Pointer::Down(p, ..) | Pointer::Up(p, _) | Pointer::Move(p) => p,
             Pointer::Wheel(_, delta) => {
-                self.jump = false;
                 self.scroll = (self.scroll - 46. * delta).clamp(0., self.limit());
                 self.hover = None;
                 self.pressed = None;
@@ -369,14 +455,18 @@ impl Panel for Connections {
         }
         match ptr {
             Pointer::Down(_, Button::Left, _) => {
-                self.jump = false;
+                self.dragged = None;
                 self.pressed = hit.clone();
                 self.focus = hit;
+                self.drag(at, cx);
                 cx.orders.repaint();
             }
+            Pointer::Move(_) if matches!(self.pressed, Some(Act::Brightness(_))) => self.drag(at, cx),
             Pointer::Up(_, Button::Left) => {
+                self.drag(at, cx);
                 let was = self.pressed.take();
                 if hit == was
+                    && !matches!(hit, Some(Act::Brightness(_)))
                     && let Some(a) = hit
                 {
                     self.activate(a, cx);
@@ -387,7 +477,9 @@ impl Panel for Connections {
         }
     }
     fn key(&mut self, key: Key, m: Mods, cx: &mut Cx) -> bool {
-        self.jump = false;
+        if self.adjust(key, cx) {
+            return true;
+        }
         if self.focus == Some(Act::Field) {
             match key {
                 Key::Enter => {
@@ -403,7 +495,8 @@ impl Panel for Connections {
             }
         }
         let mut order: Vec<_> = self.layout.items.iter().filter_map(|i| i.a.clone()).collect();
-        order.extend([Act::Settings, Act::Close]);
+        order.extend(self.foot().map(|(act, _, _, _)| act));
+        order.push(Act::Close);
         let index = order.iter().position(|a| Some(a) == self.focus.as_ref());
         let last = order.len() - 1;
         let next = match key {

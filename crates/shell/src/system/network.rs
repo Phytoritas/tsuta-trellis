@@ -47,8 +47,12 @@ pub struct Network {
 }
 
 impl Network {
-    pub(crate) fn start(sink: Sink, trouble: Trouble) -> std::io::Result<Network> {
-        let links = super::links::Service::start(sink.clone())?;
+    pub(crate) fn start(
+        sink: Sink,
+        trouble: Trouble,
+        home: &std::path::Path,
+    ) -> std::io::Result<Network> {
+        let links = super::links::Service::start(sink.clone(), home.join("radios.json"))?;
         let courier = Courier::start("network", |teller| Line::new(sink, teller), trouble)?;
         Ok(Network {
             _courier: courier,

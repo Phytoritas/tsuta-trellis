@@ -5,6 +5,7 @@ use crate::settings::ThemeChoice;
 use crate::state::{Command, Part};
 use crate::words::either;
 use tsuta_index::{CommandId, Commands};
+use tsuta_shell::system::links::Wish;
 use tsuta_shell::system::media::MediaWish;
 use tsuta_shell::tidy::Layout;
 use tsuta_ui::icons::Icon;
@@ -58,17 +59,29 @@ pub fn all() -> Vec<Deed> {
         deed("네트워크 설정 열기", "Open the network settings", Icon::Wifi, Command::NetworkSettings),
         deed("소리 설정 열기", "Open the sound settings", Icon::Speaker, Command::SoundSettings),
         deed("Tsuta Win 끝내기", "Quit Tsuta Win", Icon::Power, Command::Quit),
+        deed("비행기 모드 켜기", "Airplane mode on", Icon::Airplane, Command::Link(Wish::Airplane(true))),
+        deed("비행기 모드 끄기", "Airplane mode off", Icon::Airplane, Command::Link(Wish::Airplane(false))),
+        deed("빠른 설정 열기", "Open quick settings", Icon::Gear, open(Screen::Connections, Part::Usual)),
     ]
 }
 
+const BRIGHTNESS: CommandId = CommandId::MAX - 100;
+
 /// The deed with a number the index gave back.
 pub fn deed(id: CommandId) -> Option<Deed> {
+    if let Some(value) = id.checked_sub(BRIGHTNESS) {
+        static NAMES: std::sync::LazyLock<[(String, String); 101]> =
+            std::sync::LazyLock::new(|| std::array::from_fn(|n| (format!("밝기 {n}%"), format!("Brightness {n}%"))));
+        let (korean, english) = &NAMES[value as usize];
+        return Some(Deed { korean, english, icon: Icon::Sun, command: Command::Link(Wish::Brightness(None, value as u8)) });
+    }
     all().into_iter().nth(id as usize)
 }
 
 /// For the reader of the one line, which knows them in both languages.
 pub fn commands() -> Commands {
     let mut commands = Commands::default();
+    commands.add_percent(BRIGHTNESS, &["밝기", "화면 밝기", "brightness", "screen brightness"]);
     for (id, deed) in all().iter().enumerate() {
         commands.add(id as CommandId, &[deed.korean, deed.english]);
     }
@@ -79,6 +92,27 @@ pub fn commands() -> Commands {
 mod tests {
     use super::*;
     use tsuta_index::{Date, Moment, Reader, Reading};
+
+    #[test]
+    fn settings_accept_exact_percentages_in_both_languages() {
+        let _turn = crate::words::speak(trellis_words::Language::Korean);
+        let commands = commands();
+        let now = Moment { date: Date { year: 2026, month: 12, day: 24 }, minute: 1104 };
+        let reader = Reader { now, folder: &|_| None, commands: &commands };
+        for (text, value) in [("밝기 0", 0), ("화면 밝기 37%", 37), ("brightness 60", 60), ("Brightness 100%", 100)] {
+            let line = reader.read(text);
+            assert_eq!(line.reading, Reading::Command, "{text}");
+            let found = deed(line.commands[0].id).unwrap();
+            assert!(matches!(found.command, Command::Link(Wish::Brightness(None, n)) if value == n));
+        }
+        for text in ["brightness 101", "밝기 -5", "brightness 20.5", "60"] {
+            assert!(reader.read(text).commands.iter().all(|c| c.id < BRIGHTNESS));
+        }
+        for (text, value) in [("airplane mode on", true), ("비행기 모드 끄기", false)] {
+            let found = deed(reader.read(text).commands[0].id).unwrap();
+            assert!(matches!(found.command, Command::Link(Wish::Airplane(on)) if value == on));
+        }
+    }
 
     #[test]
     fn the_line_of_the_picture_changes_the_theme() {

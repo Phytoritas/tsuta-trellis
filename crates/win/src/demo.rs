@@ -13,6 +13,7 @@ use crate::weather::{CITIES, DayFacts, Hour, Sky, Weather};
 use crate::words::either;
 use crate::{assets, deeds, when};
 pub use calendars::calendars;
+pub use links::connections;
 use links::demo_link;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -175,6 +176,9 @@ fn alerts(state: &mut State) {
 /// The state of the picture that shows this screen. The dark ones are in the evening.
 pub fn state_of(screen: Option<Screen>, part: Part, dark: bool) -> State {
     let mut state = state(dark);
+    if screen == Some(Screen::Connections) {
+        connections(&mut state, "usual");
+    }
     match (screen, part) {
         (Some(Screen::Switcher), _) => switcher(&mut state, 14, 4),
         (Some(Screen::Drawer), _) => drawer(&mut state),
@@ -921,12 +925,13 @@ pub struct Demo {
     art: Option<PathBuf>,
     photos: HashMap<String, Option<Arc<Picture>>>,
     song: usize,
+    radios: Option<(Option<bool>, Option<bool>)>,
     finder: Option<(Finder, Receiver<Event>, PathBuf)>,
 }
 
 impl Demo {
     pub fn new(art: Option<PathBuf>) -> Demo {
-        Demo { art, photos: HashMap::new(), song: 0, finder: None }
+        Demo { art, photos: HashMap::new(), song: 0, radios: None, finder: None }
     }
 
     fn photo(&mut self, name: &str, ending: &str, size: Option<(u32, u32)>) -> Option<Arc<Picture>> {
@@ -1082,7 +1087,7 @@ impl Engine for Demo {
                 reply.change(What::Alerts);
             }
             Command::Link(wish) => {
-                demo_link(&mut state.links, wish);
+                demo_link(&mut state.links, &mut self.radios, wish);
                 reply.change(What::Network);
             }
             Command::ClearDrawer => {

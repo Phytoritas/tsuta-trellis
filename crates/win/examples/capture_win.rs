@@ -7,6 +7,7 @@
 //!     key:ctrl+a type:text compose:text commit:text wait:300
 //!     screen=calendars [with=ready|asking|connected|trouble] [calendars:kakao]
 //!     screen=sheet part=calendar [with=busy-day|empty-day]
+//!     screen=connections [with=crowded|empty|hotspot|mixed]
 //!     open:sheet,notes toggle:sheet close:sheet theme:dark time:864 run:word,excel say:text share:on
 //!     bar:hover:word sheet:step, for steps only this panel knows
 //!     back:file.jpg for another background, names for the areas of everything that has a name
@@ -137,6 +138,7 @@ fn main() -> Result<()> {
             }
         }
         Some("drawer") => demo::drawer(&mut state),
+        Some(which) if screen == Some(Screen::Connections) => demo::connections(&mut state, which),
         Some(which) if screen == Some(Screen::Calendars) => demo::calendars(&mut state, which),
         Some(which @ ("busy-day" | "empty-day")) if screen == Some(Screen::Sheet) => demo::calendars(&mut state, which),
         Some(which @ ("two" | "three" | "mixed")) if screen == Some(Screen::Tidy) => {
