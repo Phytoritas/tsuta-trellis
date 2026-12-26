@@ -414,6 +414,7 @@ impl Bar {
             Piece::Resume => state.is_open(Screen::Resume),
             Piece::Alerts => state.is_open(Screen::Alerts),
             Piece::Network | Piece::Bluetooth => state.is_open(Screen::Connections),
+            Piece::Processor | Piece::Memory | Piece::Graphics => state.is_open(Screen::Load),
             Piece::Sound => state.is_open(Screen::Sound),
             Piece::Wall => state.is_open(Screen::Walls),
             Piece::Start => state.is_open(Screen::Sheet),
@@ -573,7 +574,9 @@ impl Bar {
             Piece::Network if !state.network.name.is_empty() => state.network.name.clone(),
             Piece::Sound => words::volume(state.sounds.volume, state.sounds.muted),
             Piece::Resume | Piece::Sharing | Piece::Clock | Piece::Typing | Piece::Rest => return None,
-            Piece::Processor | Piece::Memory | Piece::Graphics => return None,
+            Piece::Processor | Piece::Memory | Piece::Graphics => {
+                words::either("실행 중인 프로그램", "Running programs").to_owned()
+            }
             other => self.name(other, state),
         };
         Some(Hint::Words(words))
@@ -625,7 +628,10 @@ impl Bar {
             (Piece::Sound, _) => Command::Toggle(Screen::Sound, Part::Usual),
             (Piece::Clock, _) => sheet(Part::Calendar),
             (Piece::Alerts, _) => Command::Alerts,
-            (Piece::Typing | Piece::Battery | Piece::Processor | Piece::Memory | Piece::Graphics, _) => return,
+            (Piece::Processor, _) => Command::Toggle(Screen::Load, Part::Processor),
+            (Piece::Memory, _) => Command::Toggle(Screen::Load, Part::Memory),
+            (Piece::Graphics, _) => Command::Toggle(Screen::Load, Part::Graphics),
+            (Piece::Typing | Piece::Battery, _) => return,
         };
         cx.send(Command::Hint(None));
         cx.send(command);
@@ -1521,6 +1527,10 @@ mod tests {
         assert!(matches!(&press(at, Button::Right, 1)[..], [Command::Tray(TrayWish::Menu(pressed))] if *pressed == id));
         let arrow = middle(Piece::More);
         assert!(matches!(&press(arrow, Button::Left, 1)[..], [Command::Toggle(Screen::Tray, Part::Usual)]));
+        for (piece, expected) in GAUGES.into_iter().zip([Part::Processor, Part::Memory, Part::Graphics]) {
+            let clicks = press(middle(piece), Button::Left, 1);
+            assert!(matches!(&clicks[..], [Command::Toggle(Screen::Load, part)] if *part == expected));
+        }
         assert!(matches!(&press(Point { x: 600.0, y: 20.0 }, Button::Right, 1)[..], [Command::Menu(_)]));
         assert!(press(Point { x: 600.0, y: 20.0 }, Button::Left, 1).is_empty());
         state.hides_icons = false;

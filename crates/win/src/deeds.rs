@@ -58,6 +58,8 @@ pub fn all() -> Vec<Deed> {
         deed("네트워크 설정 열기", "Open the network settings", Icon::Wifi, Command::NetworkSettings),
         deed("소리 설정 열기", "Open the sound settings", Icon::Speaker, Command::SoundSettings),
         deed("Tsuta Win 끝내기", "Quit Tsuta Win", Icon::Power, Command::Quit),
+        deed("실행 중인 프로그램", "Running programs", Icon::Monitor, open(Screen::Load, Part::Processor)),
+        deed("시작 프로그램", "Startup programs", Icon::Windows, open(Screen::Load, Part::Startup)),
     ]
 }
 

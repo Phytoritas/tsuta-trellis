@@ -7,6 +7,7 @@
 //!     key:ctrl+a type:text compose:text commit:text wait:300
 //!     screen=calendars [with=ready|asking|connected|trouble] [calendars:kakao]
 //!     screen=sheet part=calendar [with=busy-day|empty-day]
+//!     screen=load [part=cpu|ram|gpu|startup] [with=empty|crowded]
 //!     open:sheet,notes toggle:sheet close:sheet theme:dark time:864 run:word,excel say:text share:on
 //!     bar:hover:word sheet:step, for steps only this panel knows
 //!     back:file.jpg for another background, names for the areas of everything that has a name
@@ -131,6 +132,7 @@ fn main() -> Result<()> {
     let mut demo = Demo::new(Some(art));
     let mut state = demo::state_of(screen, part, dark);
     match option("with") {
+        Some(which) if screen == Some(Screen::Load) => demo::programs(&mut state, if which == "empty" { 0 } else { 80 }),
         Some(sizes) if screen == Some(Screen::Switcher) => {
             if let Some((apps, windows)) = sizes.split_once('x') {
                 demo::switcher(&mut state, apps.parse().expect("program count"), windows.parse().expect("window count"));
@@ -185,6 +187,10 @@ fn part_of(name: &str) -> Part {
         "desks" => Part::Desks,
         "day" => Part::Day,
         "bluetooth" => Part::Bluetooth,
+        "cpu" => Part::Processor,
+        "ram" => Part::Memory,
+        "gpu" => Part::Graphics,
+        "startup" => Part::Startup,
         _ => Part::Usual,
     }
 }
