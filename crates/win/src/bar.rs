@@ -39,6 +39,8 @@ pub enum Piece {
     Wall,
     /// Plays or pauses the sounds of the landscape.
     Scenery,
+    /// Changes between light and dark.
+    Theme,
     Start,
     /// By the key of the program.
     App(String),
@@ -597,6 +599,7 @@ impl Bar {
             (Piece::Network, Button::Right) => Command::NetworkSettings,
             (Piece::Sound, Button::Right) => Command::Mute(!cx.state.sounds.muted),
             (Piece::Scenery, Button::Right) => Command::Toggle(Screen::Sound, Part::Usual),
+            (Piece::Theme, Button::Right) => Command::Menu(Menu { items: theme_choices(cx.state) }),
             (Piece::Tray(id), Button::Left) if clicks == 2 => Command::Tray(TrayWish::Double(id.clone())),
             (Piece::Tray(id), Button::Left) => Command::Tray(TrayWish::Press(id.clone())),
             (Piece::Tray(id), Button::Right) => Command::Tray(TrayWish::Menu(id.clone())),
@@ -612,6 +615,7 @@ impl Bar {
             (Piece::Capture, _) => Command::Capture,
             (Piece::Wall, _) => Command::Toggle(Screen::Walls, Part::Usual),
             (Piece::Scenery, _) => Command::PlayScenery(!cx.state.scenery.playing),
+            (Piece::Theme, _) => Command::Theme(if cx.state.dark { ThemeChoice::Light } else { ThemeChoice::Dark }),
             (Piece::Start, _) => start(),
             (Piece::Rest, _) => Command::Menu(self.rest_menu(cx.state)),
             (Piece::Sharing, _) => Command::Share(false),
@@ -671,6 +675,8 @@ impl Bar {
             Piece::Clips => words::clipboard(),
             Piece::Capture => words::capture(),
             Piece::Wall => words::change_wallpaper(),
+            Piece::Theme if state.dark => words::to_light(),
+            Piece::Theme => words::to_dark(),
             Piece::Start => words::start(),
             Piece::Tray(id) => return tray(state, id).map_or(String::new(), |icon| icon.name.clone()),
             Piece::Rest => words::menu(),
@@ -745,6 +751,7 @@ impl Bar {
             Piece::Clips => sign(canvas, Icon::Clipboard, first, SIGN, desk.ink),
             Piece::Capture => sign(canvas, Icon::Capture, first, SIGN, desk.ink),
             Piece::Wall => sign(canvas, Icon::Picture, first, SIGN, desk.ink),
+            Piece::Theme => sign(canvas, Icon::Theme, first, SIGN, desk.ink),
             Piece::Scenery => {
                 let icon = if state.scenery.playing { Icon::Pause } else { Icon::PlayFull };
                 sign(canvas, icon, body.center().x, 14.0, desk.ink);
@@ -1068,7 +1075,7 @@ fn tray<'a>(state: &'a State, id: &str) -> Option<&'a TrayIcon> {
     state.tray.iter().find(|icon| icon.id == id)
 }
 
-/// Weather, music and the four tools. Without a song its place is free.
+/// Weather, music and the tools. Without a song its place is free.
 fn left(canvas: &mut Canvas, state: &State, less: usize) -> Vec<(Piece, Rect)> {
     let weather = match weather_words(state) {
         (Some(degrees), name) => {
@@ -1093,6 +1100,9 @@ fn left(canvas: &mut Canvas, state: &State, less: usize) -> Vec<(Piece, Rect)> {
     // A trial changes nothing of Windows.
     if state.starts.is_some() {
         sizes.extend([(Piece::Wall, SIGN, 4.0), (Piece::Scenery, PLAY, sign - 4.0)]);
+    }
+    if less < 2 {
+        sizes.push((Piece::Theme, SIGN, sign));
     }
     let mut x = EDGE;
     let place = |(piece, width, behind): (Piece, f32, f32)| {
@@ -1245,10 +1255,8 @@ fn app_menu(app: &App) -> Menu {
     Menu { items }
 }
 
-/// What can be chosen about Tsuta Win itself.
-pub fn own_menu(state: &State) -> Menu {
+fn theme_choices(state: &State) -> Vec<Entry> {
     let theme = |name, choice| Entry::new(name, None, Command::Theme(choice)).ticked(state.settings.theme == choice);
-    let share = state.tidying.sharing;
     let mut items = vec![
         theme(words::follow(), ThemeChoice::Follow),
         theme(words::light(), ThemeChoice::Light),
@@ -1258,6 +1266,13 @@ pub fn own_menu(state: &State) -> Menu {
         let colours = state.settings.windows_colours;
         items.push(Entry::new(words::windows_colours(), None, Command::WindowsColours(!colours)).ticked(colours));
     }
+    items
+}
+
+/// What can be chosen about Tsuta Win itself.
+pub fn own_menu(state: &State) -> Menu {
+    let share = state.tidying.sharing;
+    let mut items = theme_choices(state);
     items.extend([
         Entry::new(words::language(), None, Command::Menu(language_menu(state))).apart(),
         Entry::new(words::gauges(), None, Command::Gauges(!state.settings.gauges)).ticked(state.settings.gauges).apart(),

@@ -15,6 +15,7 @@
 - Tidy the windows of one monitor or of all monitors in one step. Drag a window to another monitor in the same pane.
 - Turn on **Use as wallpaper** to show the selected scene on every monitor. Turn it off to restore your previous wallpaper.
 - Change the wallpaper from the bar. Click the picture icon to choose a scene, or turn the wheel over it to go to the next one. The last tile brings back your previous wallpaper.
+- Switch between light and dark with the half-filled circle on the bar. The wallpaper pane shows the same choice at the top, together with **Follow Windows**.
 - A scene brings its sounds along. Play or pause them with the button beside the picture icon, and turn the wheel over it to change their volume. Once you pause them, other scenes stay silent too.
 - Scenery sounds repeat until you pause them. **Fade out after an hour** is still there and now starts off.
 - The scenes are now drawn in 4K.

@@ -1,5 +1,5 @@
-//! The background of the desktop, changed with one press, and its sounds. Beside the landscapes is the one from
-//! before.
+//! The background of the desktop, changed with one press, its sounds and the theme. Beside the landscapes is the one
+//! from before.
 
 use super::Screen;
 use super::sheet::pen;
@@ -8,6 +8,7 @@ use crate::engines::former_wallpaper;
 use crate::panel::*;
 use crate::parts::{self, bold, plain};
 use crate::scenery::{Scene, Scenery};
+use crate::settings::ThemeChoice;
 use crate::state::{Command, Part, State, What};
 use crate::words;
 use std::any::Any;
@@ -26,7 +27,7 @@ const TILE: (f32, f32) = (160.0, 90.0);
 const NAME: f32 = 25.0;
 const GAP: f32 = 12.0;
 const EDGE: f32 = 16.0;
-const HEAD: f32 = 38.0;
+const HEAD: f32 = 50.0;
 const RADIUS: f32 = 7.0;
 /// The row with the sounds.
 const FOOT: f32 = 46.0;
@@ -39,7 +40,13 @@ const STEP: f32 = 5.0;
 const PLAYS: usize = COUNT;
 const VOLUME: usize = COUNT + 1;
 const MIXER: usize = COUNT + 2;
-const STOPS: usize = COUNT + 3;
+/// The first of the themes, which stand at the top.
+const THEMES: usize = COUNT + 3;
+const STOPS: usize = THEMES + 3;
+
+const THEME: f32 = 28.0;
+const CHOICES: [(ThemeChoice, Option<Icon>); 3] =
+    [(ThemeChoice::Light, Some(Icon::Sunny)), (ThemeChoice::Dark, Some(Icon::Moon)), (ThemeChoice::Follow, None)];
 
 /// The pictures of the tiles, from a worker.
 struct Seen([Option<Arc<Picture>>; COUNT]);
@@ -50,6 +57,8 @@ pub struct Walls {
     seen: [Option<Arc<Picture>>; COUNT],
     /// The words of the way to the mixer.
     mixer: f32,
+    /// How wide each theme is.
+    themes: [f32; 3],
     hot: Option<usize>,
     down: Option<usize>,
 }
@@ -94,6 +103,14 @@ fn name(index: usize) -> &'static str {
     Scene::ALL.get(index).map_or_else(words::former_wallpaper, |scene| scene.name())
 }
 
+fn theme_word(choice: ThemeChoice) -> &'static str {
+    match choice {
+        ThemeChoice::Light => words::light_short(),
+        ThemeChoice::Dark => words::dark_short(),
+        ThemeChoice::Follow => words::follow_short(),
+    }
+}
+
 impl Walls {
     fn tile(&self, index: usize) -> Rect {
         let (column, row) = ((index % ACROSS) as f32, (index / ACROSS) as f32);
@@ -111,6 +128,11 @@ impl Walls {
         Rect::new(self.pane.x + EDGE, self.pane.bottom() - FOOT, self.pane.w - EDGE * 2.0, FOOT)
     }
 
+    fn theme(&self, index: usize) -> Rect {
+        let after: f32 = self.themes[index..].iter().sum();
+        Rect::new(self.pane.right() - EDGE - 2.0 - after, self.pane.y + 11.0, self.themes[index], THEME)
+    }
+
     fn area(&self, stop: usize) -> Rect {
         let foot = self.foot();
         let mixer = Rect::new(foot.right() - self.mixer - 20.0, foot.y + 8.0, self.mixer + 20.0, FOOT - 16.0);
@@ -119,13 +141,18 @@ impl Walls {
             PLAYS => Rect::new(foot.x, foot.center().y - PLAY / 2.0, PLAY, PLAY),
             VOLUME => Rect::new(from, foot.y, mixer.x - 18.0 - from, FOOT),
             MIXER => mixer,
+            theme if theme >= THEMES => self.theme(theme - THEMES),
             tile => self.whole(tile),
         }
     }
 
     fn at(&self, at: Point) -> Option<usize> {
         (0..STOPS).find(|stop| {
-            let room = if *stop < COUNT { (GAP / 2.0, 2.0) } else { (6.0, 0.0) };
+            let room = match *stop {
+                ..COUNT => (GAP / 2.0, 2.0),
+                THEMES.. => (0.0, 3.0),
+                _ => (6.0, 0.0),
+            };
             self.area(*stop).inset(-room.0, -room.1).contains(at)
         })
     }
@@ -135,6 +162,12 @@ impl Walls {
             PLAYS => cx.send(Command::PlayScenery(!cx.state.scenery.playing)),
             VOLUME => {}
             MIXER => cx.send(Command::Open(Screen::Sound, Part::Usual)),
+            theme if theme >= THEMES => {
+                let choice = CHOICES[theme - THEMES].0;
+                if choice != cx.state.settings.theme {
+                    cx.send(Command::Theme(choice));
+                }
+            }
             tile => choose(tile, cx.state).into_iter().for_each(|command| cx.send(command)),
         }
     }
@@ -144,6 +177,32 @@ impl Walls {
         let volume = ((at.x - track.x) / track.w * 100.0).round().clamp(0.0, 100.0) as u8;
         if volume != cx.state.scenery.volume {
             cx.send(Command::SceneryVolume(volume));
+        }
+    }
+
+    fn paint_themes(&self, canvas: &mut Canvas, view: &View) {
+        let desk = view.desk;
+        let whole = Rect { w: self.themes.iter().sum(), ..self.theme(0) }.inset(-2.0, -2.0);
+        canvas.round(whole, ROW_RADIUS + 1.0, desk.fill);
+        canvas.outline(whole, ROW_RADIUS + 1.0, 0.8, desk.line);
+        for (index, (choice, icon)) in CHOICES.into_iter().enumerate() {
+            let (area, stop) = (self.theme(index), THEMES + index);
+            let on = view.state.settings.theme == choice;
+            if on {
+                canvas.round(area, ROW_RADIUS - 1.0, desk.chosen);
+            }
+            if !on || self.down == Some(stop) {
+                parts::touch(canvas, area, ROW_RADIUS - 1.0, self.hot == Some(stop), self.down == Some(stop), view);
+            } else if self.hot == Some(stop) {
+                canvas.outline(area.inset(-1.0, -1.0), ROW_RADIUS, 1.5, desk.accent);
+            }
+            let ink = if on { desk.chosen_ink } else { desk.ink };
+            let mut line = Rect { x: area.x + 11.0, w: area.w - 20.0, ..area };
+            if let Some(icon) = icon {
+                parts::sign(canvas, icon, Rect::new(line.x, area.center().y - 7.5, 15.0, 15.0), ink);
+                (line.x, line.w) = (line.x + 20.0, line.w - 20.0);
+            }
+            canvas.text(theme_word(choice), line, bold(12.5), ink);
         }
     }
 
@@ -168,6 +227,10 @@ impl Walls {
 impl Panel for Walls {
     fn place(&mut self, room: &Room, _: &State, canvas: &mut Canvas) -> Rect {
         self.mixer = canvas.width(words::mix_sounds(), bold(12.5));
+        self.themes = CHOICES.map(|(choice, icon)| {
+            let sign = if icon.is_some() { 20.0 } else { 0.0 };
+            (canvas.width(theme_word(choice), bold(12.5)) + sign + 23.0).ceil()
+        });
         let across = ACROSS as f32;
         let rows = COUNT.div_ceil(ACROSS) as f32;
         let width = EDGE * 2.0 + TILE.0 * across + GAP * (across - 1.0);
@@ -221,8 +284,9 @@ impl Panel for Walls {
     fn paint(&mut self, canvas: &mut Canvas, _: Rect, view: &View) {
         parts::floating(canvas, view);
         let (desk, dark) = (view.desk, view.state.dark);
-        let head = Rect::new(self.pane.x + EDGE, self.pane.y + 2.0, self.pane.w - EDGE * 2.0, HEAD - 4.0);
-        canvas.text(words::change_wallpaper(), head, bold(12.5), desk.ink_soft);
+        let head = Rect::new(self.pane.x + EDGE, self.pane.y + 11.0, self.theme(0).x - self.pane.x - EDGE - 12.0, THEME);
+        canvas.text(words::change_wallpaper(), head, bold(13.5), desk.ink);
+        self.paint_themes(canvas, view);
         let chosen = chosen(view.state);
         for index in 0..COUNT {
             let tile = self.tile(index);
@@ -282,6 +346,7 @@ impl Panel for Walls {
     fn key(&mut self, key: Key, mods: Mods, cx: &mut Cx) -> bool {
         let from = self.hot.unwrap_or_else(|| chosen(cx.state));
         let step = |by: usize| (from + by) % STOPS;
+        let theme = THEMES + CHOICES.iter().position(|choice| choice.0 == cx.state.settings.theme).unwrap_or(0);
         let to = match key {
             Key::Left | Key::Right if from == VOLUME => {
                 let steps = if key == Key::Right { 1.0 } else { -1.0 };
@@ -291,11 +356,13 @@ impl Panel for Walls {
             Key::Tab if mods.shift => step(STOPS - 1),
             Key::Right | Key::Tab => step(1),
             Key::Left => step(STOPS - 1),
+            Key::Down if from >= THEMES => 0,
             Key::Down if from + ACROSS < COUNT => from + ACROSS,
             Key::Down if from < COUNT => PLAYS,
             Key::Down => from,
+            Key::Up if from >= THEMES => from,
             Key::Up if from >= COUNT => COUNT - ACROSS,
-            Key::Up => from.checked_sub(ACROSS).unwrap_or(from),
+            Key::Up => from.checked_sub(ACROSS).unwrap_or(theme),
             Key::Home => 0,
             Key::End => COUNT - 1,
             Key::Enter | Key::Space => {
@@ -317,6 +384,15 @@ impl Panel for Walls {
                 PLAYS => (words::play_or_pause(&scenery.name(), scenery.playing), Role::Button),
                 VOLUME => (scenery.name(), Role::Slider(f32::from(scenery.volume) / 100.0)),
                 MIXER => (words::mix_sounds().to_owned(), Role::Button),
+                theme if theme >= THEMES => {
+                    let choice = CHOICES[theme - THEMES].0;
+                    let name = match choice {
+                        ThemeChoice::Light => words::light(),
+                        ThemeChoice::Dark => words::dark(),
+                        ThemeChoice::Follow => words::follow(),
+                    };
+                    (name.to_owned(), Role::Entry(choice == view.state.settings.theme))
+                }
                 tile => (name(tile).to_owned(), Role::Entry(tile == chosen)),
             };
             Named { area: self.area(stop), name, role }
@@ -366,6 +442,10 @@ mod tests {
             (4, vec!["Scene(Alley)", "Wallpaper(true)"], true),
             (VOLUME, vec!["SceneryVolume(50)"], true),
             (MIXER, vec!["Open(Sound, Usual)"], true),
+            (THEMES + 1, vec!["Theme(Dark)"], true),
+            (THEMES + 1, vec![], true),
+            (THEMES, vec!["Theme(Light)"], true),
+            (THEMES + 2, vec!["Theme(Follow)"], true),
         ] {
             let at = places[index].area.center();
             shown.pointer(&state, &mut canvas, Pointer::Down(at, Button::Left, 1), Mods::default());

@@ -54,6 +54,8 @@ pub enum Icon {
     Refresh,
     Sun,
     Moon,
+    /// Half light and half dark.
+    Theme,
     Copy,
     Scissors,
     Paste,
@@ -229,6 +231,7 @@ pub fn shape(icon: Icon) -> (&'static str, bool) {
             "M9.5 8.5 H17.5 A1.5 1.5 0 0 1 19 10 V18.5 A1.5 1.5 0 0 1 17.5 20 H9.5 A1.5 1.5 0 0 1 8 18.5 V10 A1.5 1.5 0 0 1 9.5 8.5 Z M8 15.5 H6.5 A1.5 1.5 0 0 1 5 14 V5.5 A1.5 1.5 0 0 1 6.5 4 H14 A1.5 1.5 0 0 1 15.5 5.5 V8.4",
             false,
         ),
+        Theme => ("M12 3.6 A8.4 8.4 0 1 1 12 20.4 A8.4 8.4 0 1 1 12 3.6 Z M12 5.4 A6.6 6.6 0 0 0 12 18.6 Z", true),
         Scissors => (
             "M6.8 14.6 A2.4 2.4 0 1 1 6.8 19.4 A2.4 2.4 0 1 1 6.8 14.6 M17.2 14.6 A2.4 2.4 0 1 1 17.2 19.4 A2.4 2.4 0 1 1 17.2 14.6 M8 15 L15.6 4.4 M16 15 L8.4 4.4",
             false,

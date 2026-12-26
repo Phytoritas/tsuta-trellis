@@ -103,6 +103,11 @@ words! {
     light: "밝은 테마", "Light theme";
     dark: "어두운 테마", "Dark theme";
     follow: "Windows 테마 따르기", "Follow the theme of Windows";
+    to_light: "밝은 테마로 바꾸기", "Switch to the light theme";
+    to_dark: "어두운 테마로 바꾸기", "Switch to the dark theme";
+    light_short: "밝게", "Light";
+    dark_short: "어둡게", "Dark";
+    follow_short: "Windows 따르기", "Follow Windows";
     gauges: "CPU, RAM, GPU 보기", "Show CPU, RAM and GPU";
     share: "화면 공유 모드", "Screen sharing mode";
     language: "언어", "Language";

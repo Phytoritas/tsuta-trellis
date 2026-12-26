@@ -44,6 +44,7 @@ Install both programs for your account without administrator rights. Windows Exp
 | Full sheet | Click the leaf. Pin a clip, paste an earlier one, set a due time or jot down a memo. |
 | Scenery sounds | Click the speaker and mix birds, waves and a passing tram on the hill. [Listen to all five places](https://phytoritas.github.io/tsuta-win/#listen) |
 | Wallpaper | Click the picture icon on the bar to put one of the five places on every monitor. Its sounds come along, and the button beside the icon plays or pauses them. The last tile brings back your previous wallpaper. |
+| Light and dark | Click the half-filled circle on the bar to switch the theme. The wallpaper pane has the same choice at the top and can follow Windows. |
 | Switch windows | Hold <kbd>Alt</kbd> and press <kbd>Tab</kbd>. The windows stand together by app, with live previews and the monitor each one is on. |
 | Find in one line | Press <kbd>Alt</kbd>+<kbd>Space</kbd> to search for a file, launch an app, calculate a result or add an appointment. |
 | Pick up work | Save the current desk with a note and reopen its folders and windows later. An optional record helps you retrace the day. |
