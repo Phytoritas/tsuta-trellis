@@ -2,6 +2,43 @@ use super::*;
 use tsuta_shell::system::alerts::{Change, Problem, Wish};
 
 impl Engines {
+    pub(super) fn request_alert_access(&self, state: &mut State, reply: &mut Reply) {
+        if !state.is_open(Screen::Alerts) || state.tidying.sharing || state.alerts.pending.is_some() {
+            return;
+        }
+        let inbox = &mut state.alerts;
+        match inbox.problem {
+            Some(Problem::Unspecified) => {
+                let visit = inbox.visit;
+                let post = self.post.clone();
+                let requested = tsuta_shell::system::alerts::request_access(move |status| {
+                    post.put(News::AlertAccess(visit, status));
+                });
+                if requested.is_ok() {
+                    inbox.pending = Some(Wish::Read);
+                    inbox.problem = None;
+                } else {
+                    inbox.problem = Some(Problem::Access);
+                }
+                reply.change(What::Alerts);
+            }
+            Some(Problem::Access) => self.open_address(w!("ms-settings:privacy-notifications")),
+            _ => {}
+        }
+    }
+
+    pub(super) fn alert_access_answer(&self, state: &mut State, visit: u64, status: Result<(), Problem>, reply: &mut Reply) {
+        if !state.is_open(Screen::Alerts) || state.tidying.sharing || state.alerts.visit != visit {
+            return;
+        }
+        state.alerts.pending = None;
+        state.alerts.again = false;
+        match status {
+            Ok(()) => self.ask_alerts(state, Wish::Read, reply),
+            Err(problem) => state.alerts.finish(Wish::Read, Err(problem), reply),
+        }
+    }
+
     pub(super) fn visit_alerts(&self, state: &mut State, open: bool, reply: &mut Reply) {
         let inbox = &mut state.alerts;
         *inbox = crate::alerts::Inbox { visit: inbox.visit.wrapping_add(1), unread: inbox.unread, ..Default::default() };

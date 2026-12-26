@@ -56,6 +56,7 @@ pub enum Wish {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Problem {
+    Unspecified,
     Access,
     Read,
     Open,
@@ -78,6 +79,23 @@ enum News {
 
 pub struct Alerts {
     courier: Courier<News>,
+}
+
+fn permission(status: Result<Access>) -> std::result::Result<(), Problem> {
+    match status {
+        Ok(Access::Allowed) => Ok(()),
+        Ok(Access::Unspecified) => Err(Problem::Unspecified),
+        _ => Err(Problem::Access),
+    }
+}
+
+/// Windows must start the consent prompt on the UI thread. Never block it waiting for the answer.
+pub fn request_access(
+    done: impl FnOnce(std::result::Result<(), Problem>) + Send + 'static,
+) -> Result<()> {
+    Listener::Current()?
+        .RequestAccessAsync()?
+        .when(move |status| done(permission(status)))
 }
 
 impl Alerts {
@@ -129,9 +147,9 @@ impl Watch {
             Some(sub) => sub.listener.clone(),
             None => Listener::Current().map_err(|_| Problem::Access)?,
         };
-        if listener.GetAccessStatus().ok() != Some(Access::Allowed) {
+        if let Err(problem) = permission(listener.GetAccessStatus()) {
             self.subscription = None;
-            return Err(Problem::Access);
+            return Err(problem);
         }
         let sub = self.subscription.get_or_insert_with(|| {
             let own = self.teller.clone();
@@ -171,8 +189,8 @@ impl Watch {
         let mut result = self.connect().and_then(|listener| apply(listener, wish));
         if let Err(Problem::Read) = result {
             self.subscription = None;
-            if self.connect().is_err() {
-                result = Err(Problem::Access)
+            if let Err(problem) = self.connect() {
+                result = Err(problem)
             }
         }
         (self.sink)(Event::Alerts(Change::Answer(visit, wish, result)));

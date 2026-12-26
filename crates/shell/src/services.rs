@@ -97,6 +97,7 @@ pub struct Shell {
     sink: Sink,
     options: Options,
     keys: Option<Keys>,
+    notification_shortcuts: bool,
     bars: Option<Bars>,
     windows: Option<Windows>,
     media: Option<Media>,
@@ -127,6 +128,7 @@ impl Shell {
             home: home.to_owned(),
             options,
             keys: None,
+            notification_shortcuts: false,
             bars: None,
             windows: None,
             media: None,
@@ -166,6 +168,7 @@ impl Shell {
                 if !cfg!(test) && std::env::var_os("TSUTA_HOME").is_none() {
                     self.keys = Some(Keys::start(
                         self.options.bars.mode,
+                        self.notification_shortcuts,
                         self.trellis.clone(),
                         sink,
                         trouble,
@@ -273,6 +276,13 @@ impl Shell {
         self.options.bars.mode = mode;
         if let Some(keys) = &self.keys {
             keys.set_mode(mode);
+        }
+    }
+
+    pub fn use_notification_shortcuts(&mut self, on: bool) {
+        self.notification_shortcuts = on;
+        if let Some(keys) = &self.keys {
+            keys.set_panels(on);
         }
     }
 

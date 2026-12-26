@@ -2,6 +2,17 @@ use super::*;
 use std::cell::RefCell;
 use windows::Win32::Foundation::E_FAIL;
 
+#[test]
+fn only_undecided_permission_can_still_be_requested() {
+    assert_eq!(
+        permission(Ok(Access::Unspecified)),
+        Err(Problem::Unspecified)
+    );
+    assert_eq!(permission(Ok(Access::Allowed)), Ok(()));
+    assert_eq!(permission(Ok(Access::Denied)), Err(Problem::Access));
+    assert_eq!(permission(Err(E_FAIL.into())), Err(Problem::Access));
+}
+
 struct Fake {
     calls: RefCell<Vec<Wish>>,
     fail: Option<Wish>,

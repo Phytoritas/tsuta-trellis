@@ -87,6 +87,7 @@ enum News {
     Files(FilesEvent),
     Weather(Option<Forecast>),
     AlertIcon(u64, String, Option<Arc<Picture>>),
+    AlertAccess(u64, Result<(), tsuta_shell::system::alerts::Problem>),
     Look {
         key: String,
         look: Seen,
@@ -741,6 +742,15 @@ impl Engines {
                     reply.commands.push(crate::bar::start());
                 }
             }
+            Event::Notifications | Event::QuickSettings => {
+                if state.settings.instead && state.settings.notification_shortcuts {
+                    reply.commands.push(if matches!(event, Event::Notifications) {
+                        Command::Alerts
+                    } else {
+                        Command::Toggle(Screen::Connections, Part::Usual)
+                    });
+                }
+            }
             Event::Bars(BarChange::TaskbarStays) => {
                 state.settings.instead = false;
                 self.shell.use_start(Mode::Beside);
@@ -913,6 +923,7 @@ impl Engines {
                 self.see_weather(state);
                 reply.change(What::Weather);
             }
+            News::AlertAccess(visit, status) => self.alert_access_answer(state, visit, status, reply),
             News::AlertIcon(visit, app, icon) => {
                 if visit == state.alerts.visit
                     && let Some(icon) = icon
@@ -1059,6 +1070,7 @@ impl Engine for Engines {
         }
         SERVICES.into_iter().for_each(|service| self.shell.start(service));
         if self.keeps_room && self.keys {
+            self.shell.use_notification_shortcuts(state.settings.notification_shortcuts);
             self.shell.start(Service::Keys);
         }
         self.start_colours(state);
@@ -1308,7 +1320,7 @@ impl Engine for Engines {
             Command::Tray(wish) => self.look_at_tray(wish),
             Command::Capture => self.open_address(w!("ms-screenclip:")),
             Command::AlertSettings => self.open_address(w!("ms-settings:notifications")),
-            Command::AlertAccess => self.open_address(w!("ms-settings:privacy-notifications")),
+            Command::AlertAccess => self.request_alert_access(state, &mut reply),
             Command::VisitAlerts(open) => self.visit_alerts(state, open, &mut reply),
             Command::Alert(wish) => self.ask_alerts(state, wish, &mut reply),
             Command::BluetoothSettings => self.open_address(w!("ms-settings:bluetooth")),
@@ -1336,6 +1348,7 @@ impl Engine for Engines {
                     self.shell.use_start(mode);
                 }
             }
+            Command::NotificationShortcuts(on) => self.shell.use_notification_shortcuts(on),
             Command::Welcomed { starts, instead, wallpaper, windows_colours, folders } => {
                 state.settings.welcomed = true;
                 reply.change(What::Settings);
@@ -1603,6 +1616,32 @@ mod tests {
     }
 
     #[test]
+    fn a_permission_answer_retries_only_the_visit_that_asked() {
+        let _turn = crate::words::speak(trellis_words::Language::Korean);
+        use tsuta_shell::system::alerts::{Problem, Wish};
+        let (mut engines, mut state, home) = quiet();
+        let mut reply = Reply::default();
+        state.open.push(Screen::Alerts);
+        state.alerts.visit = 2;
+        state.alerts.pending = Some(Wish::Read);
+        engines.other_news(&mut state, News::AlertAccess(1, Ok(())), &mut reply);
+        state.tidying.sharing = true;
+        engines.other_news(&mut state, News::AlertAccess(2, Ok(())), &mut reply);
+        assert_eq!(state.alerts.pending, Some(Wish::Read));
+        assert!(reply.changed.is_empty());
+        state.tidying.sharing = false;
+        engines.other_news(&mut state, News::AlertAccess(2, Err(Problem::Access)), &mut reply);
+        assert_eq!(state.alerts.problem, Some(Problem::Access));
+        state.alerts.pending = Some(Wish::Read);
+        engines.other_news(&mut state, News::AlertAccess(2, Ok(())), &mut reply);
+        // This test starts no services, so a fresh read reports the missing listener.
+        assert_eq!(state.alerts.problem, Some(Problem::Read));
+        assert!(state.alerts.pending.is_none());
+        drop(engines);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
     fn only_a_replaced_taskbar_gives_start_to_the_windows_key() {
         let _turn = crate::words::speak(trellis_words::Language::Korean);
         let (mut engines, mut state, home) = quiet();
@@ -1615,6 +1654,28 @@ mod tests {
         reply.commands.clear();
         engines.shell_news(&mut state, Event::Start, &mut reply);
         assert!(reply.commands.is_empty());
+        drop(engines);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn notification_shortcuts_follow_the_switch_and_require_a_replaced_taskbar() {
+        let _turn = crate::words::speak(trellis_words::Language::Korean);
+        let (mut engines, mut state, home) = quiet();
+        for instead in [true, false] {
+            engines.carry_out(&mut state, Command::Instead(instead));
+            for on in [false, true] {
+                engines.carry_out(&mut state, Command::NotificationShortcuts(on));
+                let mut reply = Reply::default();
+                engines.shell_news(&mut state, Event::Notifications, &mut reply);
+                engines.shell_news(&mut state, Event::QuickSettings, &mut reply);
+                if instead && on {
+                    assert!(matches!(&reply.commands[..], [Command::Alerts, Command::Toggle(Screen::Connections, Part::Usual)]));
+                } else {
+                    assert!(reply.commands.is_empty());
+                }
+            }
+        }
         drop(engines);
         std::fs::remove_dir_all(home).unwrap();
     }

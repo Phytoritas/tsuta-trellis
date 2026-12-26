@@ -116,6 +116,7 @@ words! {
     wallpaper_failed: "배경화면을 바꾸지 못했어요", "Couldn’t change the wallpaper";
     wallpaper_trial: "시험 실행 중에는 배경화면을 바꿀 수 없어요", "Wallpaper is unavailable in a trial";
     instead: "Windows 작업 표시줄 대신 쓰기", "Replace the Windows taskbar";
+    notification_shortcuts: "Win+N으로 알림, Win+A로 연결 열기", "Use Win+N for notifications and Win+A for connections";
     no_weather: "날씨 끄기", "Turn weather off";
     weather_source: "날씨 자료 Open-Meteo.com", "Weather data by Open-Meteo.com";
     quit: "Tsuta Win 끝내기", "Quit Tsuta Win";

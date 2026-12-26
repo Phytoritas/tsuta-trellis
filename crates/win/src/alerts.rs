@@ -45,7 +45,7 @@ impl Inbox {
                     }
                 }
             },
-            Err(Problem::Access | Problem::Read) => {
+            Err(Problem::Unspecified | Problem::Access | Problem::Read) => {
                 self.rows.clear();
                 self.icons.clear();
             }

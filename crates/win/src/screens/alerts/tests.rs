@@ -102,6 +102,20 @@ fn missing_access_offers_settings_and_never_a_destructive_action() {
 }
 
 #[test]
+fn a_first_visit_offers_to_request_permission() {
+    let _turn = crate::words::speak(Language::Korean);
+    let (mut shown, mut canvas, mut state) = panel();
+    state.alerts.rows.clear();
+    state.alerts.problem = Some(Problem::Unspecified);
+    shown.place(&state, &mut canvas);
+    let names = shown.panel.names(&shown.view(&state));
+    let request = names.iter().find(|n| n.name == "권한 요청").unwrap().area.center();
+    shown.pointer(&state, &mut canvas, Pointer::Down(request, Button::Left, 1), Mods::default());
+    shown.pointer(&state, &mut canvas, Pointer::Up(request, Button::Left), Mods::default());
+    assert!(matches!(shown.orders.commands.as_slice(), [Command::AlertAccess]));
+}
+
+#[test]
 fn the_bell_keeps_its_monitor_anchor_and_right_click_opens_settings() {
     let _turn = crate::words::speak(Language::Korean);
     let (test, mut canvas, mut state) = panel();

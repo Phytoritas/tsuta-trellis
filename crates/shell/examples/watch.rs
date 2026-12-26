@@ -99,6 +99,8 @@ fn main() {
 fn kind(event: &Event) -> String {
     let kind = match event {
         Event::Start => "Start",
+        Event::Notifications => "Win+N",
+        Event::QuickSettings => "Win+A",
         Event::Refused { service, error } => {
             return format!("{service:?} refused {:08x}", error.code().0);
         }

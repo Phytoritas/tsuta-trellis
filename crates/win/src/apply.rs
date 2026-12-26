@@ -84,6 +84,10 @@ impl State {
                 self.settings.instead = *on;
                 return Some(What::Settings);
             }
+            Command::NotificationShortcuts(on) => {
+                self.settings.notification_shortcuts = *on;
+                return Some(What::Settings);
+            }
             Command::Speak(code) => {
                 let known = code.as_deref().and_then(Language::from_code);
                 known.unwrap_or_else(Language::windows).select();
