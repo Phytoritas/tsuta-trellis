@@ -66,6 +66,7 @@ const LAST_WRITE: Duration = Duration::from_secs(3);
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Wish {
     pub place: Option<String>,
+    pub selected: Vec<PathBuf>,
     /// The preview of a file begins here.
     pub line: Option<u32>,
     /// Trellis only gets ready, beside the clock.
@@ -142,7 +143,9 @@ pub fn run(wish: Wish) -> Result<()> {
     app.settings.beginning = usual;
     app.resident = is_first && !alone;
     let hidden = wish.hidden && app.resident;
-    if let Some(place) = &wish.place {
+    if !wish.selected.is_empty() {
+        app.select_files(wish.selected);
+    } else if let Some(place) = &wish.place {
         app.open_at(place, wish.line);
     }
     let area = first_area(USUAL, None);
@@ -435,6 +438,12 @@ fn send_over(what: usize, text: &str) -> bool {
 impl Wish {
     /// As one text for the window that is there already. No path has a line break in it.
     fn write(&self) -> String {
+        if !self.selected.is_empty() {
+            return format!(
+                "--select\n{}",
+                self.selected.iter().map(|path| path.to_string_lossy()).collect::<Vec<_>>().join("\n")
+            );
+        }
         if self.new_tab && self.place.is_none() {
             return "--new-tab".to_owned();
         }
@@ -443,6 +452,10 @@ impl Wish {
     }
 
     fn read(text: &str) -> Wish {
+        if let Some(paths) = text.strip_prefix("--select\n") {
+            let selected = paths.lines().map(PathBuf::from).filter(|path| path.is_absolute()).collect();
+            return Wish { selected, ..Wish::default() };
+        }
         if text == "--new-tab" {
             return Wish { new_tab: true, ..Wish::default() };
         }
@@ -453,6 +466,8 @@ impl Wish {
 
 #[test]
 fn a_wish_reaches_the_open_window_whole() {
+    let selected = Wish { selected: vec![r"C:\Test\한 곳".into(), r"C:\Test\a.txt".into()], ..Wish::default() };
+    assert_eq!(Wish::read(&selected.write()), selected);
     let new_tab = Wish { new_tab: true, ..Wish::default() };
     assert_eq!(Wish::read(&new_tab.write()), new_tab);
     for (place, line) in [(Some("C:\\가 나\\1.rs"), Some(42)), (Some("C:\\"), None), (None, None)] {
@@ -751,7 +766,9 @@ impl Window {
                     false => unsafe { std::slice::from_raw_parts(data.lpData.cast(), data.cbData as usize / 2) },
                 };
                 let wish = Wish::read(&String::from_utf16_lossy(letters));
-                if let Some(place) = wish.place {
+                if !wish.selected.is_empty() {
+                    self.with(|state| state.app.select_files(wish.selected));
+                } else if let Some(place) = wish.place {
                     self.with(|state| state.app.open_at(&place, wish.line));
                 } else if wish.new_tab {
                     self.with(|state| state.app.run(Command::NewTab));

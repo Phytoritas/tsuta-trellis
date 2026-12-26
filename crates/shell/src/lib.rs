@@ -6,7 +6,9 @@ pub mod bars;
 pub mod counts;
 mod courier;
 mod errands;
+mod explorer;
 mod geometry;
+mod keys;
 mod mailbox;
 mod monitors;
 mod picture;
@@ -36,6 +38,8 @@ pub(crate) type Trouble = Box<dyn FnOnce(::windows::core::Error) + Send>;
 
 #[derive(Clone, Debug)]
 pub enum Event {
+    /// A lone press of either Windows key.
+    Start,
     Bars(bars::BarChange),
     Windows(windows::WindowChange),
     Tidy(tidy::TidyChange),

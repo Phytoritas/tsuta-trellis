@@ -147,15 +147,24 @@ impl Desk {
                     let _ = out.send(FromTrellis::Undone { deed, worked: false });
                 }
             }
-            ToTrellis::Show { paths } if !paths.is_empty() => {
+            ToTrellis::Show { ref paths } | ToTrellis::Select { ref paths } => {
                 let window = self.windows.iter().find(|window| window.handle == self.front).unwrap_or(first);
-                if window.state.borrow().app.may_go() || paths.len() == 1 {
-                    window.with(|state| state.app.show_files(paths));
-                    window.appear();
-                } else if let Some(window) = self.additional() {
-                    window.with(|state| state.app.show_files(paths));
-                    window.appear();
-                }
+                let available =
+                    window.state.borrow().app.may_go() || (paths.len() == 1 && matches!(message, ToTrellis::Show { .. }));
+                let window = if available {
+                    window.clone()
+                } else if let Some(extra) = self.additional() {
+                    extra
+                } else {
+                    return;
+                };
+                window.with(|state| match message {
+                    ToTrellis::Select { paths } => state.app.select_files(paths),
+                    ToTrellis::Show { paths } if paths.is_empty() => state.app.run(Command::NewTab),
+                    ToTrellis::Show { paths } => state.app.show_files(paths),
+                    _ => unreachable!(),
+                });
+                window.appear();
             }
             ToTrellis::OpenWindows { windows } => {
                 for saved in windows {

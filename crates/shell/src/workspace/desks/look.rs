@@ -134,7 +134,7 @@ pub(super) fn open_folders() -> Result<Vec<(WindowId, PathBuf)>> {
 
 /// The path behind the address of a folder. PathCreateFromUrlW reads every escaped byte as a letter of its own,
 /// which breaks Korean names, so the bytes are put together here.
-fn path_of(address: &str) -> Option<PathBuf> {
+pub(crate) fn path_of(address: &str) -> Option<PathBuf> {
     let rest = address.strip_prefix("file://")?;
     let (start, rest) = rest
         .strip_prefix('/')

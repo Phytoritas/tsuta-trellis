@@ -333,7 +333,9 @@ unsafe extern "system" fn seen(
     _: u32,
     _: u32,
 ) {
-    if object == OBJID_WINDOW.0 && child == 0 && !window.is_invalid() {
+    if event == EVENT_SYSTEM_DESKTOPSWITCH
+        || (object == OBJID_WINDOW.0 && child == 0 && !window.is_invalid())
+    {
         let own = HWND(WATCHER.get() as *mut _);
         let _ = unsafe {
             PostMessageW(

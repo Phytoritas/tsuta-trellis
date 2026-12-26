@@ -124,10 +124,10 @@ impl Pipe {
         ))
     }
 
-    pub fn partner(&self) -> Option<Identity> {
+    pub fn partner(&self) -> Option<(u32, Identity)> {
         let mut process = 0;
         unsafe { GetNamedPipeClientProcessId(self.handle.0, &mut process) }.ok()?;
-        Identity::of_process(process)
+        Some((process, Identity::of_process(process)?))
     }
 
     pub fn hang_up(&self) {

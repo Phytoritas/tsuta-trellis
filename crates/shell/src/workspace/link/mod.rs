@@ -13,7 +13,7 @@ use crate::{Event, Sink, Trouble};
 use guard::Identity;
 use pipe::{Outbox, Pipe};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -52,6 +52,7 @@ struct Shared {
     questions: Questions,
     next: AtomicU64,
     connected: AtomicBool,
+    process: AtomicU32,
 }
 
 /// The side of Tsuta Win.
@@ -73,6 +74,7 @@ impl TrellisLink {
             questions: Mutex::default(),
             next: AtomicU64::new(1),
             connected: AtomicBool::new(false),
+            process: AtomicU32::new(0),
         });
         let own = shared.clone();
         let run = move || {
@@ -99,6 +101,15 @@ impl TrellisLink {
 
     pub fn is_connected(&self) -> bool {
         self.shared.connected.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn foreground(&self) {
+        let process = self.shared.process.load(Ordering::SeqCst);
+        if process != 0 {
+            let _ = unsafe {
+                windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(process)
+            };
+        }
     }
 
     /// Asks Trellis for its windows. The answer comes through the receiver, which ends without one when
@@ -131,18 +142,19 @@ fn serve(name: &str, call_out: bool, shared: &Shared, sink: &Sink) -> Result<()>
         let _ = unsafe { PostMessageW(Some(HWND_BROADCAST), here_message(), WPARAM(0), LPARAM(0)) };
     }
     while pipe.wait_for_partner(&shared.outbox)? {
-        if !pipe
+        let Some((process, _)) = pipe
             .partner()
-            .is_some_and(|partner| partner.is_welcome(&own))
-        {
+            .filter(|(_, partner)| partner.is_welcome(&own))
+        else {
             pipe.hang_up();
             tell(TrellisChange::Refused);
             continue;
-        }
+        };
         shared.outbox.clear();
         shared.outbox.put(&ToTrellis::Hello { version: VERSION });
         pipe.talk(&shared.outbox, |message| match message {
             FromTrellis::Hello { version } => {
+                shared.process.store(process, Ordering::SeqCst);
                 shared.connected.store(true, Ordering::SeqCst);
                 tell(TrellisChange::Connected { version });
             }
@@ -157,6 +169,7 @@ fn serve(name: &str, call_out: bool, shared: &Shared, sink: &Sink) -> Result<()>
             message => tell(TrellisChange::Said(message)),
         });
         pipe.hang_up();
+        shared.process.store(0, Ordering::SeqCst);
         lock(&shared.questions).clear();
         if shared.connected.swap(false, Ordering::SeqCst) {
             tell(TrellisChange::Gone);
