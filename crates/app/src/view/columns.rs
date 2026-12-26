@@ -574,13 +574,8 @@ impl App {
     ) {
         let theme = self.theme;
         if entry.folder {
-            let color = match look {
-                RowLook { chosen: true, .. } => theme.chosen_ink.alpha(0.92),
-                RowLook { open: true, .. } => theme.folder_open,
-                _ => theme.folder,
-            };
             let side = area.w * FOLDER_ICON / ICON_BOX;
-            self.paint_folder(canvas, path, Some(entry), area.centered(side, side), color, strength);
+            self.paint_folder(canvas, path, Some(entry), area.centered(side, side), strength);
             return;
         }
         let kind = Kind::of(&entry.name);
@@ -614,37 +609,9 @@ impl App {
         self.paint_page(canvas, area.centered(side, side), kind, look, strength);
     }
 
-    pub(super) fn paint_folder(
-        &mut self,
-        canvas: &mut Canvas,
-        path: &Path,
-        entry: Option<&Entry>,
-        area: Rect,
-        color: Color,
-        strength: f32,
-    ) {
-        if let Some(tone) = self.folder_tone(path, entry) {
-            canvas.emblem(Emblem::Folder(tone), area, strength);
-        } else {
-            self.paint_folder_icon(canvas, area, color, strength);
-        }
-    }
-
-    /// Back and front of a folder in two shades.
-    pub(super) fn paint_folder_icon(&mut self, canvas: &mut Canvas, area: Rect, color: Color, strength: f32) {
-        let black = Color::rgb(0x000000).alpha(color.a);
-        let white = Color::rgb(0xFFFFFF).alpha(color.a);
-        canvas.icon(Icon::Folder, area, 0.0, color.mix(black, 0.12).fade(strength));
-        let unit = area.w / 24.0;
-        let front = Rect::new(area.x + 2.5 * unit, area.y + 8.6 * unit, 19.0 * unit, 10.8 * unit);
-        let (top, bottom) = (Point { x: 0.0, y: front.y }, Point { x: 0.0, y: front.bottom() });
-        canvas.blend(
-            front,
-            2.1 * unit,
-            top,
-            bottom,
-            &[(0.0, color.mix(white, 0.16).fade(strength)), (1.0, color.fade(strength))],
-        );
+    pub(super) fn paint_folder(&mut self, canvas: &mut Canvas, path: &Path, entry: Option<&Entry>, area: Rect, strength: f32) {
+        let tone = self.folder_tone(path, entry).unwrap_or(self.usual_tone());
+        canvas.emblem(Emblem::Folder(tone), area, strength);
     }
 
     fn paint_page(&mut self, canvas: &mut Canvas, area: Rect, kind: Kind, look: RowLook, strength: f32) {

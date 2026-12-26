@@ -731,6 +731,8 @@ impl Window {
             WM_ACTIVATE => {
                 if wparam.0 & 0xFFFF == WA_INACTIVE as usize {
                     self.with(|state| state.app.left_alone());
+                } else {
+                    self.with(|state| state.app.see_usual_tone());
                 }
                 None
             }

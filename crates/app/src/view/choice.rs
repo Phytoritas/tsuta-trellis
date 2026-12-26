@@ -36,7 +36,7 @@ impl App {
             buttons.w = button.x - 8.0 - buttons.x;
         }
 
-        self.paint_folder(canvas, &folder, None, Rect::new(row.x, row.y + 3.0, 30.0, 30.0), theme.folder_open, 1.0);
+        self.paint_folder(canvas, &folder, None, Rect::new(row.x, row.y + 3.0, 30.0, 30.0), 1.0);
         let text = Rect::new(row.x + 42.0, row.y - 1.0, buttons.right() - row.x - 42.0 - 14.0, 20.0);
         canvas.text(&self.folder_name(&folder), text, NAME.keeping(Keep::Ends), theme.ink);
         let below = Rect { y: text.bottom() + 1.0, h: 18.0, ..text };

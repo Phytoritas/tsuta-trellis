@@ -66,7 +66,7 @@ impl App {
             }
             let sign = Rect::new(row.x + 7.0, row.y + 4.0, 16.0, 16.0);
             match part.kind {
-                Kind::Folder => self.paint_folder(canvas, &self.subject.path.join(&part.name), None, sign, theme.folder, 1.0),
+                Kind::Folder => self.paint_folder(canvas, &self.subject.path.join(&part.name), None, sign, 1.0),
                 Kind::File => {
                     let (icon, light, dark) = format::Kind::of(&part.name).symbol();
                     canvas.icon(icon, sign, 1.2, if theme.dark { dark } else { light });
