@@ -178,7 +178,7 @@ impl Panel for Preview {
                 canvas.round(picture, 6.0, desk.fill);
                 let icon = Self::app(view.state).and_then(|app| app.icon.clone());
                 if let Some(icon) = icon {
-                    canvas.picture(&icon, picture.centered(40.0, 40.0), 0.0, 1.0);
+                    canvas.app_icon(&icon, picture.centered(40.0, 40.0));
                 }
             }
         }

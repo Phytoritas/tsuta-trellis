@@ -2,17 +2,12 @@
 
 use crate::state::State;
 use std::collections::HashMap;
-use std::ffi::OsString;
-use std::mem::size_of;
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::sync::Arc;
 use trellis_files::api::Picture;
 use tsuta_index::{Hit, Kind};
-use windows::Win32::Foundation::SIZE;
-use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
-use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY};
-use windows::core::{HSTRING, Result};
 
 /// So many icons are kept while the screen is there.
 const MOST: usize = 400;
@@ -77,54 +72,16 @@ fn key(hit: &Hit) -> String {
 /// Asks the Explorer library, which can take its time.
 pub fn read(wanted: Vec<(String, OsString)>, side: u32) -> Read {
     let entered = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
-    let read = Read(wanted.into_iter().map(|(key, place)| (key, icon(&HSTRING::from(&*place), side).ok())).collect());
+    let read = Read(wanted.into_iter().map(|(key, place)| (key, icon(&place, side))).collect());
     if entered {
         unsafe { CoUninitialize() };
     }
     read
 }
 
-fn icon(place: &HSTRING, side: u32) -> Result<Picture> {
-    unsafe {
-        let item: IShellItemImageFactory = SHCreateItemFromParsingName(place, None)?;
-        let bitmap = item.GetImage(SIZE { cx: side as i32, cy: side as i32 }, SIIGBF_ICONONLY)?;
-        let picture = pixels(bitmap);
-        let _ = DeleteObject(bitmap.into());
-        picture.ok_or_else(windows::core::Error::from_thread)
-    }
-}
-
-fn pixels(bitmap: HBITMAP) -> Option<Picture> {
-    let mut about = BITMAP::default();
-    let size = size_of::<BITMAP>() as i32;
-    if unsafe { GetObjectW(bitmap.into(), size, Some((&raw mut about).cast())) } == 0 {
-        return None;
-    }
-    let (width, height) = (about.bmWidth.unsigned_abs(), about.bmHeight.unsigned_abs());
-    let mut order = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: width as i32,
-            // From the top.
-            biHeight: -(height as i32),
-            biPlanes: 1,
-            biBitCount: 32,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let mut pixels = vec![0u8; width as usize * height as usize * 4];
-    let lines = unsafe {
-        let screen = GetDC(None);
-        let lines = GetDIBits(screen, bitmap, 0, height, Some(pixels.as_mut_ptr().cast()), &mut order, DIB_RGB_COLORS);
-        ReleaseDC(None, screen);
-        lines
-    };
-    // Old icons say nothing about what is see-through.
-    if pixels.iter().skip(3).step_by(4).all(|alpha| *alpha == 0) {
-        pixels.iter_mut().skip(3).step_by(4).for_each(|alpha| *alpha = 255);
-    }
-    (lines as u32 == height && height > 0).then_some(Picture { width, height, pixels })
+fn icon(place: &OsStr, side: u32) -> Option<Picture> {
+    let icon = tsuta_shell::windows::icon_of(place, side).ok()?;
+    Some(Picture { width: icon.width, height: icon.height, pixels: icon.pixels.to_vec() })
 }
 
 #[cfg(test)]

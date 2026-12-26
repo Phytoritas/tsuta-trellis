@@ -755,7 +755,7 @@ impl Bar {
                 if app.is_trellis() {
                     canvas.emblem(Emblem::Folder(Tone::Jade), body, 1.0);
                 } else if let Some(icon) = &app.icon {
-                    canvas.picture(icon, body, 0.0, 1.0);
+                    canvas.app_icon(icon, body);
                 } else {
                     canvas.round(body, 6.0, desk.fill_strong);
                     let first = app.name.chars().next().map(|letter| letter.to_uppercase().to_string()).unwrap_or_default();

@@ -3,8 +3,7 @@
 use super::Program;
 use crate::Picture;
 use crate::text::{taken, wide};
-use windows::Win32::Foundation::{HWND, LPARAM, SIZE, WPARAM};
-use windows::Win32::Graphics::Gdi::DeleteObject;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Storage::EnhancedStorage::PKEY_FileDescription;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -55,17 +54,12 @@ fn item(name: impl AsRef<std::ffi::OsStr>) -> Result<IShellItem2> {
 }
 
 fn icon(item: &IShellItem2, side: u32) -> Result<Picture> {
-    let factory: IShellItemImageFactory = item.cast()?;
-    let size = SIZE {
-        cx: side as i32,
-        cy: side as i32,
-    };
-    unsafe {
-        let bitmap = factory.GetImage(size, SIIGBF_ICONONLY)?;
-        let picture = Picture::from_bitmap(bitmap);
-        let _ = DeleteObject(bitmap.into());
-        picture
-    }
+    Picture::icon_of(&item.cast()?, side)
+}
+
+/// The icon of a file, a program or anything else Explorer has a name for. Call it on a worker with COM.
+pub fn icon_of(name: impl AsRef<std::ffi::OsStr>, side: u32) -> Result<Picture> {
+    icon(&item(name)?, side)
 }
 
 /// The program gets a tenth of a second to answer. The icon stays its own, so it is not destroyed here.

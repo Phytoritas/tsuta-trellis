@@ -775,17 +775,18 @@ impl Canvas {
             m31: area.x + (area.w - width * grow) / 2.0,
             m32: area.y + (area.h - height * grow) / 2.0,
         };
-        let shrinks = grow * self.scale < 0.75;
+        // Anything but the plain size needs the careful way, or thin lines break up.
+        let fits = (grow * self.scale - 1.0).abs() < 0.001;
         let made = unsafe {
             self.context.CreateBitmapBrush(
                 &bitmap,
                 Some(&D2D1_BITMAP_BRUSH_PROPERTIES1 {
                     extendModeX: D2D1_EXTEND_MODE_CLAMP,
                     extendModeY: D2D1_EXTEND_MODE_CLAMP,
-                    interpolationMode: if shrinks {
-                        D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC
-                    } else {
+                    interpolationMode: if fits {
                         D2D1_INTERPOLATION_MODE_LINEAR
+                    } else {
+                        D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC
                     },
                 }),
                 Some(&D2D1_BRUSH_PROPERTIES { opacity, transform }),
@@ -794,6 +795,13 @@ impl Canvas {
         if let Ok(brush) = made {
             unsafe { self.context.FillRoundedRectangle(&rounded(area, radius), &brush) };
         }
+    }
+
+    /// The icon of a program, on whole pixels so that its edges stay clear.
+    pub fn app_icon(&mut self, picture: &Arc<Picture>, area: Rect) {
+        let side = |length: f32| self.snap(length).max(1.0 / self.scale);
+        let area = Rect::new(self.snap(area.x), self.snap(area.y), side(area.w), side(area.h));
+        self.picture(picture, area, 0.0, 1.0);
     }
 
     fn upload(&self, picture: &Picture) -> Result<ID2D1Bitmap1> {

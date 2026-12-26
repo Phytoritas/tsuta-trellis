@@ -769,7 +769,7 @@ pub fn icon_of(
             );
         }
         (Kind::Photo, Some(photo), _) => canvas.picture(photo, area, area.w / 6.0, 1.0),
-        (_, _, Some(icon)) => canvas.picture(icon, area.centered(area.w * 0.96, area.h * 0.96), 0.0, 1.0),
+        (_, _, Some(icon)) => canvas.app_icon(icon, area.centered(area.w * 0.96, area.h * 0.96)),
         (_, Some(photo), None) => canvas.picture(photo, area, 0.0, 1.0),
         (Kind::Explorer, None, None) => canvas.emblem(Emblem::Folder(Tone::Ginkgo), area, 1.0),
         (kind, None, None) => {

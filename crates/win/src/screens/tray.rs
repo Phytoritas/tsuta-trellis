@@ -24,7 +24,7 @@ impl TrayIcon {
         let area = Rect { x: canvas.snap(area.x), y: canvas.snap(area.y), ..area };
         match &self.look {
             Look::Picture(picture) if self.plain => canvas.stencil(picture, area, desk.ink),
-            Look::Picture(picture) => canvas.picture(picture, area, 0.0, 1.0),
+            Look::Picture(picture) => canvas.app_icon(picture, area),
             Look::Icon(_) if let Some(letter) = self.initial() => {
                 canvas.round(area, 4.0, desk.chosen);
                 canvas.text(&letter.to_string(), area, bold(11.0).aligned(Align::Center), desk.chosen_ink);

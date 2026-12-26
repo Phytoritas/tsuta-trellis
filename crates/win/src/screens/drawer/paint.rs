@@ -166,7 +166,7 @@ impl Drawer {
                 } else {
                     let (sign, key) = file_icon(item);
                     if let Some(pic) = key.and_then(|k| view.state.icon(k)) {
-                        c.picture(pic, icon, 0.0, 1.0);
+                        c.app_icon(pic, icon);
                     } else {
                         parts::sign(c, sign, icon, d.accent);
                     }

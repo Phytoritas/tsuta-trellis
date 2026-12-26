@@ -203,7 +203,7 @@ fn bar(canvas: &mut Canvas, width: f32, order: &Order, desk: &Desk) {
         x += 42.0;
         match icon {
             _ if *trellis => canvas.emblem(Emblem::Folder(Tone::Jade), square(x, 28.0), 1.0),
-            Some(icon) => canvas.picture(icon, square(x, 27.0), 0.0, 1.0),
+            Some(icon) => canvas.app_icon(icon, square(x, 27.0)),
             None => canvas.round(square(x, 27.0), 7.0, desk.fill_strong),
         }
         if open.contains(&**key) {
@@ -279,7 +279,7 @@ pub fn icon(canvas: &mut Canvas, face: &Face, area: Rect, desk: &Desk) {
         return canvas.emblem(Emblem::Folder(Tone::Jade), area.inset(-0.5, -0.5), 1.0);
     }
     if let Some(icon) = &face.icon {
-        return canvas.picture(icon, area, 0.0, 1.0);
+        return canvas.app_icon(icon, area);
     }
     if face.kind == Kind::Explorer {
         return canvas.emblem(Emblem::Folder(Tone::Ginkgo), area, 1.0);

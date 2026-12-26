@@ -279,7 +279,7 @@ impl Sheet {
             Sign::Picture(_) if muted => pen::sign(canvas, Icon::SpeakerOff, center, 17.0, ink),
             Sign::Icon(icon) => pen::sign(canvas, if muted { Icon::SpeakerOff } else { *icon }, center, 17.0, ink),
             Sign::Picture(picture) => {
-                canvas.picture(picture, Rect::new(line.x, center.y - 9.0, 18.0, 18.0), 0.0, 1.0);
+                canvas.app_icon(picture, Rect::new(line.x, center.y - 9.0, 18.0, 18.0));
             }
         }
         pen::label(canvas, name, Rect::new(line.x + NAME, line.y, self.voice_name - 6.0, line.h), pen::body(view), ink);

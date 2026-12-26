@@ -14,7 +14,7 @@ fn icon(canvas: &mut Canvas, view: &View, app: &App, area: Rect) {
     if app.is_trellis() {
         canvas.emblem(Emblem::Folder(Tone::Jade), area, 1.0);
     } else if let Some(icon) = &app.icon {
-        canvas.picture(icon, area, 0.0, 1.0);
+        canvas.app_icon(icon, area);
     } else {
         canvas.round(area, 6.0, view.desk.fill_strong);
         let first = app.name.chars().next().map(|letter| letter.to_uppercase().to_string()).unwrap_or_default();

@@ -562,7 +562,8 @@ impl Host {
                 sites
             }
         };
-        let side = sites.iter().map(|site| site.scale).fold(1.0, f32::max) * 27.0;
+        // The largest place for an icon of a program. The bar draws the same one smaller.
+        let side = sites.iter().map(|site| site.scale).fold(1.0, f32::max) * 42.0;
         let mut program = self.program.borrow_mut();
         program.home = sites.iter().position(|site| !site.slim).unwrap_or(0);
         if !matches!(self.options.stand, Stand::Aside { .. }) {

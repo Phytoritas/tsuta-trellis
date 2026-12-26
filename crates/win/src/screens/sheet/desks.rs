@@ -181,7 +181,7 @@ fn paint_program(canvas: &mut Canvas, view: &View, key: &str, title: &str, (cent
     if key.ends_with("tsuta-trellis.exe") || key.ends_with("explorer.exe") {
         canvas.emblem(Emblem::Folder(Tone::Jade), area, 1.0);
     } else if let Some(icon) = view.state.icon(key) {
-        canvas.picture(icon, area, 0.0, 1.0);
+        canvas.app_icon(icon, area);
     } else {
         let is_photo = [".jpg", ".png", ".jpeg", ".webp"].iter().any(|ending| title.ends_with(ending));
         pen::sign(canvas, if is_photo { Icon::Photo } else { Icon::Document }, center, side * 0.9, look.soft);

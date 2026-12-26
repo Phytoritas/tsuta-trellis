@@ -567,7 +567,7 @@ impl Day {
             _ if work.app.ends_with("tsuta-trellis.exe") => {
                 canvas.emblem(Emblem::Folder(Tone::Jade), icon.inset(-0.5, -0.5), 1.0)
             }
-            Some(picture) => canvas.picture(picture, icon, 0.0, 1.0),
+            Some(picture) => canvas.app_icon(picture, icon),
             None if faces::is_explorer(&work.app) => canvas.emblem(Emblem::Folder(Tone::Ginkgo), icon, 1.0),
             None => sign(canvas, Icon::App, icon.inset(1.0, 1.0), ink),
         }

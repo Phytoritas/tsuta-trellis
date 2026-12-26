@@ -232,7 +232,7 @@ impl Find {
             if hit.kind == Kind::Folder {
                 paint_folder(canvas, area, preview, view);
             } else if let Some(icon) = &self.seen.icon {
-                canvas.picture(icon, area.centered(L.see_icon, L.see_icon), 0.0, 1.0);
+                canvas.app_icon(icon, area.centered(L.see_icon, L.see_icon));
             } else {
                 parts::sign(canvas, rows::line_icon(hit.kind), area.centered(L.see_sign, L.see_sign), desk.ink_soft);
             }
@@ -274,7 +274,7 @@ impl Find {
         let known = state.app(app);
         if self.live.is_none() {
             match known.and_then(|app| app.icon.as_ref().filter(|_| !app.is_trellis())) {
-                Some(icon) => canvas.picture(icon, area.centered(L.see_icon, L.see_icon), 0.0, 1.0),
+                Some(icon) => canvas.app_icon(icon, area.centered(L.see_icon, L.see_icon)),
                 None if known.is_some_and(|app| app.is_trellis()) => {
                     canvas.emblem(FOLDER, area.centered(L.see_icon, L.see_icon), 1.0)
                 }
