@@ -9,6 +9,8 @@
 //! A read-only check on build 26300 found 32 bytes in AccentPalette. The low three bytes of
 //! AccentColorMenu matched slot 3, and StartColorMenu matched slot 4. Both have FF in the high byte.
 //! The native palette runs [Light 3 to Dark 3][shades] in RGB0 order. Preserve the extra slot.
+//! On 26300, UISettings.GetColorValue matched all seven slots. [WinUI][brushes] uses Light 2
+//! and Dark 1 for fills, Light 3 and Dark 2 for links, in dark and light mode respectively.
 //!
 //! [WM_SETTINGCHANGE][change] asks programs to reload. The bar also listens for the observed
 //! [ImmersiveColorSet][section] section. [WM_DWMCOLORIZATIONCOLORCHANGED][dwm] carries ARGB.
@@ -23,6 +25,7 @@
 //! [settings]: https://learn.microsoft.com/windows/apps/develop/settings/settings-common#personalization---colors
 //! [accent]: https://learn.microsoft.com/openspecs/windows_protocols/ms-rdperp/bc6975ee-c630-4414-ba10-04eecbb6fccc
 //! [shades]: https://apache.googlesource.com/maka/+/ad3dc67f5156e39a7343135e4048ce9a915361ac/third-party/nsh/crates/nsh-platform-windows/src/system.rs
+//! [brushes]: https://github.com/microsoft/microsoft-ui-xaml/blob/771c6af668646e9df50a7c9c6d31710d5e8d3f5f/dev/CommonStyles/Common_themeresources_any.xaml
 //! [change]: https://learn.microsoft.com/windows/win32/winmsg/wm-settingchange
 //! [section]: https://github.com/microsoft/WindowsAppSDK/issues/6890
 //! [dwm]: https://learn.microsoft.com/windows/win32/dwm/wm-dwmcolorizationcolorchanged
