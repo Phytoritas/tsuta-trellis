@@ -15,6 +15,7 @@ impl Tidy {
     pub fn paint_pane(&self, canvas: &mut Canvas, view: &View) {
         let (desk, plan) = (view.desk, plan(view));
         parts::floating(canvas, view);
+        self.paint_monitors(canvas, view);
         canvas.fill(plan.rule(), desk.line);
         if self.windows.is_empty() {
             let (first, last) = (plan.entry(0), plan.entry(COUNT - 1));
@@ -34,17 +35,34 @@ impl Tidy {
     /// What the keys do now.
     fn hint(&self) -> String {
         let mut words = Vec::new();
-        if let Some(number) = self.other_monitor {
-            words.push(match words::is_korean() {
-                true => format!("화면 {number}의 창"),
-                false => format!("Windows on screen {number}"),
-            });
+        if self.monitors.len() > 1 && !self.windows.is_empty() && !self.all {
+            let moving = matches!(self.focus.or(self.over), Some(part @ Part::Monitor(_)) if part != self.current());
+            let hint = if moving {
+                words::either("Shift Enter로 이 모니터에 옮길 창 고르기", "Shift Enter to choose a window to move here")
+            } else {
+                words::either("창을 다른 모니터로 끌어 옮기기", "Drag a window to another monitor")
+            };
+            words.push(hint.to_owned());
         }
         let chosen = self.focus.and_then(Part::layout);
-        if chosen.is_some_and(|layout| layout != MIDDLE) && self.windows.len() > 1 {
-            words.push(words::either("Ctrl ← → 주 창 좌우 바꾸기", "Ctrl ← → side of the main window").into());
+        if chosen.is_some_and(|layout| layout != MIDDLE) && self.swaps() {
+            words.push(
+                if self.tall() {
+                    words::either("Ctrl ↑ ↓ 주 창 위아래 바꾸기", "Ctrl ↑ ↓ move the main window")
+                } else {
+                    words::either("Ctrl ← → 주 창 좌우 바꾸기", "Ctrl ← → side of the main window")
+                }
+                .into(),
+            );
             if chosen == Some(WIDE) {
-                words.push(words::either("Shift ← → 주 창 크기", "Shift ← → its size").into());
+                words.push(
+                    if self.tall() {
+                        words::either("Shift ↑ ↓ 주 창 크기", "Shift ↑ ↓ its size")
+                    } else {
+                        words::either("Shift ← → 주 창 크기", "Shift ← → its size")
+                    }
+                    .into(),
+                );
             }
         } else if !self.windows.is_empty() {
             words.push(words::either("숫자 1–4로 바로 정리", "Press 1–4 to arrange").into());
@@ -71,15 +89,20 @@ impl Tidy {
             canvas.outline(tile, TILE_RADIUS, FOCUS, desk.accent);
         }
         let line = if chosen { (SMALL_RIM.1, desk.accent) } else { (SMALL_RIM.0, desk.rim) };
-        WALL.with(|wall| small::paint_desktop(canvas, small, wall.borrow().as_ref().map(|wall| &wall.picture), desk));
-        canvas.outline(small.inset(-line.0, -line.0), SMALL_RADIUS + line.0, line.0, line.1);
+        let desktop = if self.tall() && self.monitors.len() > 1 {
+            small::shrunk(self.work, self.work, small).inset(-EDGE.0, -EDGE.1)
+        } else {
+            small
+        };
+        WALL.with(|wall| small::paint_desktop(canvas, desktop, wall.borrow().as_ref().map(|wall| &wall.picture), desk));
+        canvas.outline(desktop.inset(-line.0, -line.0), SMALL_RADIUS + line.0, line.0, line.1);
         for mini in self.minis(index, &plan) {
             small::paint_window(canvas, view.state, &mini, desk);
         }
         if self.windows.is_empty() {
             return;
         }
-        let swaps = index != MIDDLE && self.windows.len() > 1 && !self.dragging && (over || focused.is_some());
+        let swaps = index != MIDDLE && self.swaps() && !self.dragging && (over || focused.is_some());
         let undoes = self.undo_entry() == Some(index);
         let style = if chosen { Style { weight: Weight::Bold, ..parts::fact(false) } } else { parts::fact(desk.theme.dark) };
         let ink = if chosen || over { desk.ink } else { desk.ink_soft };

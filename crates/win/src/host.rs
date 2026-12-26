@@ -558,6 +558,9 @@ impl Host {
         let side = sites.iter().map(|site| site.scale).fold(1.0, f32::max) * 27.0;
         let mut program = self.program.borrow_mut();
         program.home = sites.iter().position(|site| !site.slim).unwrap_or(0);
+        if !matches!(self.options.stand, Stand::Aside { .. }) {
+            program.tidy_monitors(monitors());
+        }
         program.set_sites(sites);
         if !matches!(self.options.stand, Stand::Aside { .. })
             && !program.state.is_open(Screen::Handle)

@@ -73,12 +73,13 @@ pub(crate) struct Before {
     window: WindowId,
     process: u32,
     placement: WINDOWPLACEMENT,
+    monitor: Option<Monitor>,
     whole: Rect,
     dpi: u32,
 }
 
 impl Before {
-    pub fn of(window: WindowId) -> Option<Before> {
+    pub fn of(window: WindowId, all: &[Monitor]) -> Option<Before> {
         let handle = window.handle();
         let mut placement = WINDOWPLACEMENT {
             length: size_of::<WINDOWPLACEMENT>() as u32,
@@ -90,6 +91,10 @@ impl Before {
             window,
             process,
             placement,
+            monitor: all
+                .iter()
+                .find(|one| one.handle == monitor_of(handle))
+                .cloned(),
             whole: whole(handle)?,
             dpi: unsafe { GetDpiForWindow(handle) },
         })
@@ -102,18 +107,28 @@ impl Before {
 
     pub fn restore(&self) -> Result<()> {
         let window = self.window.handle();
+        let now = monitors();
+        let changed = self.monitor.as_ref().and_then(|saved| {
+            let target = crate::monitors::same_monitor(&now, saved)?;
+            (target.work != saved.work).then_some((saved.work, target.work))
+        });
         let state = SHOW_WINDOW_CMD(self.placement.showCmd as _);
         if state != SW_SHOWNORMAL {
             let mut placement = self.placement;
+            if let Some((from, to)) = changed {
+                let normal = Rect::from(placement.rcNormalPosition);
+                placement.rcNormalPosition = normal.carried(&from, &to).into();
+            }
             placement.flags |= WPF_ASYNCWINDOWPLACEMENT;
             if state == SW_SHOWMINIMIZED {
                 placement.showCmd = SW_SHOWMINNOACTIVE.0 as _;
             }
             return unsafe { SetWindowPlacement(window, &placement) };
         }
-        unsafe { move_to(window, self.whole)? };
+        let wanted = changed.map_or(self.whole, |(from, to)| self.whole.carried(&from, &to));
+        unsafe { move_to(window, wanted)? };
         settle(window, |now| {
-            (now != self.dpi || whole(window) != Some(self.whole)).then_some(self.whole)
+            (now != self.dpi || whole(window) != Some(wanted)).then_some(wanted)
         });
         Ok(())
     }
@@ -261,7 +276,7 @@ pub(crate) fn whole(window: impl Into<WindowId>) -> Option<Rect> {
 
 /// Asks the program, which has a tenth of a second to answer. The size is that of the visible frame. A window that
 /// cannot change its size needs the one it has.
-pub(crate) fn smallest(window: WindowId) -> Smallest {
+pub fn smallest(window: WindowId) -> Smallest {
     let window = window.handle();
     if is_fixed(window) {
         let seen = seen_frame(window).unwrap_or_default();

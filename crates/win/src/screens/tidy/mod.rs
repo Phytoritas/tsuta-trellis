@@ -5,6 +5,7 @@ mod facts;
 mod hands;
 mod landing;
 mod layout;
+mod monitors;
 mod paint;
 mod places;
 mod plan;
@@ -26,7 +27,7 @@ use std::cell::RefCell;
 use std::time::{Duration, Instant};
 pub(super) use switch::Switch;
 use tsuta_shell::tidy::Layout;
-use tsuta_shell::{Rect as Pixels, WindowId};
+use tsuta_shell::{Monitor, Rect as Pixels, WindowId};
 use tsuta_ui::canvas::Canvas;
 use tsuta_ui::geometry::{Point, Rect};
 use tsuta_ui::layers::{Layer, Motion};
@@ -74,13 +75,18 @@ pub struct Tidy {
     origin: (i32, i32),
     /// The area on the monitor of the board, when it is known.
     area: Option<Rect>,
-    /// Counted from 1, when it is another monitor than that of the board.
-    other_monitor: Option<usize>,
+    monitors: Vec<Monitor>,
+    selected: Option<String>,
+    all: bool,
+    /// Each monitor and the range of its windows in the pictures.
+    groups: Vec<(Monitor, std::ops::Range<usize>)>,
+    /// A window pressed in a small picture, before or during a drag.
+    moving: Option<(WindowId, Point, bool)>,
     /// Whether the main window stands on the right side, and its share in the wide layout.
     main: (bool, Option<f32>),
     frames: [Vec<Pixels>; COUNT],
-    /// The layout the engine is working out now.
-    asked: Option<usize>,
+    /// Ignore answers that belong to a previous selection.
+    request: u64,
     facts: Facts,
     chosen: Option<usize>,
     /// The layout that was used last, as the state had it.
@@ -124,11 +130,6 @@ fn share_words(share: f32) -> String {
 }
 
 impl Tidy {
-    fn ask(&mut self, layout: usize, cx: &mut Cx) {
-        self.asked = Some(layout);
-        cx.send(Command::TryLayout(LAYOUTS[layout]));
-    }
-
     /// Other windows, another side or another monitor. Everything that shows them is made anew.
     fn renew(&mut self, cx: &mut Cx) {
         self.reckon(&cx.view);
@@ -141,9 +142,6 @@ impl Tidy {
         self.turn(cx);
         if self.shown.is_some() {
             self.guide(true, cx);
-        }
-        if cx.window.0 != 0 && !self.windows.is_empty() {
-            self.ask(0, cx);
         }
     }
 
@@ -204,15 +202,18 @@ impl Tidy {
     }
 
     /// Asks Windows for the windows, the monitors and the wallpaper.
-    fn look(&self, cx: &mut Cx) {
+    fn look(&mut self, cx: &mut Cx) {
         if cx.window.0 == 0 {
             return;
         }
         let small = plan(&cx.view).small();
         let size = ((small.w * cx.scale).round() as u32, (small.h * cx.scale).round() as u32);
         let windows: Vec<WindowId> = self.windows.iter().chain(&self.pinned).chain(&self.held).copied().collect();
-        let (monitor, known) = (self.monitor(&cx.view), WALL.with(|own| own.borrow().clone()));
-        cx.orders.work(move || facts::read(&windows, monitor, size, known.as_ref()));
+        self.request += 1;
+        let request = self.request;
+        let name = self.selected.clone();
+        let known = WALL.with(|own| own.borrow().clone());
+        cx.orders.work(move || facts::read(request, &windows, name, size, known.as_ref()));
     }
 
     fn look_soon(&mut self, cx: &mut Cx) {
@@ -224,8 +225,8 @@ impl Tidy {
 }
 
 impl Panel for Tidy {
-    fn place(&mut self, room: &Room, _: &State, _: &mut Canvas) -> Rect {
-        parts::around(plan::pane(room))
+    fn place(&mut self, room: &Room, state: &State, _: &mut Canvas) -> Rect {
+        parts::around(plan::pane(room, &state.tidying.monitors))
     }
 
     fn backdrop(&self, view: &View) -> Backdrop {
@@ -234,11 +235,15 @@ impl Panel for Tidy {
 
     fn layers(&mut self, cx: &mut Cx) {
         let (view, plan) = (cx.view, plan(&cx.view));
-        self.read(view.state);
+        if self.open {
+            self.read(&view);
+        } else {
+            self.start(&view);
+        }
         let tidying = &view.state.tidying;
         (self.main, self.undo) = ((tidying.main_right, tidying.main_share), tidying.undo);
         if !self.begun {
-            self.used = tidying.layout;
+            self.used = self.used_layout(view.state);
             self.chosen = LAYOUTS.iter().position(|layout| Some(*layout) == self.used && !self.windows.is_empty());
         }
         self.shape = Some(plan);
@@ -266,11 +271,12 @@ impl Panel for Tidy {
     }
 
     fn opened(&mut self, cx: &mut Cx) {
-        if self.read(cx.view.state) || self.main != (cx.state.tidying.main_right, cx.state.tidying.main_share) {
-            self.main = (cx.state.tidying.main_right, cx.state.tidying.main_share);
-            self.reckon(&cx.view);
-            self.draw_entries(cx);
-        }
+        self.start(&cx.view);
+        self.main = (cx.state.tidying.main_right, cx.state.tidying.main_share);
+        self.undo = cx.state.tidying.undo;
+        self.reckon(&cx.view);
+        self.recall(cx);
+        self.draw_entries(cx);
         (self.open, self.begun) = (true, true);
         (self.over, self.pressed, self.focus, self.dragging, self.shown) = (None, None, None, false, None);
         parts::appear(cx.stage);
@@ -278,9 +284,6 @@ impl Panel for Tidy {
         cx.orders.repaint();
         self.look(cx);
         if cx.window.0 != 0 {
-            if !self.windows.is_empty() {
-                self.ask(0, cx);
-            }
             self.live.clear();
             self.live_from = Some(cx.now + OPENS);
             cx.wake_in(OPENS);
@@ -290,7 +293,11 @@ impl Panel for Tidy {
     fn closing(&mut self, cx: &mut Cx) -> Duration {
         self.open = false;
         self.live.clear();
-        (self.live_from, self.look_at, self.asked) = (None, None, None);
+        (self.live_from, self.look_at, self.moving) = (None, None, None);
+        self.request += 1;
+        self.pressed = None;
+        self.focus = None;
+        self.over = None;
         if self.shown.take().is_some() {
             cx.send(Command::Close(Screen::Landing));
         }
@@ -331,7 +338,7 @@ impl Panel for Tidy {
     fn changed(&mut self, what: What, cx: &mut Cx) {
         match what {
             What::Windows => {
-                if self.read(cx.view.state) {
+                if self.read(&cx.view) {
                     self.renew(cx);
                     self.look(cx);
                 } else {
@@ -373,34 +380,24 @@ impl Panel for Tidy {
 
     fn done(&mut self, result: Box<dyn Any + Send>, cx: &mut Cx) {
         let Ok(mut facts) = result.downcast::<Facts>() else { return };
+        if facts.request != self.request {
+            return;
+        }
         let wall = facts.wall.take();
         let new_wall = wall.is_some();
         if new_wall {
             WALL.with(|own| *own.borrow_mut() = wall);
         }
         let known = std::mem::replace(&mut self.facts, *facts);
-        let before = (self.work, self.other_monitor);
-        let answered = self.frames.clone();
         self.reckon(&cx.view);
-        let same = before == (self.work, self.other_monitor);
-        if same {
-            // What the engine worked out is still right.
-            self.frames = answered;
-        }
         let stands = (0..COUNT).filter(|layout| self.stands(*layout));
         let chosen = stands.min_by_key(|layout| Some(*layout) != self.chosen);
         if cx.state.tidying.windows.iter().any(|window| self.known(*window).is_some()) && chosen != self.chosen {
             self.choose(chosen, Motion::new(200, Curve::EVEN), cx);
         }
-        if new_wall || !same || known.windows != self.facts.windows {
+        if new_wall || known.windows != self.facts.windows {
             self.draw_entries(cx);
             self.show_live(cx);
-        }
-        if !same {
-            cx.orders.repaint();
-            if !self.windows.is_empty() {
-                self.ask(0, cx);
-            }
         }
         if self.shown.is_some() {
             self.guide(true, cx);
@@ -426,7 +423,7 @@ impl Panel for Tidy {
                 let place =
                     Pixels::new(self.work.left + part(w, 0.05), self.work.top + part(h, 0.4), part(w, 0.3), part(h, 0.45));
                 let window = WindowId(number);
-                self.facts.windows.push(Known { window, place, fixed: name == "fixed" });
+                self.facts.windows.push(Known { window, place, fixed: name == "fixed", ..Known::default() });
                 if name == "held" {
                     self.windows.retain(|known| *known != window);
                     self.held.push(window);
@@ -449,28 +446,22 @@ impl Panel for Tidy {
 impl Tidy {
     fn tidying_changed(&mut self, cx: &mut Cx) {
         let tidying = &cx.view.state.tidying;
-        // The answer to a question. One about other windows or another monitor comes too late.
-        if let Some((layout, frames)) = &tidying.frames
-            && let Some(index) = LAYOUTS.iter().position(|known| known == layout)
-        {
-            let fits = frames.len() == self.windows.len() && frames.iter().all(|frame| self.work.contains(frame));
-            if fits && !self.dragging && cx.window.0 != 0 && self.frames[index] != *frames {
-                self.frames[index] = frames.clone();
-                self.draw_entry(index, cx);
-                self.show_live(cx);
-                if self.shown == Some(index) {
-                    self.guide(true, cx);
-                }
-            }
-            if self.asked == Some(index) {
-                self.asked = None;
-                if index + 1 < COUNT {
-                    self.ask(index + 1, cx);
-                }
-            }
+        if self.monitors != tidying.monitors {
+            self.moving = None;
+            self.dragging = false;
+            self.pressed = None;
+            self.focus = None;
+            self.over = None;
+            self.guide(true, cx);
+            cx.orders.place_again();
+            self.read(&cx.view);
+            self.recall(cx);
+            self.renew(cx);
+            self.look(cx);
+            return;
         }
         let main = (tidying.main_right, tidying.main_share);
-        let others = self.read(cx.view.state);
+        let others = self.read(&cx.view);
         if (others || main != self.main) && !self.dragging {
             self.main = main;
             self.renew(cx);
@@ -479,8 +470,9 @@ impl Tidy {
             self.look(cx);
         }
         // Somebody else can have used a layout, for example the search line.
-        if tidying.layout != self.used {
-            self.used = tidying.layout;
+        let used = self.used_layout(cx.state);
+        if used != self.used {
+            self.used = used;
             let layout = LAYOUTS.iter().position(|layout| Some(*layout) == self.used && !self.windows.is_empty());
             if layout != self.chosen {
                 self.choose(layout, GLIDES, cx);

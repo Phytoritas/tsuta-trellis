@@ -16,54 +16,108 @@ fn scaled(area: Rect, scale: f32) -> Pixels {
 }
 
 impl Tidy {
-    /// Takes the windows over from the state. Returns whether they are other ones.
-    pub fn read(&mut self, state: &State) -> bool {
-        let tidying = &state.tidying;
-        let is_there = |window: &&WindowId| {
-            let open = state.apps.iter().flat_map(|app| &app.windows).find(|open| open.id == **window);
-            open.is_some_and(|open| !open.minimized)
+    pub fn start(&mut self, view: &View) {
+        let tidy = &view.state.tidying;
+        let start = tidy.start.unwrap_or(view.room.monitor);
+        self.selected = tidy.monitors.iter().find(|one| one.handle == start).map(|one| one.name.clone());
+        self.all = false;
+        self.read(view);
+    }
+
+    /// Keep the order of use within each monitor. The first window of each group is its main one.
+    pub fn read(&mut self, view: &View) -> bool {
+        let state = view.state;
+        let tidy = &state.tidying;
+        let monitors = &tidy.monitors;
+        let changed = self.monitors != *monitors;
+        if changed {
+            self.monitors.clone_from(monitors);
+        }
+        self.all &= monitors.len() > 1;
+        let selected = monitors
+            .iter()
+            .find(|one| Some(&one.name) == self.selected.as_ref())
+            .or_else(|| monitors.iter().find(|one| one.handle == view.room.monitor))
+            .or(monitors.first());
+        self.selected = selected.map(|one| one.name.clone());
+        let mut groups = Vec::new();
+        let mut windows = Vec::new();
+        let mut pinned = Vec::new();
+        let mut held = Vec::new();
+        let mut take = |screen: Option<isize>| {
+            let here = |window: &&WindowId| state.screen_of(**window).is_some_and(|id| screen.is_none_or(|one| id == one));
+            let moves = |window: &&WindowId| here(window) && !tidy.on_top.contains(window);
+            windows.extend(tidy.windows.iter().filter(moves).copied());
+            held.extend(tidy.held.iter().filter(moves).copied());
+            pinned.extend(tidy.on_top.iter().filter(here).copied());
+            windows.len()
         };
-        let pinned: Vec<WindowId> = tidying.on_top.iter().filter(is_there).copied().collect();
-        let moves = |window: &&WindowId| is_there(window) && !pinned.contains(window);
-        let windows: Vec<WindowId> = tidying.windows.iter().filter(moves).copied().collect();
-        let held: Vec<WindowId> = tidying.held.iter().filter(moves).copied().collect();
-        let differs = (&windows, &pinned, &held) != (&self.windows, &self.pinned, &self.held);
-        (self.windows, self.pinned, self.held) = (windows, pinned, held);
+        if monitors.is_empty() {
+            take(None);
+        } else {
+            let mut from = 0;
+            for one in monitors.iter().filter(|one| self.all || Some(*one) == selected) {
+                let end = take(Some(one.handle));
+                groups.push((one.clone(), from..end));
+                from = end;
+            }
+        }
+        let differs = changed || (&windows, &pinned, &held, &groups) != (&self.windows, &self.pinned, &self.held, &self.groups);
+        (self.windows, self.pinned, self.held, self.groups) = (windows, pinned, held, groups);
         differs
     }
 
-    /// The monitor the windows are on.
-    pub fn monitor(&self, view: &View) -> isize {
-        let first = self.windows.first().or(self.held.first()).or(self.pinned.first());
-        let open = first.and_then(|first| {
-            view.state.apps.iter().flat_map(|app| &app.windows).find(|open| open.id == *first).map(|open| open.monitor)
-        });
-        open.unwrap_or(view.room.monitor)
+    pub fn used_layout(&self, state: &State) -> Option<tsuta_shell::tidy::Layout> {
+        if self.groups.is_empty() {
+            return state.tidying.layout;
+        }
+        let mut used = self
+            .groups
+            .iter()
+            .filter(|(_, range)| !range.is_empty())
+            .map(|(one, _)| state.tidying.layouts.get(&one.name).copied());
+        let first = used.next()?;
+        used.all(|layout| layout == first).then_some(first).flatten()
     }
 
-    /// Works out all places at once. The engine corrects them afterwards, because only it knows how small a window
-    /// can get.
+    /// The work area of the preview in screen pixels and in units of the board's monitor.
     pub fn reckon(&mut self, view: &View) {
-        let monitors = &self.facts.monitors;
-        let monitor = self.monitor(view);
-        let at = |handle| monitors.iter().position(|one| one.handle == handle);
-        if let (Some(place), Some(own)) = (at(monitor), at(view.room.monitor)) {
-            let (target, own) = (&monitors[place], &monitors[own]);
-            (self.work, self.dpi, self.origin) = (target.work, target.dpi, (target.work.left, target.work.top));
+        if let Some((first, _)) = self.groups.first() {
+            let own = self.monitors.iter().find(|one| one.handle == view.room.monitor).unwrap_or(first);
+            let work = self.groups.iter().fold(first.work, |area, (one, _)| Pixels {
+                left: area.left.min(one.work.left),
+                top: area.top.min(one.work.top),
+                right: area.right.max(one.work.right),
+                bottom: area.bottom.max(one.work.bottom),
+            });
+            (self.work, self.dpi, self.origin) = (work, first.dpi, (work.left, work.top));
             let part = |length: i32| length as f32 / view.scale;
-            let (x, y) = (target.work.left - own.area.left, target.work.top - own.area.top);
-            self.area = Some(Rect::new(part(x), part(y), part(target.work.width()), part(target.work.height())));
-            self.other_monitor = (monitor != view.room.monitor).then_some(place + 1);
+            let (x, y) = (work.left - own.area.left, work.top - own.area.top);
+            self.area = Some(Rect::new(part(x), part(y), part(work.width()), part(work.height())));
         } else {
-            // Pictures have no window and no monitor. Their windows stand below the bar.
             let work = if view.window.0 == 0 { view.room.free() } else { view.room.work };
             let corner = scaled(view.room.work, view.scale);
             (self.work, self.dpi) = (scaled(work, view.scale), (96.0 * view.scale).round() as u32);
-            (self.origin, self.area, self.other_monitor) = ((corner.left, corner.top), None, None);
+            (self.origin, self.area) = ((corner.left, corner.top), None);
         }
-        let smallest = vec![Smallest::default(); self.windows.len()];
-        let gap = pixels(GAP, self.dpi);
-        self.frames = LAYOUTS.map(|layout| frames_with(layout, self.work, gap, self.main.0, self.main.1, &smallest));
+        let sizes: Vec<_> =
+            self.windows.iter().map(|id| self.known(*id).map(|known| known.smallest).unwrap_or_default()).collect();
+        self.frames = LAYOUTS.map(|layout| {
+            let frames =
+                |area, dpi, sizes: &[Smallest]| frames_with(layout, area, pixels(GAP, dpi), self.main.0, self.main.1, sizes);
+            if self.groups.is_empty() {
+                return frames(self.work, self.dpi, &sizes);
+            }
+            self.groups.iter().flat_map(|(one, range)| frames(one.work, one.dpi, &sizes[range.clone()])).collect()
+        });
+    }
+
+    pub fn tall(&self) -> bool {
+        !self.all && self.work.height() > self.work.width()
+    }
+
+    pub fn swaps(&self) -> bool {
+        if self.groups.is_empty() { self.windows.len() > 1 } else { self.groups.iter().any(|(_, range)| range.len() > 1) }
     }
 
     pub fn known(&self, window: WindowId) -> Option<&Known> {
@@ -113,8 +167,19 @@ impl Tidy {
 
     /// The border between the main window and the others in the small picture of the wide layout, within its entry.
     pub fn border(&self, plan: &Plan) -> Option<Rect> {
+        if self.all {
+            return None;
+        }
         let frames = &self.frames[WIDE];
         let (main, other) = (frames.first()?, frames.get(1)?);
+        if self.tall() {
+            let (top, bottom) = if self.main.0 { (other.bottom, main.top) } else { (main.bottom, other.top) };
+            if top > bottom {
+                return None;
+            }
+            let small = shrunk(self.work, Pixels { top, bottom, ..self.work }, plan.small());
+            return Some(Rect::new(small.x, small.center().y - 5.0, small.w, 10.0));
+        }
         let between = if self.main.0 { (other.right, main.left) } else { (main.right, other.left) };
         if between.0 > between.1 {
             return None;

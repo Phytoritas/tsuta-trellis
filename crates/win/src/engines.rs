@@ -27,7 +27,7 @@ use tsuta_shell::system::load::{CardMeter, LoadState, LoadWatch};
 use tsuta_shell::system::media::{MediaChange, Progress, Track};
 use tsuta_shell::system::sound::{SoundState, SoundWish};
 use tsuta_shell::system::tray::{self, TrayWish};
-use tsuta_shell::tidy::{Order, TidyChange, is_held};
+use tsuta_shell::tidy::{TidyChange, is_held};
 use tsuta_shell::windows::{Action, Look as Seen, Pin, Pins, Program, Start, Target, WindowChange};
 use tsuta_shell::workspace::day;
 use tsuta_shell::workspace::desks::{DeskChange, Outcome};
@@ -361,21 +361,9 @@ impl Engines {
         let moves = |open: &&Open| !open.minimized && !state.tidying.on_top.contains(&open.id);
         let windows = self.recent.iter().filter_map(find).filter(moves);
         let (held, windows): (Vec<&Open>, Vec<&Open>) = windows.partition(|open| self.held.get(&open.id) == Some(&true));
-        let monitor = windows.first().or(held.first()).map(|open| open.monitor);
-        let there = |windows: Vec<&Open>| -> Vec<WindowId> {
-            windows.into_iter().filter(|open| Some(open.monitor) == monitor).map(|open| open.id).collect()
-        };
-        let (windows, held) = (there(windows), there(held));
-        (state.tidying.windows, state.tidying.held) = (windows, held);
-    }
-
-    fn order(&self, state: &State, layout: tsuta_shell::tidy::Layout) -> Order {
-        let first = state.tidying.windows.first();
-        let all = state.apps.iter().flat_map(|app| &app.windows);
-        let monitor = first.and_then(|first| all.into_iter().find(|open| open.id == *first)).map_or(0, |open| open.monitor);
-        let tidying = &state.tidying;
-        let (main_right, main_share) = (tidying.main_right, tidying.main_share);
-        Order { layout, monitor, main_right, main_share, windows: tidying.windows.clone() }
+        state.tidying.front = self.recent.iter().find_map(|id| state.screen_of(*id));
+        state.tidying.windows = windows.into_iter().map(|open| open.id).collect();
+        state.tidying.held = held.into_iter().map(|open| open.id).collect();
     }
 
     /// Changes the pins here at once and in the file on a worker.
@@ -1198,12 +1186,32 @@ impl Engine for Engines {
             }
 
             Command::TryLayout(layout) => {
-                let (order, post) = (self.order(state, layout), self.post.clone());
+                let (order, post) = (state.order_on(layout, state.first_screen()), self.post.clone());
                 self.shell.tidy().preview(order, move |frames| post.put(News::Frames(layout, frames)));
             }
             Command::Arrange(layout) => {
-                let order = self.order(state, layout);
+                let order = state.order_on(layout, state.first_screen());
                 self.shell.tidy().arrange(order);
+            }
+            Command::ArrangeOn(layout, screens) => {
+                let orders = state
+                    .tidying
+                    .monitors
+                    .iter()
+                    .filter(|one| screens.contains(&one.handle))
+                    .map(|one| (one.clone(), state.order_on(layout, one.handle)))
+                    .filter(|(_, order)| !order.windows.is_empty())
+                    .collect();
+                self.shell.tidy().arrange_each(orders);
+            }
+            Command::SendTo { window, from, to } => {
+                let screen = |handle| state.tidying.monitors.iter().find(|one| one.handle == handle);
+                if state.screen_of(window) == Some(from)
+                    && state.tidying.windows.contains(&window)
+                    && let (Some(from), Some(to)) = (screen(from), screen(to))
+                {
+                    self.shell.tidy().send_to(window, from.clone(), to.clone());
+                }
             }
             Command::UndoArrange => self.shell.tidy().undo(),
             Command::KeepOnTop(window, on) => self.shell.tidy().keep_on_top(window, on),

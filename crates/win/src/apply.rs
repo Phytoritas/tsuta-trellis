@@ -208,7 +208,17 @@ impl State {
                 self.tidying.main_share = *share;
                 return Some(What::Tidying);
             }
-            Command::Arrange(layout) => {
+            Command::Arrange(layout) | Command::ArrangeOn(layout, _) => {
+                let first = self.first_screen();
+                let screens = match command {
+                    Command::ArrangeOn(_, screens) => screens.as_slice(),
+                    _ => std::slice::from_ref(&first),
+                };
+                for screen in &self.tidying.monitors {
+                    if screens.contains(&screen.handle) && !self.order_on(*layout, screen.handle).windows.is_empty() {
+                        self.tidying.layouts.insert(screen.name.clone(), *layout);
+                    }
+                }
                 self.tidying.layout = Some(*layout);
                 return Some(What::Tidying);
             }

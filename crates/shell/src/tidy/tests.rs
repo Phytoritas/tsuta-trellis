@@ -146,3 +146,20 @@ fn our_windows_leave_recordings_in_sharing_mode() {
     tidy.share(false);
     assert_eq!(affinity(), WDA_NONE.0);
 }
+
+#[test]
+fn two_groups_leave_one_step_even_with_a_missing_window() {
+    let monitor = far_away();
+    let one = TestWindow::new("Tsuta first group");
+    let two = TestWindow::new("Tsuta second group");
+    let frame = Rect::new(-29_900, -29_900, 500, 400);
+    let mut together = move_all(&[(one.id, frame)], &monitor);
+    let missing = WindowId(0x7fff_fff0);
+    together.include(move_all(&[(two.id, frame), (missing, frame)], &monitor));
+    let steps = Mutex::default();
+    let change = together.remembered(&steps);
+    assert!(matches!(change, TidyChange::Arranged { left: 1, gone, .. } if gone == [missing]));
+    let mut steps = lock(&steps);
+    assert_eq!(steps.pop().unwrap().len(), 2);
+    assert!(steps.is_empty());
+}
