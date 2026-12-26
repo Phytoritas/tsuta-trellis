@@ -46,6 +46,7 @@ impl Act {
             Self::Quiet if s.quiet == Quiet::Off => either("방해 금지 꺼짐", "Do not disturb off"),
             Self::Quiet => either("방해 금지 켜짐", "Do not disturb on"),
             Self::Clear => either("모두 지우기", "Clear all"),
+            Self::Access if s.alerts.problem == Some(Problem::Unspecified) => either("권한 요청", "Allow"),
             Self::Access => either("권한 설정", "Settings"),
             Self::Retry => either("다시 시도", "Try again"),
             Self::Remove(_) => either("알림 지우기", "Dismiss notification"),
@@ -95,7 +96,7 @@ fn message(s: &State) -> Option<(&'static str, Option<Act>)> {
         return None;
     }
     Some(match inbox.problem {
-        Some(Problem::Access) => {
+        Some(Problem::Unspecified | Problem::Access) => {
             (either("Windows에서 알림을 읽을 권한이 필요해요.", "Allow notification access in Windows."), Some(Act::Access))
         }
         Some(Problem::Read) => (either("알림을 불러오지 못했어요.", "Couldn’t load notifications."), Some(Act::Retry)),

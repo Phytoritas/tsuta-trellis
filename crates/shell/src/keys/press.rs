@@ -2,6 +2,7 @@
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 const BUTTONS: [VIRTUAL_KEY; 5] = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2];
+const LETTERS: [VIRTUAL_KEY; 3] = [VK_E, VK_N, VK_A];
 
 /// Win down already read all five buttons. A short click may have ended before the hook was ready.
 pub(super) fn clicked_since_down(read: impl Fn(VIRTUAL_KEY) -> i16) -> bool {
@@ -14,6 +15,7 @@ pub(super) fn clicked_since_down(read: impl Fn(VIRTUAL_KEY) -> i16) -> bool {
 #[derive(Clone, Copy, Default)]
 pub(super) struct Take {
     pub start: bool,
+    pub panels: bool,
     pub trellis: bool,
     pub folders: bool,
 }
@@ -23,6 +25,8 @@ pub(super) enum Act {
     Pass,
     Mask,
     Start,
+    Notifications,
+    QuickSettings,
     Trellis,
     Explorer,
     Eat,
@@ -32,8 +36,8 @@ pub(super) enum Act {
 pub(super) struct Press {
     win: Option<VIRTUAL_KEY>,
     alone: bool,
-    /// Even after Win comes up, its E must not repeat into another window.
-    swallowed: Option<u32>,
+    /// Releases and repeats can interleave, even after Win comes up.
+    swallowed: [Option<u32>; LETTERS.len()],
 }
 
 impl Press {
@@ -43,6 +47,12 @@ impl Press {
 
     pub fn interrupt(&mut self) {
         self.alone = false;
+    }
+
+    pub fn pass(&mut self, key: VIRTUAL_KEY) {
+        if let Some(i) = LETTERS.iter().position(|&letter| letter == key) {
+            self.swallowed[i] = None;
+        }
     }
 
     pub fn key(
@@ -55,12 +65,12 @@ impl Press {
     ) -> Act {
         use Act::*;
         // A missed release must not eat the next word. Even the slowest repeat starts within a second.
-        if down
-            && self
-                .swallowed
-                .is_some_and(|last| time.wrapping_sub(last) > 1500)
-        {
-            self.swallowed = None;
+        if down {
+            for previous in &mut self.swallowed {
+                if previous.is_some_and(|last| time.wrapping_sub(last) > 1500) {
+                    *previous = None;
+                }
+            }
         }
         let modified = || held(VK_CONTROL) || held(VK_SHIFT) || held(VK_MENU);
         if matches!(key, VK_LWIN | VK_RWIN) {
@@ -74,8 +84,9 @@ impl Press {
                 self.alone = take.start
                     && !held(other)
                     && !modified()
-                    && self.swallowed.is_none()
+                    && self.swallowed.iter().all(Option::is_none)
                     && !held(VK_E)
+                    && !(take.panels && (held(VK_N) || held(VK_A)))
                     && !BUTTONS.into_iter().any(&held);
                 return if self.alone { Mask } else { Pass };
             }
@@ -85,27 +96,30 @@ impl Press {
             return if start && take.start { Start } else { Pass };
         }
         self.interrupt();
-        if key != VK_E {
+        let Some(i) = LETTERS.iter().position(|&letter| letter == key) else {
             return Pass;
-        }
-        if self.swallowed.take().is_some() {
+        };
+        if self.swallowed[i].take().is_some() {
             if down {
-                self.swallowed = Some(time);
+                self.swallowed[i] = Some(time);
             }
             return Eat;
         }
         if down
-            && (take.trellis || take.folders)
-            && !held(VK_E)
             && self.win.is_some_and(&held)
+            && !held(key)
             && !(held(VK_LWIN) && held(VK_RWIN))
             && !modified()
         {
-            if !take.trellis {
-                return Explorer;
-            }
-            self.swallowed = Some(time);
-            return Trellis;
+            let action = match key {
+                VK_E if take.trellis => Trellis,
+                VK_E if take.folders => return Explorer,
+                VK_N if take.panels => Notifications,
+                VK_A if take.panels => QuickSettings,
+                _ => return Pass,
+            };
+            self.swallowed[i] = Some(time);
+            return action;
         }
         Pass
     }
@@ -118,6 +132,7 @@ mod tests {
 
     const BOTH: Take = Take {
         start: true,
+        panels: true,
         trellis: true,
         folders: true,
     };
@@ -196,6 +211,7 @@ mod tests {
         let mut press = Press::default();
         let take = Take {
             start: false,
+            panels: false,
             trellis: true,
             folders: false,
         };
@@ -228,6 +244,7 @@ mod tests {
             press.key(
                 Take {
                     start: true,
+                    panels: false,
                     trellis: false,
                     folders: false,
                 },
@@ -246,6 +263,39 @@ mod tests {
             press.key(BOTH, VK_LWIN, false, 3011, |k| k == VK_LWIN),
             Start
         );
+    }
+
+    #[test]
+    fn panel_shortcuts_take_only_unmodified_chords_and_match_each_release() {
+        for win in [VK_LWIN, VK_RWIN] {
+            let mut press = Press::default();
+            let held = |key| key == win;
+            let off = Take {
+                panels: false,
+                ..BOTH
+            };
+            assert_eq!(press.key(BOTH, win, true, 0, |_| false), Mask);
+            for (letter, action, time) in [(VK_A, QuickSettings, 1), (VK_N, Notifications, 5)] {
+                assert_eq!(press.key(off, letter, true, time, held), Pass);
+                for other in [VK_CONTROL, VK_MENU, VK_SHIFT, letter, VK_LWIN, VK_RWIN] {
+                    if other != win {
+                        assert_eq!(
+                            press.key(BOTH, letter, true, time + 1, |k| held(k) || k == other),
+                            Pass
+                        );
+                    }
+                }
+                assert_eq!(press.key(BOTH, letter, true, time + 2, held), action);
+                assert_eq!(press.key(BOTH, letter, true, time + 3, held), Eat);
+            }
+            assert_eq!(press.key(BOTH, VK_E, true, 9, held), Trellis);
+            assert_eq!(press.key(BOTH, win, false, 10, held), Pass);
+            for (time, letter) in [(11, VK_N), (14, VK_E), (17, VK_A)] {
+                assert_eq!(press.key(off, letter, true, time, |_| false), Eat);
+                assert_eq!(press.key(off, letter, false, time + 1, |_| false), Eat);
+                assert_eq!(press.key(off, letter, true, time + 2, |_| false), Pass);
+            }
+        }
     }
 
     #[test]

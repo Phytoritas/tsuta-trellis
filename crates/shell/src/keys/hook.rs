@@ -15,6 +15,8 @@ const START: u32 = WM_OWN + 1;
 const TRELLIS: u32 = WM_OWN + 2;
 const EXPLORER: u32 = WM_OWN + 3;
 const INTERRUPTED: u32 = WM_OWN + 4;
+const NOTIFICATIONS: u32 = WM_OWN + 5;
+const QUICK_SETTINGS: u32 = WM_OWN + 6;
 const UNUSED: VIRTUAL_KEY = VIRTUAL_KEY(0xe8);
 const ACTIVATE: i32 = 1;
 const RELEASE: usize = 2;
@@ -68,9 +70,12 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     post(EXPLORER);
                 }
                 Act::Trellis if post(TRELLIS) => return LRESULT(1),
-                Act::Trellis => {
-                    state.press = Press::default();
+                Act::Notifications if post(NOTIFICATIONS) => return LRESULT(1),
+                Act::QuickSettings if post(QUICK_SETTINGS) => return LRESULT(1),
+                Act::Trellis | Act::Notifications | Act::QuickSettings => {
+                    state.press.pass(key);
                     STATE.set(Some(state));
+                    post(INTERRUPTED);
                 }
                 Act::Eat => return LRESULT(1),
                 Act::Pass if alone && state.press.alone().is_none() => {
@@ -273,7 +278,7 @@ impl Hook {
         {
             return;
         }
-        if !registered && action == TRELLIS && !self.masked {
+        if !registered && action != START && !self.masked {
             mask();
         }
         self.deliver();
@@ -282,6 +287,8 @@ impl Hook {
     fn deliver(&mut self) {
         match self.cancel() {
             Some(START) => (self.sink)(Event::Start),
+            Some(NOTIFICATIONS) => (self.sink)(Event::Notifications),
+            Some(QUICK_SETTINGS) => (self.sink)(Event::QuickSettings),
             Some(TRELLIS) => {
                 let _ = unsafe {
                     PostMessageW(
@@ -319,9 +326,12 @@ impl Listener for Hook {
                     )
                 };
             }
-            TRELLIS if self.take.trellis => {
+            TRELLIS | NOTIFICATIONS | QUICK_SETTINGS
+                if (message == TRELLIS && self.take.trellis)
+                    || (message != TRELLIS && self.take.panels) =>
+            {
                 self.stop_mouse();
-                self.activate(TRELLIS);
+                self.activate(message);
                 self.masked = false;
             }
             WM_TIMER if w.0 == RELEASE && self.mouse.is_some() => {

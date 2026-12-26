@@ -681,6 +681,7 @@ pub enum Command {
     StartWithWindows(bool),
     /// Hide the taskbar of Windows as long as this program runs.
     Instead(bool),
+    NotificationShortcuts(bool),
     /// What was chosen in the card of the first start.
     Welcomed {
         starts: bool,

@@ -40,6 +40,8 @@ pub(crate) type Trouble = Box<dyn FnOnce(::windows::core::Error) + Send>;
 pub enum Event {
     /// A lone press of either Windows key.
     Start,
+    Notifications,
+    QuickSettings,
     Bars(bars::BarChange),
     Windows(windows::WindowChange),
     Tidy(tidy::TidyChange),

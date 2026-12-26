@@ -1212,6 +1212,10 @@ pub fn own_menu(state: &State) -> Menu {
         let wallpaper = state.settings.wallpaper;
         items.push(Entry::new(words::with_windows(), None, Command::StartWithWindows(!starts)).ticked(starts).apart());
         items.push(Entry::new(words::instead(), None, Command::Instead(!instead)).ticked(instead));
+        if instead {
+            let on = state.settings.notification_shortcuts;
+            items.push(Entry::new(words::notification_shortcuts(), None, Command::NotificationShortcuts(!on)).ticked(on));
+        }
         items.push(Entry::new(words::wallpaper(), None, Command::Wallpaper(!wallpaper)).ticked(wallpaper));
     }
     items.push(Entry::new(words::quit(), Some(Icon::Power), Command::Quit).apart());
@@ -1285,6 +1289,22 @@ mod tests {
         }
         state.starts = None;
         assert!(!own_menu(&state).items.iter().any(|item| item.text == words::windows_colours()));
+    }
+
+    #[test]
+    fn only_a_replaced_bar_offers_notification_shortcuts() {
+        let _turn = crate::words::speak(Language::Korean);
+        let mut state = demo::state(false);
+        let item = |state: &State| own_menu(state).items.into_iter().find(|item| item.text == words::notification_shortcuts());
+        state.settings.instead = false;
+        assert!(item(&state).is_none());
+        state.settings.instead = true;
+        for on in [true, false] {
+            let switch = item(&state).unwrap();
+            assert_eq!(switch.ticked, on);
+            assert!(matches!(switch.command, Some(Command::NotificationShortcuts(next)) if next != on));
+            state.apply(switch.command.as_ref().unwrap());
+        }
     }
 
     #[test]

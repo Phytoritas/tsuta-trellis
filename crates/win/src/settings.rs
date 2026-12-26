@@ -37,6 +37,8 @@ pub struct Settings {
     pub record_day: bool,
     /// The taskbar of Windows is hidden as long as this program runs.
     pub instead: bool,
+    /// Win+N and Win+A follow the bar when it replaces the taskbar.
+    pub notification_shortcuts: bool,
     /// The card of the first start was answered.
     pub welcomed: bool,
     /// None until something was changed.
@@ -57,6 +59,7 @@ impl Default for Settings {
             slim_bars: true,
             record_day: false,
             instead: false,
+            notification_shortcuts: true,
             welcomed: false,
             scenery: None,
             wallpaper: false,
@@ -128,6 +131,7 @@ mod tests {
         settings.gauges = false;
         settings.wallpaper = true;
         settings.windows_colours = true;
+        settings.notification_shortcuts = false;
         settings.city = Some(crate::weather::CITIES[0].city());
         notes.add_todo("종이 두께 묻기", 42);
         files.keep_settings(&settings);
@@ -141,6 +145,7 @@ mod tests {
         let short: Settings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
         assert!(!short.wallpaper);
         assert!(!short.windows_colours);
+        assert!(short.notification_shortcuts);
         assert_eq!((short.theme, short.gauges), (ThemeChoice::Dark, true));
         std::fs::remove_dir_all(&home).unwrap();
     }

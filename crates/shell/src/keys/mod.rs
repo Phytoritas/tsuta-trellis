@@ -1,4 +1,4 @@
-//! Follows the two choices made in Trellis. Its changes announce SHCNE_ASSOCCHANGED.
+//! Follows the bar settings and the choices Trellis announces with SHCNE_ASSOCCHANGED.
 mod hook;
 mod press;
 
@@ -32,6 +32,7 @@ pub(crate) struct Keys {
 impl Keys {
     pub fn start(
         mode: Mode,
+        panels: bool,
         link: Option<Arc<Mutex<TrellisLink>>>,
         sink: Sink,
         trouble: Trouble,
@@ -48,6 +49,7 @@ impl Keys {
             let mut keeper = Keeper {
                 window,
                 mode,
+                panels,
                 sink,
                 link,
                 trellis: None,
@@ -84,11 +86,19 @@ impl Keys {
             keeper.read();
         });
     }
+
+    pub fn set_panels(&self, panels: bool) {
+        self.0.run(move |keeper| {
+            keeper.panels = panels;
+            keeper.read();
+        });
+    }
 }
 
 struct Keeper {
     window: HWND,
     mode: Mode,
+    panels: bool,
     sink: Sink,
     link: Option<Arc<Mutex<TrellisLink>>>,
     trellis: Option<Trellis>,
@@ -125,6 +135,7 @@ impl Keeper {
     fn read(&mut self) {
         let mut take = Take {
             start: self.mode == Mode::Instead,
+            panels: self.mode == Mode::Instead && self.panels,
             trellis: false,
             folders: false,
         };
