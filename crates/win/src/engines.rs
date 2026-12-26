@@ -2,6 +2,7 @@
 //! the state. Nothing in this file waits for a disk, a network or another program.
 
 mod alerts;
+mod apps;
 mod calendars;
 mod colours;
 mod personal;
@@ -110,6 +111,7 @@ enum News {
     ShowPath(PathBuf),
     NotStarted,
     NotOpened,
+    AppFailed(crate::apps::Failure),
     NotSaved,
     /// Trellis did not become the program for folders.
     FoldersStay,
@@ -320,7 +322,7 @@ impl Engines {
             let key = pin.key();
             let program = match &pin.target {
                 Target::App(id) => Program::new(None, Some(id.clone())),
-                Target::File(path) => Program::new(Some(path.clone()), None),
+                Target::File(path) => Program::new(Some(path.clone()), pin.window_id.clone()),
             };
             self.programs.entry(key.clone()).or_insert_with(|| Arc::new(program));
             apps.push(App { key, name: pin.name.clone(), pin: Some(place), ..App::default() });
@@ -328,6 +330,7 @@ impl Engines {
         for entry in list.entries.iter().filter(|entry| entry.here) {
             let open = Open {
                 id: entry.window,
+                process: entry.process,
                 title: entry.title.to_string(),
                 minimized: entry.minimized,
                 active: list.active == Some(entry.window),
@@ -353,7 +356,11 @@ impl Engines {
                 apps[place].calls = true;
             }
         }
+        let live = state.starts.is_some() && personal::allowed(self.keeps_room);
         for app in &mut apps {
+            if live {
+                app.program = self.programs.get(&app.key).cloned();
+            }
             app.icon = state.icons.get(&app.key).cloned();
             if let Some(name) = self.names.get(&app.key).filter(|_| app.pin.is_none()) {
                 app.name = name.clone();
@@ -1088,6 +1095,7 @@ impl Engines {
             News::ShowPath(path) => self.show_path(path),
             News::NotStarted => reply.say(words::not_started()),
             News::NotOpened => reply.say(words::not_opened()),
+            News::AppFailed(reason) => reply.say(reason.words()),
             News::NotSaved => reply.say(words::not_saved()),
             News::FoldersStay => reply.say(words::folders_stay()),
         }
@@ -1179,6 +1187,12 @@ impl Engine for Engines {
     }
     fn carry_out(&mut self, state: &mut State, command: Command) -> Reply {
         let mut reply = Reply::default();
+        if matches!(command, Command::App(_) | Command::NewWindow(_))
+            && (state.starts.is_none() || !personal::allowed(self.keeps_room))
+        {
+            reply.say(words::either("체험 중에는 사용할 수 없어요", "Unavailable in the trial"));
+            return reply;
+        }
         if matches!(command, Command::WindowsColours(_)) && !personal::allowed(self.keeps_room) {
             reply.say(words::colours_trial());
             return reply;
@@ -1215,14 +1229,11 @@ impl Engine for Engines {
                 let open = state.app(&key).into_iter().flat_map(|app| &app.windows);
                 open.for_each(|open| windows.iter().for_each(|windows| windows.close(open.id)));
             }
-            Command::NewWindow(key) => {
-                let pin = self.pins.iter().find(|pin| pin.key() == key).map(Pin::start);
-                let program = || self.programs.get(&key).and_then(|program| Target::of(program)).map(Start::from);
-                match pin.or_else(program) {
-                    Some(start) => self.launch(start),
-                    None => reply.say(words::not_started()),
-                }
-            }
+            Command::App(wish) => self.app_action(state, wish, &mut reply),
+            Command::NewWindow(key) => match self.app_start(&key) {
+                Some(start) => self.launch(start),
+                None => reply.say(words::not_started()),
+            },
             Command::Start(start) => self.launch(start),
             Command::OpenFile(path) => self.open_file(path),
             // Trellis needs the full path to select the file in its folder.
@@ -1688,7 +1699,7 @@ fn shell_open(address: &HSTRING) -> bool {
     opened.0 as usize > 32
 }
 
-fn shared(picture: &tsuta_shell::Picture) -> Arc<Picture> {
+pub(crate) fn shared(picture: &tsuta_shell::Picture) -> Arc<Picture> {
     Arc::new(Picture { width: picture.width, height: picture.height, pixels: picture.pixels.to_vec() })
 }
 

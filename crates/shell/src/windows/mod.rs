@@ -1,9 +1,11 @@
 //! The windows of all programs, and what can be done with them.
 
 mod act;
+mod apps;
 mod borrowed;
 pub mod colours;
 mod helper;
+pub mod jumps;
 mod list;
 mod looks;
 mod pins;

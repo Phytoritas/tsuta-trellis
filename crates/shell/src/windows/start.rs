@@ -72,6 +72,18 @@ impl From<Target> for Start {
 
 /// Waits until Windows has handed the start on, so it belongs on a worker.
 pub(crate) fn start_now(start: &Start) -> Result<()> {
+    execute(start, PCWSTR::null())
+}
+
+pub(super) fn elevated(start: &Start) -> Result<()> {
+    if !matches!(&start.target, Target::File(path) if path.is_absolute() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")))
+    {
+        return Err(windows::Win32::Foundation::E_INVALIDARG.into());
+    }
+    execute(start, windows::core::w!("runas"))
+}
+
+fn execute(start: &Start, verb: PCWSTR) -> Result<()> {
     let arguments = wide(&start.arguments);
     let file = match &start.target {
         Target::App(id) if id.contains('!') => {
@@ -95,6 +107,7 @@ pub(crate) fn start_now(start: &Start) -> Result<()> {
     let mut about = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: verb,
         lpFile: text(&file),
         lpParameters: if start.arguments.is_empty() {
             PCWSTR::null()

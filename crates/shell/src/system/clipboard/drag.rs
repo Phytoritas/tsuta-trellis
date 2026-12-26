@@ -55,11 +55,14 @@ impl Drop for Registration {
     }
 }
 
-type Receive = Arc<dyn Fn(Option<(Content, String)>) + Send + Sync>;
+type Receive = Arc<dyn Fn(String, Option<(Content, String)>) + Send + Sync>;
+type Hit = Box<dyn Fn(POINTL) -> Option<String> + Send + Sync>;
 #[implement(IDropTarget)]
 struct Target {
-    /// Told when something that can be taken comes over the window and when it goes again.
-    over: Box<dyn Fn(bool) + Send + Sync>,
+    /// Only bar buttons need a hit test. The drawer takes the whole surface.
+    hit: Option<Hit>,
+    over: Box<dyn Fn(Option<String>) + Send + Sync>,
+    pointed: Mutex<Option<String>>,
     receive: Receive,
     origin: Mutex<Destination>,
 }
@@ -69,8 +72,35 @@ pub fn register(
     over: impl Fn(bool) + Send + Sync + 'static,
     receive: impl Fn(Option<(Content, String)>) + Send + Sync + 'static,
 ) -> Result<Registration> {
+    register_target(
+        window,
+        None,
+        move |key| over(key.is_some()),
+        move |_, item| receive(item),
+    )
+}
+
+/// Hit-test at release, before reading data. The bar may rearrange its
+/// buttons while a drag source prepares a file on a worker.
+pub fn register_at(
+    window: HWND,
+    hit: impl Fn(POINTL) -> Option<String> + Send + Sync + 'static,
+    over: impl Fn(Option<String>) + Send + Sync + 'static,
+    receive: impl Fn(String, Option<(Content, String)>) + Send + Sync + 'static,
+) -> Result<Registration> {
+    register_target(window, Some(Box::new(hit)), over, receive)
+}
+
+fn register_target(
+    window: HWND,
+    hit: Option<Hit>,
+    over: impl Fn(Option<String>) + Send + Sync + 'static,
+    receive: impl Fn(String, Option<(Content, String)>) + Send + Sync + 'static,
+) -> Result<Registration> {
     let target: IDropTarget = Target {
+        hit,
         over: Box::new(over),
+        pointed: Mutex::default(),
         receive: Arc::new(receive),
         origin: Mutex::default(),
     }
@@ -94,51 +124,82 @@ fn effect(out: *mut DROPEFFECT) -> Result<bool> {
     Ok(copy)
 }
 
+impl Target_Impl {
+    fn point_to(&self, key: Option<String>) {
+        let mut pointed = lock(&self.pointed);
+        if *pointed != key {
+            *pointed = key.clone();
+            drop(pointed);
+            (self.over)(key);
+        }
+    }
+
+    fn effect(&self, at: POINTL, out: *mut DROPEFFECT, release: bool) -> Result<Option<String>> {
+        let copy = effect(out)?;
+        // Even a move-only drag can bring a window to the front.
+        let key = match &self.hit {
+            None => copy.then(String::new),
+            Some(hit) if copy || !release => hit(at),
+            Some(_) => None,
+        };
+        if key.is_none() {
+            unsafe { out.write(DROPEFFECT_NONE) }
+        }
+        Ok(key)
+    }
+}
+
 impl IDropTarget_Impl for Target_Impl {
     fn DragEnter(
         &self,
         _: Ref<IDataObject>,
         _: MODIFIERKEYS_FLAGS,
-        _: &POINTL,
+        at: &POINTL,
         out: *mut DROPEFFECT,
     ) -> Result<()> {
         // On release the foreground can already be the drawer. Remember
         // the previous app while it is still carrying the selection.
-        *lock(&self.origin) = Destination::remember(unsafe { GetForegroundWindow() });
-        if effect(out)? {
-            (self.over)(true);
+        if self.hit.is_none() {
+            *lock(&self.origin) = Destination::remember(unsafe { GetForegroundWindow() });
         }
+        self.point_to(self.effect(*at, out, false)?);
         Ok(())
     }
-    fn DragOver(&self, _: MODIFIERKEYS_FLAGS, _: &POINTL, out: *mut DROPEFFECT) -> Result<()> {
-        effect(out).map(|_| ())
+    fn DragOver(&self, _: MODIFIERKEYS_FLAGS, at: &POINTL, out: *mut DROPEFFECT) -> Result<()> {
+        self.point_to(self.effect(*at, out, false)?);
+        Ok(())
     }
     fn DragLeave(&self) -> Result<()> {
-        (self.over)(false);
+        self.point_to(None);
         Ok(())
     }
     fn Drop(
         &self,
         obj: Ref<IDataObject>,
         _: MODIFIERKEYS_FLAGS,
-        _: &POINTL,
+        at: &POINTL,
         out: *mut DROPEFFECT,
     ) -> Result<()> {
-        (self.over)(false);
-        if !effect(out)? {
+        self.point_to(None);
+        let Some(key) = self.effect(*at, out, true)? else {
             return Ok(());
-        }
+        };
         unsafe { out.write(DROPEFFECT_NONE) }
         let object = AgileReference::new(obj.as_ref().ok_or(E_POINTER)?)?;
         let from = std::mem::take(&mut *lock(&self.origin));
         let receive = self.receive.clone();
+        let files_only = self.hit.is_some();
         std::thread::Builder::new()
-            .name("drawer drop".into())
+            .name("drop".into())
             .spawn(move || {
                 let read = || {
                     let _ole = Apartment::enter().ok()?;
                     let object = object.resolve().ok()?;
-                    let content = read_content(&object)?;
+                    let content = if files_only {
+                        read_files(&object)
+                    } else {
+                        read_content(&object)
+                    }?;
                     let source = match content {
                         Content::Files(_) => String::new(),
                         _ => from
@@ -148,7 +209,7 @@ impl IDropTarget_Impl for Target_Impl {
                     };
                     Some((content, source))
                 };
-                receive(read());
+                receive(key, read());
             })
             .map_err(Error::from)?;
         unsafe { out.write(DROPEFFECT_COPY) }
@@ -197,15 +258,19 @@ fn block(object: &IDataObject, id: u16, limit: usize) -> Option<Vec<u8>> {
     }
 }
 
-fn read_content(object: &IDataObject) -> Option<Content> {
-    let formats = Formats::new();
-    let bytes = |id, limit| block(object, id, limit);
-    if let Some(paths) = bytes(CF_HDROP.0, MOST_TEXT)
+fn read_files(object: &IDataObject) -> Option<Content> {
+    block(object, CF_HDROP.0, MOST_TEXT)
         .map(|b| formats::files_in(&b))
         .filter(|p| !p.is_empty())
-    {
-        return Some(Content::Files(paths.into()));
+        .map(|paths| Content::Files(paths.into()))
+}
+
+fn read_content(object: &IDataObject) -> Option<Content> {
+    if let Some(files) = read_files(object) {
+        return Some(files);
     }
+    let formats = Formats::new();
+    let bytes = |id, limit| block(object, id, limit);
     if let Some(file) = bytes(formats.png as u16, MOST_PICTURE)
         && let Some(image) = Found::Picture(file).finished()
     {
@@ -843,6 +908,9 @@ mod tests {
         let offer = files(std::slice::from_ref(&path), None);
         assert_eq!(offer.allowed(), DROPEFFECT_COPY);
         let object: IDataObject = Offered(offer.0).into();
+        assert!(
+            matches!(read_files(&object), Some(Content::Files(paths)) if paths.as_ref() == std::slice::from_ref(&path))
+        );
         unsafe {
             object.QueryGetData(&format(CF_HDROP.0)).ok().unwrap();
             let files = Medium(object.GetData(&format(CF_HDROP.0)).unwrap());

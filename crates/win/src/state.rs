@@ -38,6 +38,8 @@ pub struct App {
     pub key: String,
     pub name: String,
     pub icon: Option<Arc<Picture>>,
+    /// The shell identity used to ask for this program's Jump List.
+    pub program: Option<Arc<tsuta_shell::windows::Program>>,
     /// Its place among the pinned programs.
     pub pin: Option<usize>,
     /// In the order they were opened.
@@ -49,6 +51,7 @@ pub struct App {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Open {
     pub id: WindowId,
+    pub process: u32,
     pub title: String,
     pub minimized: bool,
     pub active: bool,
@@ -514,6 +517,7 @@ pub enum Command {
     CloseApp(String),
     /// Another window of a program by its key.
     NewWindow(String),
+    App(crate::apps::Wish),
     Start(Start),
     /// Opens a file or a folder with the program that belongs to it.
     OpenFile(PathBuf),

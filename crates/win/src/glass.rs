@@ -438,6 +438,8 @@ pub enum Made {
     Dropped(Option<(Content, String)>),
     /// Something is dragged over this window, or no longer.
     Over(WindowId, bool),
+    OverApp(WindowId, Option<String>),
+    AppDrop(String, Option<(Content, String)>),
     Done(u64, Box<dyn Any + Send>),
     Pasted(u64, String),
 }
@@ -476,13 +478,20 @@ impl Glass {
         std::mem::take(&mut *self.made.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
+    fn report(&self) -> impl Fn(Made) + Send + Sync + 'static + use<> {
+        let (made, listener) = (self.made.clone(), WindowId(self.listener.0 as isize));
+        move |result| {
+            made.lock().unwrap_or_else(PoisonError::into_inner).push(result);
+            let _ = unsafe { PostMessageW(Some(listener.handle()), WM_RESULT, WPARAM(0), LPARAM(0)) };
+        }
+    }
+
     /// Runs on a thread of its own. The result wakes the loop.
     fn send(&self, make: impl FnOnce() -> Option<Made> + Send + 'static) {
-        let (made, listener) = (self.made.clone(), WindowId(self.listener.0 as isize));
+        let report = self.report();
         let work = move || {
             if let Some(result) = make() {
-                made.lock().unwrap_or_else(PoisonError::into_inner).push(result);
-                let _ = unsafe { PostMessageW(Some(listener.handle()), WM_RESULT, WPARAM(0), LPARAM(0)) };
+                report(result);
             }
         };
         let _ = std::thread::Builder::new().name("panel".to_owned()).spawn(work);
@@ -616,19 +625,33 @@ impl Frames for Glass {
         }
     }
 
+    fn take_app_drops(&mut self, frame: &mut Frame, buttons: crate::apps::Buttons) {
+        if self.aside {
+            return;
+        }
+        let window = WindowId::from(frame.window);
+        let hit = move |at: POINTL| {
+            let mut point = POINT { x: at.x, y: at.y };
+            unsafe { ScreenToClient(window.handle(), &mut point) }.ok().ok()?;
+            buttons.at(Point { x: point.x as f32, y: point.y as f32 })
+        };
+        let over = self.report();
+        let dropped = self.report();
+        frame.drops = drag::register_at(
+            frame.window,
+            hit,
+            move |key| over(Made::OverApp(window, key)),
+            move |key, item| dropped(Made::AppDrop(key, item)),
+        )
+        .ok();
+    }
+
     fn take_drops(&mut self, frame: &mut Frame) {
         if self.aside {
             return;
         }
-        let listener = WindowId::from(self.listener);
         let window = WindowId::from(frame.window);
-        let tell = |made: Arc<Mutex<Vec<Made>>>| {
-            move |news| {
-                made.lock().unwrap_or_else(PoisonError::into_inner).push(news);
-                let _ = unsafe { PostMessageW(Some(listener.handle()), WM_RESULT, WPARAM(0), LPARAM(0)) };
-            }
-        };
-        let (over, dropped) = (tell(self.made.clone()), tell(self.made.clone()));
+        let (over, dropped) = (self.report(), self.report());
         let over = move |on| over(Made::Over(window, on));
         frame.drops = drag::register(frame.window, over, move |item| dropped(Made::Dropped(item))).ok();
     }

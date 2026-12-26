@@ -242,6 +242,7 @@ pub fn switcher(state: &mut State, programs: usize, windows: usize) {
             };
             app.windows.push(Open {
                 id,
+                process: 0,
                 title: title.into(),
                 here: true,
                 monitor: (1 + j % 3) as isize,

@@ -1,6 +1,7 @@
 //! The glass bar along the edge of the screen. It lays its parts out again after every change and paints only those
 //! that look different.
 
+use crate::apps;
 use crate::menu::{Item as Entry, Menu};
 use crate::panel::*;
 use crate::parts::plain;
@@ -144,6 +145,8 @@ pub struct Bar {
     /// Only windows, clock and bell, for the other monitors.
     slim: bool,
     spots: Vec<Spot>,
+    pub(crate) buttons: apps::Buttons,
+    hover: apps::Hover,
     /// Programs that did not fit.
     rest: Vec<String>,
     over: Option<Piece>,
@@ -172,6 +175,8 @@ impl Bar {
         Bar {
             slim,
             spots: Vec::new(),
+            buttons: apps::Buttons::default(),
+            hover: apps::Hover::default(),
             rest: Vec::new(),
             over: None,
             touch: None,
@@ -425,6 +430,9 @@ impl Bar {
     fn settle(&mut self, cx: &mut Cx) {
         let view = cx.view;
         let (spots, rest) = self.lay_out(cx.canvas, &view);
+        if self.spots.len() != spots.len() || self.spots.iter().zip(&spots).any(|(a, b)| a.piece != b.piece || a.area != b.area) {
+            self.buttons.set(spots.iter().map(|spot| (&spot.piece, spot.area)), view.scale);
+        }
         if !self.slim && view.state.settings.instead {
             let picture = |spot: &Spot| match &spot.piece {
                 Piece::Tray(id) => Some((id.clone(), spot.body.centered(16.0, 16.0).moved(view.room.bar.x, view.room.bar.y))),
@@ -579,7 +587,7 @@ impl Bar {
         Some(Hint::Words(words))
     }
 
-    fn click(&mut self, piece: &Piece, button: Button, clicks: u32, cx: &mut Cx) {
+    fn click(&mut self, piece: &Piece, button: Button, clicks: u32, mods: Mods, cx: &mut Cx) {
         if let Some(area) = self.spot(piece) {
             cx.orders.from(area);
         }
@@ -589,12 +597,15 @@ impl Bar {
             (Piece::App(key), _) => {
                 let Some(app) = cx.state.app(key) else { return };
                 match button {
+                    Button::Left if mods.shift && mods.ctrl => Command::App(apps::Wish::Administrator(key.clone())),
+                    Button::Left if mods.shift => Command::NewWindow(key.clone()),
                     Button::Left => press_app(app),
                     Button::Middle => Command::NewWindow(key.clone()),
-                    Button::Right => Command::Menu(app_menu(app)),
+                    Button::Right => Command::Menu(apps::menu(app)),
                 }
             }
             (Piece::Alerts, Button::Right) => Command::AlertSettings,
+            (Piece::Capture, Button::Right) => Command::Menu(apps::capture_menu()),
             (Piece::Bluetooth, Button::Right) => Command::BluetoothSettings,
             (Piece::Network, Button::Right) => Command::NetworkSettings,
             (Piece::Sound, Button::Right) => Command::Mute(!cx.state.sounds.muted),
@@ -954,7 +965,7 @@ impl Panel for Bar {
         }
     }
 
-    fn pointer(&mut self, pointer: Pointer, _: Mods, cx: &mut Cx) {
+    fn pointer(&mut self, pointer: Pointer, mods: Mods, cx: &mut Cx) {
         match pointer {
             Pointer::Move(at) => {
                 self.drag(at, cx);
@@ -973,7 +984,7 @@ impl Panel for Bar {
                 if let Some((piece, _, clicks)) =
                     pressed.filter(|(piece, first, _)| *first == button && !self.moved && self.over.as_ref() == Some(piece))
                 {
-                    self.click(&piece, button, clicks, cx);
+                    self.click(&piece, button, clicks, mods, cx);
                 } else if button == Button::Right && self.over.is_none() {
                     cx.orders.from(Rect::new(at.x, 0.0, 0.0, BAR_HEIGHT));
                     cx.send(Command::Menu(own_menu(cx.state)));
@@ -1021,7 +1032,30 @@ impl Panel for Bar {
         }
     }
 
+    fn done(&mut self, result: Box<dyn std::any::Any + Send>, cx: &mut Cx) {
+        if let Ok(over) = result.downcast::<apps::Over>() {
+            self.over = over.0.clone().map(Piece::App);
+            self.hint_at = None;
+            self.touch(cx);
+            if let Some(time) = self.hover.change(over.0, cx.now) {
+                cx.orders.wake_at(time);
+                cx.send(Command::Hint(None));
+            }
+        }
+    }
+
     fn woke(&mut self, cx: &mut Cx) {
+        match self.hover.wake(cx.now) {
+            Err(time) => cx.orders.wake_at(time),
+            Ok(Some(key)) => {
+                if let Some(app) = cx.state.app(&key).filter(|app| app.program.is_some())
+                    && let Some(window) = apps::front(app)
+                {
+                    cx.send(Command::Bring(window));
+                }
+            }
+            Ok(None) => {}
+        }
         match self.hint_at {
             Some(time) if time > cx.now => cx.orders.wake_at(time),
             Some(_) => {
@@ -1047,6 +1081,12 @@ impl Panel for Bar {
 
     /// Hovers over a part, by its name in the state or by the key of a program, like hover:word.
     fn demo(&mut self, step: &str, cx: &mut Cx) -> bool {
+        if let Some(which @ ("apps" | "crowded" | "empty")) = step.strip_prefix("menu:") {
+            let Some(area) = self.spot(&Piece::App("edge".into())) else { return false };
+            cx.orders.from(area);
+            cx.send(Command::Menu(apps::sample(cx.state, which)));
+            return true;
+        }
         let Some(wanted) = step.strip_prefix("hover:") else { return false };
         let piece = self.spots.iter().map(|spot| &spot.piece).find(|piece| match piece {
             Piece::App(key) => key == wanted,
@@ -1230,29 +1270,6 @@ fn press_app(app: &App) -> Command {
             Command::Bring(first.unwrap_or(&windows[0]).id)
         }
     }
-}
-
-fn app_menu(app: &App) -> Menu {
-    let mut items: Vec<Entry> = Vec::new();
-    if app.windows.len() > 1 {
-        let window = |open: &crate::state::Open| {
-            let title = if open.title.is_empty() { words::untitled() } else { &open.title };
-            Entry::new(title, None, Command::Bring(open.id)).ticked(open.active)
-        };
-        items.extend(app.windows.iter().map(window));
-    }
-    let new = Entry::new(words::new_window(), Some(Icon::Plus), Command::NewWindow(app.key.clone()));
-    items.push(if items.is_empty() { new } else { new.apart() });
-    items.push(match app.pin {
-        Some(_) => Entry::new(words::unpin(), Some(Icon::Pin), Command::Unpin(app.key.clone())),
-        None => Entry::new(words::pin(), Some(Icon::Pin), Command::Pin(app.key.clone())),
-    });
-    match &app.windows[..] {
-        [] => {}
-        [window] => items.push(Entry::new(words::close(), Some(Icon::Close), Command::CloseWindow(window.id)).apart()),
-        _ => items.push(Entry::new(words::close_all(), Some(Icon::Close), Command::CloseApp(app.key.clone())).apart()),
-    }
-    Menu { items }
 }
 
 fn theme_choices(state: &State) -> Vec<Entry> {
@@ -1498,6 +1515,30 @@ mod tests {
         let (narrow, _) = laid_out(&state, 800.0, false, &mut canvas);
         assert!(narrow.windows(2).all(|pair| pair[0].body.right() < pair[1].body.x));
         assert!(narrow.iter().any(|spot| spot.piece == Piece::More));
+    }
+
+    #[test]
+    fn app_modifiers_and_capture_buttons_keep_their_own_actions() {
+        let _turn = words::speak(Language::Korean);
+        let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
+        let state = demo::state(false);
+        let (spots, _) = laid_out(&state, 1920.0, false, &mut canvas);
+        let mut shown = shown(&state, 1920.0, false, &mut canvas);
+        let mut press = |piece: Piece, button, mods| {
+            let at = spots.iter().find(|spot| spot.piece == piece).unwrap().body.center();
+            shown.pointer(&state, &mut canvas, Pointer::Down(at, button, 1), mods);
+            shown.pointer(&state, &mut canvas, Pointer::Up(at, button), mods);
+            std::mem::take(&mut shown.orders.commands).pop().unwrap()
+        };
+        let app = Piece::App("edge".into());
+        let shift = Mods { shift: true, ..Mods::default() };
+        let both = Mods { ctrl: true, ..shift };
+        for (button, mods) in [(Button::Left, shift), (Button::Middle, Mods::default())] {
+            assert!(matches!(press(app.clone(), button, mods), Command::NewWindow(key) if key == "edge"));
+        }
+        assert!(matches!(press(app, Button::Left, both), Command::App(apps::Wish::Administrator(key)) if key == "edge"));
+        assert!(matches!(press(Piece::Capture, Button::Left, Mods::default()), Command::Capture));
+        assert!(matches!(press(Piece::Capture, Button::Right, Mods::default()), Command::Menu(menu) if menu.items.len() == 5));
     }
 
     #[test]

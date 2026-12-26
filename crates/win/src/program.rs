@@ -57,6 +57,7 @@ pub trait Frames {
     /// Gives the keyboard to the window.
     fn focus(&mut self, frame: &Self::Frame);
     fn take_drops(&mut self, _frame: &mut Self::Frame) {}
+    fn take_app_drops(&mut self, _frame: &mut Self::Frame, _buttons: crate::apps::Buttons) {}
     fn drag(&mut self, _things: Vec<crate::drawer::Thing>) {}
     fn recipient(&self) -> tsuta_shell::system::clipboard::Destination {
         Default::default()
@@ -254,7 +255,7 @@ impl<F: Frames> Program<F> {
         for site in self.sites.clone() {
             let has_bar = |pane: &Pane<F::Frame>| pane.is_bar() && pane.shown.room.monitor == site.room.monitor;
             if !self.panes.iter().any(has_bar)
-                && let Some(mut pane) = self.make(None, Box::new(Bar::new(site.slim)), site, Part::Usual)
+                && let Some(mut pane) = self.make_bar(site)
             {
                 pane.phase = Phase::Open;
                 self.panes.insert(0, pane);
@@ -314,6 +315,16 @@ impl<F: Frames> Program<F> {
     }
 
     // Opening and closing.
+
+    fn make_bar(&mut self, site: Site) -> Option<Pane<F::Frame>> {
+        let bar = Bar::new(site.slim);
+        let buttons = bar.buttons.clone();
+        let mut pane = self.make(None, Box::new(bar), site, Part::Usual)?;
+        if self.state.starts.is_some() && std::env::var_os("TSUTA_HOME").is_none() {
+            self.frames.take_app_drops(&mut pane.frame, buttons);
+        }
+        Some(pane)
+    }
 
     fn make(&mut self, screen: Option<Screen>, panel: Box<dyn Panel>, site: Site, part: Part) -> Option<Pane<F::Frame>> {
         let manners = panel.manners();
