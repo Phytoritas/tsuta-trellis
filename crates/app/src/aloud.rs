@@ -76,7 +76,7 @@ impl App {
             } else if let Target::Menu(i) = target
                 && let Some(menu) = &self.menu
                 && let Some(entry) = menu.entries.get(i)
-                && entry.command == crate::app::Command::Gather
+                && entry.enabled
             {
                 buttons.push(Named { area, name: entry.text.clone(), role: Role::Button, focused: menu.lead == Some(i) });
             }

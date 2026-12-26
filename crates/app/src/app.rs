@@ -63,6 +63,11 @@ pub enum Command {
     OpenBelow,
     OpenTab,
     OpenTerminal,
+    AdminTerminal,
+    OpenCode,
+    FolderColour,
+    Colour(Option<tsuta_ui::emblems::Tone>),
+    Visit(crate::integrations::Place),
     ShowInFolder,
     Cut,
     Copy,
@@ -171,6 +176,7 @@ pub enum Target {
     Favorite(usize),
     FavoritesSpace,
     Drive(usize),
+    Place(crate::integrations::Place),
     Tag(usize),
     SidebarEdge,
     Row {
@@ -683,6 +689,7 @@ pub struct App {
     /// Nobody used the folder yet that came with the start.
     pub fresh: bool,
     pub drives: Arc<[Drive]>,
+    pub integrations: crate::integrations::Integrations,
     pub sidebar_scroll: Glide,
     pub sidebar_area: Rect,
     pub sidebar_most: f64,
@@ -816,6 +823,7 @@ impl App {
             tab: 0,
             fresh: false,
             drives: Arc::new([]),
+            integrations: Default::default(),
             sidebar_scroll: Glide::default(),
             sidebar_area: Rect::default(),
             sidebar_most: 0.0,
@@ -944,12 +952,17 @@ impl App {
         for tab in saved.iter().filter(|_| last) {
             let mut open = Tab { split: tab.split, ..Tab::default() };
             for (pane, place) in [(0, Some(&tab.upper)), (1, tab.lower.as_ref())] {
-                if let Some(place) = place.filter(|place| !place.folder.is_empty()) {
+                if let Some(place) =
+                    place.filter(|place| !place.folder.is_empty() && !trellis_files::is_wsl(Path::new(&place.folder)))
+                {
                     let (root, folder) = (Path::new(&place.root), Path::new(&place.folder));
                     open.panes[pane].from_drive = place.from_drive;
                     open.panes[pane].show(&self.engine.files, self.settings.view(), root, folder, self.now);
                     open.panes[pane].at_end = true;
                 }
+            }
+            if open.panes[0].columns.is_empty() && !open.panes[1].columns.is_empty() {
+                open.panes.swap(0, 1);
             }
             if !open.panes[0].columns.is_empty() {
                 open.split &= !open.panes[1].columns.is_empty();
@@ -971,7 +984,7 @@ impl App {
 
     pub fn first_place(&self) -> PathBuf {
         let folders = self.settings.favorites.iter().map(|favorite| PathBuf::from(&favorite.path));
-        let first = folders.into_iter().find(|path| path.is_absolute());
+        let first = folders.into_iter().find(|path| path.is_absolute() && !trellis_files::is_wsl(path));
         first.or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("C:\\"))
     }
 
@@ -1172,6 +1185,7 @@ impl App {
     pub fn appear(&mut self) {
         if std::mem::take(&mut self.hidden) {
             self.engine.files.rest(false);
+            self.read_places();
             self.dirty = true;
             if self.subject.id.is_some() {
                 self.subject.edge = 0;
@@ -1198,6 +1212,7 @@ impl App {
             self.dirty = true;
             match event {
                 Event::Files(event) => self.files_event(event),
+                Event::Windows(result) => self.windows_result(result),
                 Event::Names { field, pattern, plan } => self.names_checked(field, pattern, plan),
                 Event::Holders(retry, holders) if !holders.is_empty() => {
                     self.ask_user(Dialog::Held(Box::new(crate::held::Held::new(*retry, holders))))
@@ -1352,6 +1367,7 @@ impl App {
         let choosing = self.choosing.is_some();
         let mut missing = None;
         let mut listed = None;
+        let mut complete = false;
         let shown = &mut self.tabs[tab].panes[pane];
         let column = &mut shown.columns[index];
         match state {
@@ -1370,6 +1386,7 @@ impl App {
                     }
                     follow_press(&mut self.press, (pane, index), column.entries(), &listing.entries);
                 }
+                complete = listing.complete;
                 let received = column.receive(listing);
                 column.scroll.to = column.scroll.to.min(column.max_scroll(row_height));
                 listed = in_front.then(|| column.path.clone());
@@ -1398,6 +1415,9 @@ impl App {
             self.choice_changed(false);
         }
         if let Some(folder) = listed {
+            if complete {
+                self.refresh_colours(&folder);
+            }
             self.listed(&folder);
         }
     }

@@ -293,6 +293,23 @@ fn cancellation_and_placeholder_flags() {
     assert!(!scan::offline(FILE_ATTRIBUTE_NORMAL.0));
 }
 #[test]
+fn only_wsl_shares_are_read_on_demand() {
+    for path in [
+        r"\\wsl.localhost\Ubuntu",
+        r"\\WSL$\Work\etc",
+        r"\\?\UNC\WSL.localhost\Test\",
+    ] {
+        assert!(is_wsl(Path::new(path)));
+    }
+    for path in [
+        r"C:\wsl.localhost",
+        r"\\wsl.localhost.org\Test",
+        r"\\network\wsl$",
+    ] {
+        assert!(!is_wsl(Path::new(path)));
+    }
+}
+#[test]
 fn offline_text_never_returns_its_content() {
     let temp = Temp::new();
     let path = temp.0.join("오프라인.txt");
@@ -305,10 +322,7 @@ fn offline_text_never_returns_its_content() {
     let (files, rx) = engine();
     let id = files.preview(&path, 128);
     assert!(matches!(body(&rx, id).body, PreviewBody::Loading));
-    assert!(matches!(
-        body(&rx, id).body,
-        PreviewBody::None | PreviewBody::Picture(_)
-    ));
+    assert!(matches!(body(&rx, id).body, PreviewBody::None));
 }
 #[test]
 fn shell_icon_has_premultiplied_pixels() {

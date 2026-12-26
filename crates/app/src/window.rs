@@ -276,6 +276,9 @@ fn create(mut app: App, opening: Opening) -> Result<Rc<Window>> {
             false => window.show(),
         }
         window.state.borrow().app.engine.results.announce_to(handle.0 as isize);
+        if !hidden {
+            window.with(|state| state.app.read_places());
+        }
         if class != EXTRA {
             let _ = PostMessageW(Some(handle), WM_READY, WPARAM(0), LPARAM(0));
         }
@@ -736,6 +739,7 @@ impl Window {
                 let about = if about.is_null() { String::new() } else { unsafe { about.to_string() }.unwrap_or_default() };
                 if about == "Environment" && settings::own_home().is_none() {
                     let _ = std::thread::Builder::new().spawn(system::renew_environment);
+                    self.with(|state| state.app.read_places());
                 }
                 self.with(|state| {
                     (state.app.system_dark, state.app.see_through) = system_look(&state.canvas.device);
@@ -749,6 +753,9 @@ impl Window {
                 None
             }
             WM_DEVICECHANGE => {
+                if matches!(wparam.0 as u32, DBT_DEVICEARRIVAL | DBT_DEVICEREMOVECOMPLETE | DBT_DEVNODES_CHANGED) {
+                    self.with(|state| state.app.read_devices());
+                }
                 if matches!(wparam.0 as u32, DBT_DEVICEARRIVAL | DBT_DEVICEREMOVECOMPLETE) {
                     self.with(|state| state.app.engine.files.refresh_drives());
                 }

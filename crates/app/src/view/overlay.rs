@@ -8,6 +8,7 @@ use crate::tags::COLORS;
 use trellis_actions::api::{Conflict, Doomed, Side};
 use trellis_files::api::FileTime;
 use trellis_words::words;
+use tsuta_ui::emblems::Emblem;
 
 const TITLE: Style = Style::new(16.0, Weight::Bold);
 const TEXT: Style = Style::new(13.5, Weight::Medium);
@@ -40,9 +41,20 @@ impl App {
         let keys = SMALL.aligned(Align::Right);
         let dot = |entry: &MenuEntry| if entry.dot.is_some() { 18.0 } else { 0.0 };
         let widths = entries.iter().map(|entry| dot(entry) + canvas.width(&entry.text, TEXT) + canvas.width(entry.keys, keys));
-        let width = (widths.fold(0.0, f32::max) + 42.0 + 14.0 + 34.0).max(210.0);
-        let lines = entries.iter().filter(|entry| entry.line_before).count() as f32;
-        let height = entries.len() as f32 * ROW + lines * LINE + PAD * 2.0;
+        let palette = entries.first().is_some_and(|e| matches!(e.command, Command::Colour(_)));
+        let widest = (widths.fold(0.0, f32::max) + 42.0 + 14.0 + 34.0).max(210.0);
+        let column_height = |rows: &[MenuEntry]| {
+            let lines = rows.iter().skip(1).filter(|e| e.line_before).count() as f32;
+            rows.len() as f32 * ROW + lines * LINE + PAD * 2.0
+        };
+        // Keep the last commands in reach even in the smallest window.
+        let mut count = entries.len().max(1);
+        while count > 1 && entries.chunks(count).any(|rows| column_height(rows) > self.height - 12.0) {
+            count = count.div_ceil(2);
+        }
+        let columns = entries.len().div_ceil(count).max(1) as f32;
+        let width = if palette { 324.0 } else { (columns * widest).min(self.width - 12.0) };
+        let height = if palette { 192.0 } else { entries.chunks(count).map(column_height).fold(0.0, f32::max) };
         let mut area = Rect::new(at.x, at.y, width, height);
         if area.right() > self.width - 6.0 {
             area.x = (at.x - width).max(6.0);
@@ -56,13 +68,23 @@ impl App {
         let frost = canvas.frost(area);
         canvas.faded(all, arrival, |canvas| {
             self.paint_card(canvas, frost, area, 11.0, 22.0);
+            if palette {
+                self.paint_colours(canvas, area, &entries, lead);
+                return;
+            }
             let mut y = area.y + PAD;
             for (index, entry) in entries.iter().enumerate() {
-                if entry.line_before {
-                    canvas.fill(Rect::new(area.x + 12.0, y + LINE / 2.0, area.w - 24.0, 1.0), theme.line);
+                let x = area.x + (index / count) as f32 * width / columns;
+                if index % count == 0 {
+                    y = area.y + PAD;
+                    if index != 0 {
+                        canvas.fill(Rect::new(x, y + PAD, 1.0, height - 4.0 * PAD), theme.line);
+                    }
+                } else if entry.line_before {
+                    canvas.fill(Rect::new(x + 12.0, y + LINE / 2.0, width / columns - 24.0, 1.0), theme.line);
                     y += LINE;
                 }
-                let row = Rect::new(area.x + PAD, y, area.w - PAD * 2.0, ROW);
+                let row = Rect::new(x + PAD, y, width / columns - PAD * 2.0, ROW);
                 self.react(row, if entry.enabled { Target::Menu(index) } else { Target::Blank });
                 if entry.enabled && lead == Some(index) {
                     canvas.round(row, 7.0, theme.accent_soft);
@@ -79,11 +101,47 @@ impl App {
                     canvas.circle(Point { x: text.x + 5.0, y: row.center().y }, 5.5, shade);
                 }
                 let name = Rect { x: text.x + dot(entry), w: text.w - dot(entry), ..text };
-                canvas.text(&entry.text, name, TEXT, theme.ink.fade(strength));
+                let name = Rect { w: name.w - canvas.width(entry.keys, keys), ..name };
+                canvas.text(&entry.text, name, TEXT.keeping(Keep::Ends), theme.ink.fade(strength));
                 canvas.text(entry.keys, text, keys, theme.ink_faint.fade(strength));
+                if entry.command == Command::FolderColour {
+                    canvas.icon(
+                        Icon::Right,
+                        Rect::new(row.right() - 24.0, row.center().y - 7.0, 14.0, 14.0),
+                        1.5,
+                        theme.ink_soft,
+                    );
+                }
                 y += ROW;
             }
         });
+    }
+
+    fn paint_colours(&mut self, canvas: &mut Canvas, area: Rect, entries: &[MenuEntry], lead: Option<usize>) {
+        let theme = self.theme;
+        let sheet = area.inset(6.0, 6.0);
+        for (i, entry) in entries.iter().enumerate() {
+            let Command::Colour(tone) = entry.command else {
+                continue;
+            };
+            let cell = if tone.is_some() {
+                Rect::new(sheet.x + (i % 4) as f32 * 78.0, sheet.y + (i / 4) as f32 * 70.0, 78.0, 70.0)
+            } else {
+                canvas.fill(Rect::new(sheet.x + 6.0, sheet.y + 144.0, sheet.w - 12.0, 1.0), theme.line);
+                Rect::new(sheet.x, sheet.y + 149.0, sheet.w, 31.0)
+            };
+            self.react(cell, Target::Menu(i));
+            if lead == Some(i) {
+                canvas.round(cell, 7.0, theme.accent_soft);
+            }
+            if let Some(tone) = tone {
+                canvas.emblem(Emblem::Folder(tone), cell.centered(40.0, 40.0).moved(0.0, -10.0), 1.0);
+                canvas.text(&entry.text, Rect::new(cell.x, cell.y + 43.0, cell.w, 21.0), SMALL.aligned(Align::Center), theme.ink);
+            } else {
+                canvas.icon(Icon::Undo, Rect::new(cell.x + 9.0, cell.y + 7.0, 17.0, 17.0), 1.5, theme.ink_soft);
+                canvas.text(&entry.text, Rect::new(cell.x + 36.0, cell.y, cell.w - 48.0, cell.h), TEXT, theme.ink);
+            }
+        }
     }
 
     /// A tag gets its name and its colour.

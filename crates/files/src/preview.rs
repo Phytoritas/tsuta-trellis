@@ -152,6 +152,9 @@ fn media(ext: &str) -> bool {
 
 pub(crate) fn thumbnail(key: &ThumbnailKey, lease: &crate::gate::Lease) -> Thumbnail {
     let path = &key.path;
+    if scan::is_wsl(path) {
+        return Thumbnail::None;
+    }
     let Some(flags) = scan::attributes(path) else {
         return Thumbnail::None;
     };

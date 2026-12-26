@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use trellis_actions::api::ActionState;
 use trellis_files::api::{Entry, Place, Section, SectionKind, Thumbnail, ThumbnailKey};
 use trellis_words::words;
+use tsuta_ui::emblems::Emblem;
 
 const BRANCH: f32 = 5.5;
 const FOLDER_ICON: f32 = 21.0;
@@ -249,7 +250,16 @@ impl App {
         let column = &self.tabs[self.tab].panes[pane].columns[index];
         let Some(listing) = column.listing.clone() else {
             let (asked, failure) = (column.asked, column.failure.clone());
+            let linux = trellis_files::is_wsl(&column.path);
             match failure {
+                Some(_) if linux => self.paint_failure(canvas, pane, index, place, words().wsl_failed),
+                None if linux => {
+                    let message = (words().opening)("WSL");
+                    self.spinner(canvas, Point { x: place.center().x, y: place.y + 46.0 }, 10.0, asked);
+                    let area = Rect::new(place.x, place.y + 63.0, place.w, 24.0);
+                    canvas.text(&message, area, SMALL.aligned(Align::Center), theme.ink_soft);
+                    self.speak(area, message, crate::aloud::Role::Text, false);
+                }
                 Some(failure) => self.paint_failure(canvas, pane, index, place, failure.reason.message()),
                 None => self.spinner(canvas, Point { x: place.center().x, y: place.y + 46.0 }, 10.0, asked),
             }
@@ -570,11 +580,11 @@ impl App {
                 _ => theme.folder,
             };
             let side = area.w * FOLDER_ICON / ICON_BOX;
-            self.paint_folder_icon(canvas, area.centered(side, side), color, strength);
+            self.paint_folder(canvas, path, Some(entry), area.centered(side, side), color, strength);
             return;
         }
         let kind = Kind::of(&entry.name);
-        if kind.has_thumbnail() && !entry.online_only && self.choosing.is_none() {
+        if kind.has_thumbnail() && !entry.online_only && self.choosing.is_none() && !trellis_files::is_wsl(path) {
             let edge = (area.w * canvas.scale()).round() as u32;
             let key = ThumbnailKey { path: path.to_owned(), modified: entry.modified, size: entry.size, edge };
             let frame = self.frame;
@@ -602,6 +612,22 @@ impl App {
         }
         let side = area.w * PAGE_ICON / ICON_BOX;
         self.paint_page(canvas, area.centered(side, side), kind, look, strength);
+    }
+
+    pub(super) fn paint_folder(
+        &mut self,
+        canvas: &mut Canvas,
+        path: &Path,
+        entry: Option<&Entry>,
+        area: Rect,
+        color: Color,
+        strength: f32,
+    ) {
+        if let Some(tone) = self.folder_tone(path, entry) {
+            canvas.emblem(Emblem::Folder(tone), area, strength);
+        } else {
+            self.paint_folder_icon(canvas, area, color, strength);
+        }
     }
 
     /// Back and front of a folder in two shades.

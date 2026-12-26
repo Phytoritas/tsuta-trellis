@@ -3,11 +3,13 @@
 use super::*;
 use crate::canvas::{Align, Keep};
 use crate::format;
+use crate::integrations::Place;
 use crate::model::same_path;
 use crate::settings::{Beginning, RECYCLE_BIN};
 use std::path::Path;
 use trellis_files::api::DriveKind;
 use trellis_words::words;
+use tsuta_ui::emblems::{Emblem, Tone};
 
 const FOOT: f32 = 46.0;
 const ROW: f32 = 31.0;
@@ -17,6 +19,7 @@ const LABEL: Style = Style::new(12.0, Weight::Medium);
 #[derive(Clone, Copy)]
 enum Sign {
     Icon(Icon),
+    Colour(Tone),
     Dot(Color),
 }
 
@@ -29,9 +32,11 @@ impl App {
         let recent = self.choosing.as_ref().map_or(0, |choosing| choosing.recent.len());
         let favorites = self.settings.favorites.len();
         let drives = self.drives.len();
+        let (locations, linux) = self.extra_places();
         let tags = if choosing { 0 } else { self.tags.known.len() };
-        let more = [recent, tags].into_iter().filter(|count| *count > 0).count() as f32;
-        let content = 28.0 * 2.0 + (recent + favorites + drives + tags) as f32 * ROW + 14.0 + more * (14.0 + 28.0);
+        let more = [recent, tags, linux.len()].into_iter().filter(|count| *count > 0).count() as f32;
+        let rows = recent + favorites + drives + tags + locations.len() + linux.len();
+        let content = 28.0 * 2.0 + rows as f32 * ROW + 14.0 + more * (14.0 + 28.0);
         self.sidebar_most = f64::from((content - list.h).max(0.0));
         self.sidebar_scroll.to = self.sidebar_scroll.to.clamp(0.0, self.sidebar_most);
         let chosen = self.chosen_place();
@@ -78,6 +83,25 @@ impl App {
                     index,
                     chosen == Some(Target::Drive(index)),
                 );
+                y += ROW;
+            }
+            for item in locations.into_iter().chain(linux) {
+                if item == Place::Linux(0) {
+                    y += 14.0;
+                    canvas.text("WSL", Rect::new(18.0, y, list.w - 24.0, 28.0), LABEL, theme.ink_faint);
+                    y += 28.0;
+                }
+                let (area, target) = (Rect::new(8.0, y, list.w - 16.0, ROW - 1.0), Target::Place(item));
+                if let Some(name) = self.integrations.name(item) {
+                    let active = self
+                        .integrations
+                        .folder(item)
+                        .is_some_and(|p| self.pane().root().is_some_and(|root| same_path(root, &p)));
+                    self.paint_place(canvas, area, list, Sign::Icon(item.sign()), &name, target, active, false);
+                    if let Some(folder) = self.integrations.folder(item) {
+                        self.hint(area.overlap(list), &folder.display().to_string());
+                    }
+                }
                 y += ROW;
             }
             if tags > 0 {
@@ -151,6 +175,9 @@ impl App {
         let theme = self.theme;
         let seen = area.overlap(clip);
         self.react(seen, target);
+        if !self.covered && !seen.is_empty() && matches!(target, Target::Place(_)) {
+            self.speak(seen, name.to_owned(), crate::aloud::Role::Button, false);
+        }
         if self.drop.as_ref().is_some_and(|drop| drop.target == target) {
             canvas.round(area, 8.0, theme.accent_soft);
             canvas.outline(area, 8.0, 1.5, theme.accent);
@@ -164,8 +191,15 @@ impl App {
         let place = Rect::new(area.x + 9.0, area.center().y - 9.5, 19.0, 19.0);
         match sign {
             Sign::Icon(icon) => {
-                canvas.icon(icon, place, 1.5, if chosen && !dim { theme.accent.mix(theme.ink, 0.35) } else { color });
+                if let Target::Place(Place::Device(i)) = target
+                    && let Some(picture) = self.integrations.devices.get(i).and_then(|device| device.icon.as_ref())
+                {
+                    canvas.picture(picture, canvas.snapped(place), 0.0, 1.0);
+                } else {
+                    canvas.icon(icon, place, 1.5, if chosen && !dim { theme.accent.mix(theme.ink, 0.35) } else { color });
+                }
             }
+            Sign::Colour(tone) => canvas.emblem(Emblem::Folder(tone), place, 1.0),
             Sign::Dot(shade) => canvas.circle(place.center(), 5.5, shade),
         }
         let text = Rect::new(area.x + 37.0, area.y, area.w - 42.0, area.h);
@@ -184,9 +218,12 @@ impl App {
 
     fn paint_favorite(&mut self, canvas: &mut Canvas, area: Rect, clip: Rect, index: usize, chosen: bool) {
         let favorite = self.settings.favorites[index].clone();
-        let icon = place_icon(&favorite.path);
+        let icon = self
+            .folder_tone(Path::new(&favorite.path), None)
+            .map(Sign::Colour)
+            .unwrap_or_else(|| Sign::Icon(place_icon(&favorite.path)));
         let carried = self.carried.is_some_and(|(from, _)| from == index);
-        self.paint_place(canvas, area, clip, Sign::Icon(icon), &favorite.name, Target::Favorite(index), chosen, carried);
+        self.paint_place(canvas, area, clip, icon, &favorite.name, Target::Favorite(index), chosen, carried);
         if self.tip.is_none() && favorite.path != RECYCLE_BIN {
             let mut favorites = self.settings.favorites.iter();
             let first = favorites.position(|favorite| Path::new(&favorite.path).is_absolute()) == Some(index);
@@ -225,7 +262,8 @@ impl App {
             return;
         };
         let name = self.folder_name(&folder);
-        self.paint_place(canvas, area, clip, Sign::Icon(Icon::Clock), &name, Target::Recent(index), chosen, false);
+        let sign = self.folder_tone(&folder, None).map(Sign::Colour).unwrap_or(Sign::Icon(Icon::Clock));
+        self.paint_place(canvas, area, clip, sign, &name, Target::Recent(index), chosen, false);
         let parent = folder.parent().map(|parent| self.folder_name(parent)).unwrap_or_default();
         let start = area.x + 37.0 + canvas.width(&name, self.body()) + 10.0;
         let room = Rect::new(start, area.y, area.right() - 9.0 - start, area.h);

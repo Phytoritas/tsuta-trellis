@@ -49,6 +49,20 @@ pub(crate) fn offline(flags: u32) -> bool {
             | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0)
         != 0
 }
+
+/// A WSL share can start a distribution on the first read, even of an icon.
+pub fn is_wsl(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    match prefix.kind() {
+        Prefix::UNC(server, _) | Prefix::VerbatimUNC(server, _) => {
+            server.eq_ignore_ascii_case("wsl.localhost") || server.eq_ignore_ascii_case("wsl$")
+        }
+        _ => false,
+    }
+}
 pub(crate) fn hidden(flags: u32) -> bool {
     flags & (FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_SYSTEM.0) != 0
 }
@@ -109,7 +123,7 @@ fn first(p: &[u16]) -> Option<WIN32_FIND_DATAW> {
 }
 
 /// Use only the directory record. Do not resolve links or open placeholders.
-pub(crate) fn named(path: &Path) -> Option<Entry> {
+pub fn named(path: &Path) -> Option<Entry> {
     let data = first(&path_buf(path))?;
     Some(entry(&data, terminated(&data.cFileName)))
 }

@@ -1,6 +1,7 @@
 //! Read side of Trellis. See [`api`] for the contract.
 
 pub mod api;
+pub use scan::{is_wsl, named};
 
 use api::*;
 mod drives;

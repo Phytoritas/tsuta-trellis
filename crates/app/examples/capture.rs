@@ -2,6 +2,7 @@
 //! walks through the app. Usage
 //!     capture <sample folder> [lang=en|ko] [favorites=Name,Name] [size=1240x780] [scale=2] [look=light|dark] [wall=picture] [at=folder] step...
 //! With recent=folder,folder it shows the window that chooses a folder for another program.
+//! With places=on it shows invented cloud roots, a portable device, WSL and the editor command.
 //! Steps are for example click:100,80 row:0,name key:ctrl+f type:text wait:300 shot:file.png, and visit:path
 //! for a path that comes from another program.
 //! With pointer=on, move:200,100 film:frames,30 glide:320,150,400 click:320,150 rest:600
@@ -147,6 +148,20 @@ fn main() -> Result<()> {
         None => App::new(Engine::start(), settings, Some(start), Instant::now()),
     };
     (app.width, app.height, app.scale) = (width, height, scale);
+    if option("places") == Some("on") {
+        use tsuta_trellis::system::{devices, places};
+        app.integrations.places = Some(places::Places {
+            clouds: vec![sample.join("OneDrive"), sample.join("공동 사진 보관함")],
+            distributions: vec!["Ubuntu".into(), "Debian".into()],
+            code: Some(sample.join("Code.exe")),
+            ..Default::default()
+        });
+        app.integrations.devices.push(devices::Device {
+            name: option("device").unwrap_or("Camera").to_owned(),
+            parsing: String::new(),
+            icon: None,
+        });
+    }
 
     let canvas = Canvas::new(Device::new()?)?;
     let size = D2D_SIZE_U { width: (width * scale) as u32, height: (height * scale) as u32 };
@@ -413,6 +428,7 @@ impl Stage {
                 "delete" => VK_DELETE,
                 "apps" => VK_APPS,
                 "f2" => VK_F2,
+                "f6" => VK_F6,
                 "comma" => VK_OEM_COMMA,
                 letter => VIRTUAL_KEY(letter.to_ascii_uppercase().as_bytes()[0].into()),
             };

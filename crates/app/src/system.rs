@@ -9,16 +9,37 @@ use windows::Win32::System::LibraryLoader::*;
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::core::{PCSTR, w};
 
+pub mod colours;
+pub mod devices;
 mod folders;
+pub mod launch;
+pub mod places;
 mod registry;
 pub use folders::*;
+
+pub fn trial() -> bool {
+    cfg!(test) || ["TSUTA_HOME", "TRELLIS_HOME", "TRELLIS_TEST_PIPE"].iter().any(|name| std::env::var_os(name).is_some())
+}
+
+/// Each worker that talks to the shell has its own apartment.
+fn apartment<T>(work: impl FnOnce() -> windows::core::Result<T>) -> windows::core::Result<T> {
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+    }
+    let result = work();
+    unsafe {
+        CoUninitialize();
+    }
+    result
+}
 
 /// Whoever started Trellis may have handed over an environment of its own, and a window that lives for days
 /// misses what was installed meanwhile. Programs opened from here get what Windows itself would give them.
 pub fn renew_environment() {
     let Some(fresh) = environment() else { return };
     let is_known = |name: &OsString| fresh.iter().any(|(known, _)| known.eq_ignore_ascii_case(name));
-    let own = |name: &OsString| name.to_string_lossy().starts_with("TRELLIS_");
+    let own = |name: &OsString| name.to_string_lossy().starts_with("TRELLIS_") || name.eq_ignore_ascii_case("TSUTA_HOME");
     let stale = std::env::vars_os().map(|(name, _)| name);
     let stale: Vec<_> = stale.filter(|name| !name.to_string_lossy().contains('=') && !is_known(name) && !own(name)).collect();
     // Windows guards the environment itself, so other threads may read it meanwhile.

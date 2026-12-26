@@ -235,6 +235,10 @@ impl Drop for Bitmap {
     }
 }
 pub(crate) fn shell(path: &Path, edge: u32, icon: bool, cached: bool) -> Option<Picture> {
+    // Even creating the shell item for a cache lookup can open a placeholder.
+    if cached || scan::is_wsl(path) {
+        return None;
+    }
     crate::host::shell_apart(path, edge, icon, cached)
         .unwrap_or_else(|| shell_here(path, edge, icon, cached))
 }
