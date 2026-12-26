@@ -77,39 +77,39 @@
   "win": {
     "screens": {
       "sheet": {
-        "firstMs": 17.4,
-        "againP95Ms": 6.3
-      },
-      "sound": {
-        "firstMs": 14.5,
+        "firstMs": 13.1,
         "againP95Ms": 5.3
       },
-      "tidy": {
-        "firstMs": 25.1,
-        "againP95Ms": 11.0
-      },
-      "resume": {
-        "firstMs": 19.0,
-        "againP95Ms": 10.7
-      },
-      "drawer": {
-        "firstMs": 14.4,
+      "sound": {
+        "firstMs": 12.0,
         "againP95Ms": 4.9
       },
+      "tidy": {
+        "firstMs": 17.3,
+        "againP95Ms": 8.6
+      },
+      "resume": {
+        "firstMs": 15.3,
+        "againP95Ms": 7.7
+      },
+      "drawer": {
+        "firstMs": 12.4,
+        "againP95Ms": 4.7
+      },
       "moments": {
-        "firstMs": 14.3,
-        "againP95Ms": 5.7
+        "firstMs": 8.0,
+        "againP95Ms": 4.7
       }
     },
-    "startMiB": 20.5,
-    "afterScreensMiB": 27.3,
-    "idleCpuPercent": 0.16,
-    "programBytes": 25124352,
+    "startMiB": 20.8,
+    "afterScreensMiB": 26.2,
+    "idleCpuPercent": 0.28,
+    "programBytes": 26348544,
     "firstIndexSeconds": 139,
     "firstIndexPeakMiB": 19.0,
     "method": {
-      "en": "Middle of three runs of the release build on the same PC on December 26, 2026. Each panel was opened again ten times while other work kept about 70 to 80 % of the processor busy. The times run from the open command to the first frame handed to Windows, and 95 % of the repeat openings stay within the second column. The first index read 630,000 names in the background and took 85 to 259 seconds, depending on what else used the drive. Later starts open the saved index in 0.03 seconds.",
-      "ko": "2026년 12월 26일에 같은 PC에서 배포용 빌드로 세 번 재고 가운데 값을 적었습니다. 화면마다 열 번씩 다시 열었고, 그동안 다른 작업이 프로세서의 70~80%를 쓰고 있었습니다. 여는 명령부터 첫 화면을 Windows에 넘길 때까지의 시간이며, 다시 열기의 95%가 둘째 열의 시간 안에 들어옵니다. 첫 색인은 뒤에서 조용히 이름 63만 개를 읽는 시간이고, 드라이브를 함께 쓰는 작업에 따라 85초에서 259초까지 걸렸습니다. 다음부터는 저장한 색인을 0.03초 만에 엽니다."
+      "en": "Middle of three runs of the release build on the same PC on December 26, 2026. Each panel was opened again ten times while other work kept about 55 to 65 % of the processor busy. The times run from the open command to the first frame handed to Windows, and 95 % of the repeat openings stay within the second column. The first index read 630,000 names in the background and took 85 to 259 seconds, depending on what else used the drive. Later starts open the saved index in 0.03 seconds.",
+      "ko": "2026년 12월 26일에 같은 PC에서 배포용 빌드로 세 번 재고 가운데 값을 적었습니다. 화면마다 열 번씩 다시 열었고, 그동안 다른 작업이 프로세서의 55~65%를 쓰고 있었습니다. 여는 명령부터 첫 화면을 Windows에 넘길 때까지의 시간이며, 다시 열기의 95%가 둘째 열의 시간 안에 들어옵니다. 첫 색인은 뒤에서 조용히 이름 63만 개를 읽는 시간이고, 드라이브를 함께 쓰는 작업에 따라 85초에서 259초까지 걸렸습니다. 다음부터는 저장한 색인을 0.03초 만에 엽니다."
     }
   }
 }
