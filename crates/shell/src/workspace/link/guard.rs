@@ -14,7 +14,7 @@ use windows::core::{PCWSTR, PWSTR, Result};
 const USUAL: u32 = 0x2000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Identity {
+pub(crate) struct Identity {
     /// The user as Windows writes it, S-1-5-21 and so on.
     pub user: String,
     /// How far Windows trusts the program.
@@ -30,7 +30,7 @@ impl Identity {
         Process::open(process).and_then(|process| Identity::of(process.0).ok())
     }
 
-    fn of(process: HANDLE) -> Result<Identity> {
+    pub(crate) fn of(process: HANDLE) -> Result<Identity> {
         unsafe {
             let mut token = HANDLE::default();
             OpenProcessToken(process, TOKEN_QUERY, &mut token)?;

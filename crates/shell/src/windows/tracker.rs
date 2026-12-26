@@ -54,6 +54,7 @@ pub(crate) struct Tracker {
     titles: bool,
     calming: Vec<WindowId>,
     frames: Option<Frames>,
+    pub(super) opened: Option<Box<dyn Fn(WindowId) + Send>>,
     _watch: Watch,
 }
 
@@ -92,6 +93,7 @@ impl Tracker {
             titles: true,
             calming: Vec::new(),
             frames: None,
+            opened: None,
             _watch: watch,
         };
         for window in top_windows() {
@@ -248,7 +250,12 @@ impl Tracker {
 
     fn hooked(&mut self, code: u32, window: HWND) {
         match code {
-            HSHELL_WINDOWCREATED => self.refresh(window, false),
+            HSHELL_WINDOWCREATED => {
+                if let Some(tell) = &self.opened {
+                    tell(window.into());
+                }
+                self.refresh(window, false);
+            }
             HSHELL_WINDOWDESTROYED => self.forget(window.into()),
             HSHELL_MONITORCHANGED => self.refresh(window, false),
             HSHELL_REDRAW => self.redrawn(window),

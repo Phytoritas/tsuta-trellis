@@ -84,6 +84,12 @@ impl Windows {
         self.tracker.run(move |tracker| tracker.watch_frames(tell));
     }
 
+    /// A top-level window first appeared. Tell before looking up the program or its title.
+    pub(crate) fn watch_new(&self, tell: impl Fn(WindowId) + Send + 'static) {
+        self.tracker
+            .run(move |tracker| tracker.opened = Some(Box::new(tell)));
+    }
+
     /// Brings the window to the front, also out of the taskbar.
     pub fn bring(&self, window: WindowId) {
         self.act(Action::Bring, window);

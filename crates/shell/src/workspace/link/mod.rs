@@ -5,12 +5,12 @@ mod guard;
 mod pipe;
 mod protocol;
 
+pub(crate) use guard::Identity;
 pub(crate) use pipe::{Owned, event};
 pub use protocol::*;
 
 use crate::pump::{lock, wait_for};
 use crate::{Event, Sink, Trouble};
-use guard::Identity;
 use pipe::{Outbox, Pipe};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};

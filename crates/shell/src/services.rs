@@ -218,6 +218,11 @@ impl Shell {
                 self.desks.use_link(self.trellis.clone());
             }
         }
+        if matches!(service, Service::Keys | Service::Windows)
+            && let (Some(keys), Some(windows)) = (&self.keys, &self.windows)
+        {
+            keys.follow(windows);
+        }
         Ok(())
     }
 

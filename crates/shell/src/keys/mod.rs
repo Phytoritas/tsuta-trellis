@@ -3,13 +3,14 @@ mod hook;
 mod press;
 
 use crate::bars::Mode;
-use crate::explorer::{Explorer, Trellis};
-use crate::pump::{Ear, Listener, Pump, WM_OWN, WM_SEEN};
-use crate::windows::trellis_path;
+use crate::explorer::{Explorer, Place, Trellis, cabinet};
+use crate::pump::{Ear, Listener, Pump, WM_OWN};
+use crate::windows::{Windows, trellis_path};
 use crate::workspace::link::{Owned, TrellisLink};
 use crate::{Event, Service, Sink, Trouble};
 use hook::Hook;
 use press::Take;
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Registry::*;
@@ -21,8 +22,12 @@ use windows::core::{HSTRING, PCWSTR, w};
 const OPEN: u32 = WM_OWN;
 const CHANGED: u32 = WM_OWN + 1;
 const LEAVE: u32 = WM_OWN + 2;
+const OPENED: u32 = WM_OWN + 3;
 
-pub(crate) struct Keys(Pump<Keeper>);
+pub(crate) struct Keys {
+    pump: Pump<Keeper>,
+    folders: Arc<AtomicIsize>,
+}
 
 impl Keys {
     pub fn start(
@@ -31,6 +36,8 @@ impl Keys {
         sink: Sink,
         trouble: Trouble,
     ) -> std::io::Result<Self> {
+        let folders = Arc::<AtomicIsize>::default();
+        let target = folders.clone();
         let make = move |window| {
             let only = unsafe { CreateMutexW(None, false, w!("Local\\Tsuta Win shortcuts"))? };
             let exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
@@ -45,6 +52,7 @@ impl Keys {
                 link,
                 trellis: None,
                 explorer: None,
+                folders: target,
                 hook: None,
                 taskbar: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
                 changes: 0,
@@ -53,11 +61,25 @@ impl Keys {
             keeper.begin();
             Ok(keeper)
         };
-        Pump::start("folder shortcuts", Ear::Broadcasts, make, trouble).map(Keys)
+        let pump = Pump::start("folder shortcuts", Ear::Broadcasts, make, trouble)?;
+        Ok(Keys { pump, folders })
+    }
+
+    pub fn follow(&self, windows: &Windows) {
+        let folders = self.folders.clone();
+        windows.watch_new(move |id| {
+            let target = folders.load(Ordering::Relaxed);
+            if target != 0 && cabinet(id.handle()) {
+                // The time in the shell's queue counts too.
+                let when = WPARAM(unsafe { GetMessageTime() } as u32 as usize);
+                let target = HWND(target as *mut _);
+                let _ = unsafe { PostMessageW(Some(target), OPENED, when, LPARAM(id.0)) };
+            }
+        });
     }
 
     pub fn set_mode(&self, mode: Mode) {
-        self.0.run(move |keeper| {
+        self.pump.run(move |keeper| {
             keeper.mode = mode;
             keeper.read();
         });
@@ -71,6 +93,7 @@ struct Keeper {
     link: Option<Arc<Mutex<TrellisLink>>>,
     trellis: Option<Trellis>,
     explorer: Option<Explorer>,
+    folders: Arc<AtomicIsize>,
     hook: Option<Pump<Hook>>,
     taskbar: u32,
     changes: u32,
@@ -113,9 +136,12 @@ impl Keeper {
             self.trellis = Some(Trellis::new(program, self.link.clone()));
         }
         if !take.folders {
+            self.folders.store(0, Ordering::Relaxed);
             self.explorer = None;
         } else if self.explorer.is_none() {
-            self.explorer = Explorer::new(self.window);
+            self.folders
+                .store(self.window.0 as isize, Ordering::Relaxed);
+            self.explorer = Some(Explorer::new(self.window));
         }
         if !take.start && !take.trellis && !take.folders {
             self.hook = None;
@@ -137,7 +163,7 @@ impl Listener for Keeper {
     fn message(&mut self, _: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
         match message {
             OPEN => {
-                self.trellis.as_ref()?.open(None);
+                self.trellis.as_ref()?.open(&Place::Home);
             }
             LEAVE => self.explorer.as_mut()?.leave_next(),
             CHANGED => unsafe {
@@ -154,11 +180,12 @@ impl Listener for Keeper {
                     self.read();
                 }
             },
-            WM_SEEN | WM_TIMER => {
-                self.explorer
-                    .as_mut()?
-                    .message(message, w, l, self.trellis.as_ref()?)
-            }
+            OPENED => self.explorer.as_mut()?.opened(
+                crate::WindowId(l.0),
+                w.0 as u32,
+                self.trellis.as_ref()?,
+            ),
+            WM_TIMER => self.explorer.as_mut()?.timer(w.0, self.trellis.as_ref()?),
             _ if self.taskbar != 0 && message == self.taskbar => self.begin(),
             _ => return None,
         }
@@ -168,6 +195,7 @@ impl Listener for Keeper {
 
 impl Drop for Keeper {
     fn drop(&mut self) {
+        self.folders.store(0, Ordering::Relaxed);
         if self.changes != 0 {
             let _ = unsafe { SHChangeNotifyDeregister(self.changes) };
         }

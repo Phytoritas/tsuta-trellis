@@ -1,21 +1,25 @@
-//! Only new, single-tab Explorer windows of the desktop shell are candidates.
+//! Only new, single-tab Explorer windows of this user and session are candidates.
 mod look;
+mod owner;
 mod trellis;
+pub(super) use owner::cabinet;
 pub(super) use trellis::Trellis;
 
 use crate::WindowId;
-use crate::pump::{WM_SEEN, Watch, lock};
-use crate::windows::{process_of, top_windows};
+use crate::pump::lock;
+use crate::windows::top_windows;
+use owner::Owner;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const CHECK: usize = 1;
-const LIMIT: Duration = Duration::from_secs(2);
-const AFTER: [u64; 6] = [25, 50, 100, 200, 400, 700];
+const LIMIT: Duration = Duration::from_secs(6);
+const AFTER: [u64; 6] = [15, 25, 50, 100, 150, 250];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Place {
@@ -32,21 +36,23 @@ static EXPECTED: Mutex<Vec<(PathBuf, Instant)>> = Mutex::new(Vec::new());
 pub fn leave_in_explorer(folder: &Path) {
     let mut expected = lock(&EXPECTED);
     let now = Instant::now();
-    expected.retain(|(_, until)| *until > now);
+    // A window that appeared in time may still be waiting for a path.
+    expected.retain(|(_, until)| *until + LIMIT > now);
     expected.push((folder.to_owned(), now + LIMIT));
 }
 
-fn expected(place: &Place) -> bool {
+fn expected(place: &Place, began: Instant) -> bool {
     let Place::Folder { path, .. } = place else {
         return false;
     };
     let mut expected = lock(&EXPECTED);
     let now = Instant::now();
-    expected.retain(|(_, until)| *until > now);
-    if let Some(index) = expected
-        .iter()
-        .position(|(known, _)| known.as_os_str().eq_ignore_ascii_case(path.as_os_str()))
-    {
+    expected.retain(|(_, until)| *until + LIMIT > now);
+    if let Some(index) = expected.iter().position(|(known, until)| {
+        *until > began
+            && *until <= began + LIMIT
+            && known.as_os_str().eq_ignore_ascii_case(path.as_os_str())
+    }) {
         expected.remove(index);
         return true;
     }
@@ -71,10 +77,16 @@ impl New {
     fn at(now: Instant) -> Self {
         Self {
             began: now,
-            due: now + Duration::from_millis(AFTER[0]),
+            due: now,
             attempt: 0,
             first: None,
         }
+    }
+
+    fn wait(&mut self, now: Instant) -> bool {
+        self.due = now + Duration::from_millis(AFTER[self.attempt]);
+        self.attempt = (self.attempt + 1).min(AFTER.len() - 1);
+        self.due < self.began + LIMIT
     }
 
     fn read(&mut self, now: Instant, seen: Option<Place>) -> Decision {
@@ -82,15 +94,13 @@ impl New {
             return Decision::Leave;
         }
         let Some(place) = seen else {
-            if self.first.is_some() || self.attempt + 1 >= AFTER.len() {
+            if self.first.is_some() || !self.wait(now) {
                 return Decision::Leave;
             }
-            self.attempt += 1;
-            self.due = now + Duration::from_millis(AFTER[self.attempt]);
             return Decision::Wait;
         };
-        if let Some(first) = &self.first {
-            return match (first, &place) {
+        if let Some(first) = self.first.take() {
+            return match (&first, &place) {
                 (Place::Home, Place::Home) => Decision::Open(place),
                 (Place::Folder { path: a, .. }, Place::Folder { path: b, .. }) if a == b => {
                     Decision::Open(place)
@@ -100,61 +110,46 @@ impl New {
         }
         // Show in folder sets the selection just after navigation. Home may still be a temporary view.
         self.due = now + Duration::from_millis(if place == Place::Home { 200 } else { 55 });
+        if self.due >= self.began + LIMIT {
+            return Decision::Leave;
+        }
         self.first = Some(place);
         Decision::Wait
     }
 }
 
-pub(super) struct Explorer {
-    window: HWND,
-    process: u32,
-    known: HashSet<WindowId>,
-    pending: HashMap<WindowId, New>,
-    native: Vec<Instant>,
-    _watch: Watch,
+struct Pending {
+    owner: Owner,
+    address: Option<PathBuf>,
+    view: New,
+    sent: Option<trellis::Sent>,
 }
 
-fn cabinet(window: HWND, process: u32) -> bool {
-    let mut name = [0u16; 32];
-    unsafe {
-        process_of(window) == process
-            && GetAncestor(window, GA_ROOT) == window
-            && GetWindow(window, GW_OWNER).is_err()
-            && GetClassNameW(window, &mut name) == 13
-            && name[..13]
-                .iter()
-                .copied()
-                .eq("CabinetWClass".encode_utf16())
-    }
+pub(super) struct Explorer {
+    window: HWND,
+    known: HashSet<WindowId>,
+    pending: HashMap<WindowId, Pending>,
+    native: Vec<Instant>,
+}
+
+fn appeared(now: Instant, tick: u32, posted: u32) -> Option<Instant> {
+    let age = Duration::from_millis(tick.wrapping_sub(posted).into());
+    (age < LIMIT).then(|| now - age)
 }
 
 impl Explorer {
-    pub fn new(window: HWND) -> Option<Self> {
-        let process = process_of(unsafe { GetShellWindow() });
-        if process == 0 {
-            return None;
-        }
-        let ranges = [
-            (EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW),
-            (EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE),
-        ];
-        let watch = Watch::new(window, process, &ranges);
-        if !watch.is_complete(ranges.len()) {
-            return None;
-        }
+    pub fn new(window: HWND) -> Self {
         let known = top_windows()
             .into_iter()
-            .filter(|&w| cabinet(w, process))
+            .filter(|&w| cabinet(w))
             .map(WindowId::from)
             .collect();
-        Some(Self {
+        Self {
             window,
-            process,
             known,
             pending: HashMap::new(),
             native: Vec::new(),
-            _watch: watch,
-        })
+        }
     }
 
     /// Win+E was left to Windows even though other new folders go to Trellis.
@@ -164,55 +159,64 @@ impl Explorer {
         self.native.push(now + LIMIT);
     }
 
-    pub fn message(&mut self, message: u32, w: WPARAM, l: LPARAM, trellis: &Trellis) {
-        let now = Instant::now();
-        if message == WM_SEEN {
-            let id = WindowId(l.0);
-            match w.0 as u32 {
-                EVENT_OBJECT_DESTROY => {
-                    self.known.remove(&id);
-                    if self.pending.remove(&id).is_none() {
-                        return;
-                    }
-                }
-                EVENT_OBJECT_CREATE
-                    if cabinet(id.handle(), self.process) && self.known.insert(id) =>
-                {
-                    self.native.retain(|until| *until > now);
-                    if self.native.is_empty() {
-                        self.pending.insert(id, New::at(now));
-                    } else {
-                        self.native.remove(0);
-                    }
-                }
-                EVENT_OBJECT_SHOW | EVENT_OBJECT_NAMECHANGE => {
-                    let Some(new) = self.pending.get_mut(&id) else {
-                        return;
-                    };
-                    if new.first.is_none() {
-                        new.due = new.due.min(now + Duration::from_millis(AFTER[0]));
-                    }
-                }
-                _ => return,
-            }
-        } else if w.0 == CHECK {
-            let due: Vec<_> = self
-                .pending
-                .iter()
-                .filter(|(_, new)| new.due <= now)
-                .map(|(&id, _)| id)
-                .collect();
-            for id in due {
-                self.check(id, trellis);
-            }
+    pub fn opened(&mut self, id: WindowId, posted: u32, trellis: &Trellis) {
+        // The shell also reports a hidden window as destroyed. Keep it until it is really gone.
+        self.known
+            .retain(|id| unsafe { IsWindow(Some(id.handle())).as_bool() });
+        if !self.known.insert(id) {
+            return;
         }
+        let Some(began) = appeared(Instant::now(), unsafe { GetTickCount() }, posted) else {
+            return;
+        };
+        let Some(owner) = Owner::of(id.handle()) else {
+            return;
+        };
+        self.native.retain(|until| *until > began);
+        if !self.native.is_empty() {
+            self.native.remove(0);
+            return;
+        }
+        self.pending.insert(
+            id,
+            Pending {
+                owner,
+                address: None,
+                view: New::at(began),
+                sent: None,
+            },
+        );
+        self.check(id, trellis);
+        self.wake();
+    }
+
+    pub fn timer(&mut self, which: usize, trellis: &Trellis) {
+        if which != CHECK {
+            return;
+        }
+        let now = Instant::now();
+        let due: Vec<_> = self
+            .pending
+            .iter()
+            .filter(|(_, new)| new.view.due <= now)
+            .map(|(&id, _)| id)
+            .collect();
+        for id in due {
+            self.check(id, trellis);
+        }
+        self.wake();
+    }
+
+    fn wake(&mut self) {
         let _ = unsafe { KillTimer(Some(self.window), CHECK) };
-        if let Some(next) = self.pending.values().map(|new| new.due).min() {
+        if let Some(next) = self.pending.values().map(|new| new.view.due).min() {
             let ms = next
                 .saturating_duration_since(Instant::now())
                 .as_millis()
                 .max(1);
-            unsafe { SetTimer(Some(self.window), CHECK, ms as u32, None) };
+            if unsafe { SetTimer(Some(self.window), CHECK, ms as u32, None) } == 0 {
+                self.pending.clear();
+            }
         }
     }
 
@@ -221,28 +225,42 @@ impl Explorer {
             return;
         };
         let window = id.handle();
-        if !cabinet(window, self.process) || new.began.elapsed() >= LIMIT {
+        if new.view.began.elapsed() >= LIMIT || !new.owner.still_owns(window) {
             return;
         }
-        let seen = match look::place(window) {
+        let seen = match look::place(window, &mut new.address) {
             Ok(None) => return,
             Ok(Some(place)) => Some(place),
             Err(_) => None,
         };
-        match new.read(Instant::now(), seen) {
+        if let Some(sent) = &mut new.sent {
+            // Also check while waiting for Trellis. The user may already have gone elsewhere.
+            if seen.as_ref() != Some(&sent.place) || new.view.began.elapsed() >= LIMIT {
+                return;
+            }
+            if sent.confirmed(trellis) {
+                if new.owner.still_owns(window) && new.view.began.elapsed() < LIMIT {
+                    let _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+                }
+            } else if new.view.wait(Instant::now()) {
+                self.pending.insert(id, new);
+            }
+            return;
+        }
+        match new.view.read(Instant::now(), seen) {
             Decision::Wait => {
                 self.pending.insert(id, new);
             }
             Decision::Leave => {}
             Decision::Open(place) => {
-                if !expected(&place)
-                    && trellis.open(Some(&place))
-                    && new.began.elapsed() < LIMIT
-                    && cabinet(window, self.process)
-                    && look::place(window).ok().flatten().as_ref() == Some(&place)
-                    && new.began.elapsed() < LIMIT
+                if !expected(&place, new.view.began)
+                    && let Some(sent) = trellis.send(place)
                 {
-                    let _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+                    new.sent = Some(sent);
+                    new.view.attempt = 0;
+                    if new.view.wait(Instant::now()) {
+                        self.pending.insert(id, new);
+                    }
                 }
             }
         }
@@ -258,6 +276,20 @@ impl Drop for Explorer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn time_in_both_message_queues_counts_even_across_tick_wrap() {
+        let now = Instant::now();
+        let began = appeared(now, 10, u32::MAX - 89).unwrap();
+        assert_eq!(now - began, Duration::from_millis(100));
+        assert_eq!(appeared(now, 7000, 1000), None);
+        let mut new = New::at(began);
+        assert_eq!(
+            new.read(now + Duration::from_millis(5900), Some(Place::Home)),
+            Decision::Leave
+        );
+    }
+
     #[test]
     fn a_request_for_explorer_belongs_to_one_folder_and_one_window() {
         let place = |path: &str| Place::Folder {
@@ -265,9 +297,15 @@ mod tests {
             selected: vec![],
         };
         leave_in_explorer(Path::new(r"C:\Test\open"));
-        assert!(!expected(&place(r"C:\Test\different")));
-        assert!(expected(&place(r"C:\Test\Open")));
-        assert!(!expected(&place(r"C:\Test\open")));
+        let began = Instant::now();
+        assert!(!expected(
+            &place(r"C:\Test\open"),
+            began - Duration::from_secs(1)
+        ));
+        assert!(!expected(&place(r"C:\Test\open"), began + LIMIT));
+        assert!(!expected(&place(r"C:\Test\different"), began));
+        assert!(expected(&place(r"C:\Test\Open"), began));
+        assert!(!expected(&place(r"C:\Test\open"), began));
     }
 
     #[test]
@@ -305,9 +343,40 @@ mod tests {
         assert_eq!(new.read(new.due, Some(moved)), Decision::Leave);
         assert_eq!(new.read(now + LIMIT, Some(Place::Home)), Decision::Leave);
         let mut new = New::at(now);
-        for _ in 1..AFTER.len() {
+        while new.due + Duration::from_millis(250) < now + LIMIT {
             assert_eq!(new.read(new.due, None), Decision::Wait);
         }
         assert_eq!(new.read(new.due, None), Decision::Leave);
+    }
+
+    #[test]
+    fn a_slow_folder_can_still_open_if_it_stays_put() {
+        let began = Instant::now();
+        let mut new = New::at(began);
+        let folder = Place::Folder {
+            path: r"C:\Test".into(),
+            selected: vec![],
+        };
+        while new.due < began + Duration::from_secs(4) {
+            assert_eq!(new.read(new.due, None), Decision::Wait);
+        }
+        assert_eq!(new.read(new.due, Some(folder.clone())), Decision::Wait);
+        assert_eq!(
+            new.read(new.due, Some(folder.clone())),
+            Decision::Open(folder)
+        );
+    }
+
+    #[test]
+    fn leaving_a_folder_while_the_selection_settles_cancels_the_open() {
+        let folder = |path: &str| Place::Folder {
+            path: path.into(),
+            selected: vec![],
+        };
+        for next in [None, Some(folder(r"C:\Other"))] {
+            let mut new = New::at(Instant::now());
+            assert_eq!(new.read(new.due, Some(folder(r"C:\Test"))), Decision::Wait);
+            assert_eq!(new.read(new.due, next), Decision::Leave);
+        }
     }
 }
