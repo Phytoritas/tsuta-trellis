@@ -61,6 +61,9 @@ pub struct TrayIcon {
     pub process: Option<u32>,
 }
 
+/// Safely remove hardware. It is only there while such a device is plugged in.
+pub const REMOVAL: &str = "guid:7820AE78-23E3-4229-82C1-E41CB67D5B9C";
+
 /// What the user wants from them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TrayWish {

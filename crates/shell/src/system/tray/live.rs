@@ -2,7 +2,7 @@
 //! Only the UIA worker ever touches the underlying automation elements.
 
 use super::wire::{self, Address, Update};
-use super::{TrayIcon, TrayState, TrayWish, snapshots};
+use super::{REMOVAL, TrayIcon, TrayState, TrayWish, snapshots};
 use crate::pump::{WM_OWN, lock};
 use crate::windows::{Process, process_of};
 use crate::{Event, Picture, Rect, Sink, WindowId};
@@ -70,6 +70,7 @@ impl Book {
         merge(&mut state.icons, self.clients.clone(), &self.pins);
         state.icons.retain(|icon| !of_the_bar(&icon.key));
         for icon in &mut state.icons {
+            // It is only there while a drive is plugged in, so it is shown at once.
             icon.promoted |= icon.key.as_deref() == Some(REMOVAL);
         }
         state
@@ -91,9 +92,6 @@ fn of_the_bar(key: &Option<String>) -> bool {
     key.as_deref()
         .is_some_and(|key| OF_THE_BAR.contains(&key) || key.ends_with(r"\tsuta-trellis.exe"))
 }
-
-/// Safely remove hardware. It is only there while a drive is plugged in, so it is shown at once.
-const REMOVAL: &str = "guid:7820AE78-23E3-4229-82C1-E41CB67D5B9C";
 
 #[derive(Clone)]
 struct Client {
@@ -300,6 +298,25 @@ impl Link {
         matches!(wish, TrayWish::Hover(_) | TrayWish::Leave(_))
     }
 
+    /// The program has told enough for the icon to be pressed.
+    pub(super) fn knows(&self, address: &Address) -> bool {
+        let book = lock(&self.0);
+        let same = |c: &&Client| c.recipient.address.same(address);
+        book.clients
+            .iter()
+            .find(same)
+            .is_some_and(|c| c.recipient.ready())
+    }
+
+    /// Somebody can see this icon now.
+    pub(super) fn shows(&self, address: &Address) -> bool {
+        let book = lock(&self.0);
+        book.viewing
+            || book.clients.iter().any(|c| {
+                c.recipient.address.same(address) && book.places.iter().any(|(id, _)| *id == c.id)
+            })
+    }
+
     /// Returns whether the icon can be shown and pressed from now on, whatever Explorer knows of it.
     pub(super) fn update(&self, update: Update, picture: Option<Picture>) -> bool {
         let address = update.address;
@@ -365,7 +382,10 @@ impl Link {
         if update.modern && structure && update.message == NIM_MODIFY {
             client.recipient.version = NOTIFYICON_VERSION_4;
         }
+        // Many programs repeat what is known already.
+        let mut fresh = false;
         if let Some(message) = update.callback {
+            fresh |= client.recipient.message != message;
             client.recipient.message = message;
         }
         if let Some(hidden) = update.hidden {
@@ -376,26 +396,26 @@ impl Link {
             }
         }
         if let Some(tip) = update.tip {
+            fresh |= client.tip != tip;
             client.tip = tip;
         }
         if let Some(picture) = picture
+            && client.picture.as_ref() != Some(&picture)
             && let Some(plain) = snapshots::plain(&picture)
         {
-            if update.message == NIM_MODIFY
-                && client
-                    .picture
-                    .as_ref()
-                    .is_some_and(|before| *before != picture)
-            {
+            if update.message == NIM_MODIFY && client.picture.is_some() {
                 client
                     .activity
                     .picture(Instant::now(), !client.hidden && behind_arrow);
             }
             client.plain = plain;
             client.picture = Some(picture);
+            fresh = true;
         }
         let ready = client.recipient.ready();
-        book.changed(structure);
+        if fresh || structure {
+            book.changed(structure);
+        }
         ready
     }
 

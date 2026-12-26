@@ -6,7 +6,7 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::GUID;
 
-const MAGIC: u32 = 0x3475_3423;
+pub(super) const MAGIC: u32 = 0x3475_3423;
 
 fn word(bytes: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from_le_bytes(
@@ -62,6 +62,8 @@ impl Address {
 pub(super) struct Update {
     pub message: NOTIFY_ICON_MESSAGE,
     pub address: Address,
+    /// What the program tells with this message.
+    pub flags: NOTIFY_ICON_DATA_FLAGS,
     pub callback: Option<u32>,
     pub picture: Option<HICON>,
     pub tip: Option<String>,
@@ -94,6 +96,7 @@ impl Update {
         let mut change = Self {
             message,
             address,
+            flags,
             ..Default::default()
         };
         if message == NIM_SETVERSION {

@@ -2,7 +2,7 @@
 //! answer even while UI Automation or an appbar is waiting for Explorer.
 
 use super::live::{CHANGED, Link, RAISE};
-use super::wire::Update;
+use super::wire::{Address, Update};
 use super::{snapshots, trace};
 use crate::Picture;
 use crate::explorer::taskbar;
@@ -21,6 +21,7 @@ const CLASS: PCWSTR = w!("Shell_TrayWnd");
 const BAND: PCWSTR = w!("TaskbandHWND");
 
 mod appbar;
+mod late;
 pub(crate) use appbar::appbar;
 
 const BAR_TIMEOUT: u32 = 5_000;
@@ -69,7 +70,7 @@ impl Window {
         }
         let relay = Box::new(Relay {
             link,
-            explorer: Cell::default(),
+            ..Default::default()
         });
         let style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TRANSPARENT;
         let handle = unsafe {
@@ -119,6 +120,7 @@ impl Listener for Window {
 
 impl Drop for Window {
     fn drop(&mut self) {
+        self.relay.deliver_all();
         unsafe {
             SetWindowLongPtrW(self.handle, GWLP_USERDATA, 0);
             let _ = RemovePropW(self.handle, BAND);
@@ -164,6 +166,7 @@ fn raise(window: HWND) {
 struct Relay {
     link: Link,
     explorer: Cell<Option<(HWND, u32)>>,
+    late: late::Lates,
 }
 
 impl Relay {
@@ -241,7 +244,7 @@ impl Relay {
         }
     }
 
-    unsafe fn receive(&self, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe fn receive(&self, window: HWND, w: WPARAM, l: LPARAM) -> LRESULT {
         // The system owns these two buffers only for this synchronous call.
         let Some(copy) = (unsafe { (l.0 as *const COPYDATASTRUCT).as_ref() }) else {
             return LRESULT(0);
@@ -267,22 +270,23 @@ impl Relay {
         let Some(change) = Update::read(bytes) else {
             return self.forward(w, l);
         };
+        if self.put_off(w, &change, bytes) {
+            return LRESULT(1);
+        }
         let copy = change
             .picture
             .and_then(|icon| unsafe { CopyIcon(icon).ok().map(|icon| Owned::new(icon)) });
-        // A local test registration must never enter Explorer's persistent history.
-        #[cfg(test)]
-        let local = process_of(change.address.window.handle()) == std::process::id();
-        #[cfg(not(test))]
-        let local = false;
         let message = change.message;
-        let reply = if local {
+        let reply = if is_local(&change.address) {
             Some(LRESULT(1))
         } else if change.message == NIM_ADD {
             self.register(w, l, bytes)
         } else {
             self.send(w, l, ICON_TIMEOUT)
         };
+        if copy.is_some() {
+            self.begin_round(window);
+        }
         let picture = copy.and_then(|icon| Picture::from_icon(*icon).ok());
         let known = self.link.update(change, picture);
         trace(format_args!(
@@ -296,10 +300,15 @@ impl Relay {
     }
 }
 
+/// A local test registration must never enter Explorer's persistent history.
+fn is_local(address: &Address) -> bool {
+    cfg!(test) && process_of(address.window.handle()) == std::process::id()
+}
+
 unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match message {
-            WM_COPYDATA | CHANGED | WM_COMMAND | WM_USER..WM_APP => {
+            WM_COPYDATA | CHANGED | WM_TIMER | WM_COMMAND | WM_USER..WM_APP => {
                 let relay = GetWindowLongPtrW(window, GWLP_USERDATA) as *const Relay;
                 if let Some(relay) = relay.as_ref() {
                     return match message {
@@ -307,7 +316,11 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                             relay.link.publish();
                             LRESULT(0)
                         }
-                        WM_COPYDATA => relay.receive(w, l),
+                        WM_TIMER => {
+                            relay.next_round(window);
+                            LRESULT(0)
+                        }
+                        WM_COPYDATA => relay.receive(window, w, l),
                         _ => relay.pass(message, w, l),
                     };
                 }
@@ -411,6 +424,8 @@ mod tests {
         icon.uFlags = NIF_ICON;
         icon.hIcon = next;
         assert!(call(NIM_MODIFY, &icon));
+        // The picture comes with the timer, at the latest after these rounds.
+        (0..late::ROUNDS_BEHIND_ARROW).for_each(|_| host.relay.next_round(host.handle));
         buttons.clear();
         link.merge(&mut buttons);
         let changed = buttons.iter().find(|button| button.id == id).unwrap();
