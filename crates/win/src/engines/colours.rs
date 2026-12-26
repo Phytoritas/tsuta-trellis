@@ -32,20 +32,21 @@ impl Theme {
         if self.dark { &DESK_DARK } else { &DESK_LIGHT }
     }
 
-    /// Light 3 through Dark 3. WinUI uses Light 2 on dark surfaces and Dark 1 on light ones.
+    /// WinUI fills use Light 2 / Dark 1. Links use Light 3 / Dark 2.
     fn shades(self) -> [u32; 7] {
         let desk = self.desk();
         let (white, black) = (Color::rgb(0xffffff), Color::rgb(0));
-        let accent = desk.accent;
-        let deep = if self.dark { desk.chosen } else { desk.chosen.mix(black, 0.12) };
+        // An app can keep its own light or dark theme. Keep both ends close to the Trellis accents.
+        let (mint, green) = (DESK_DARK.accent, DESK_LIGHT.accent);
+        let light = if self.dark { mint.mix(white, 0.04) } else { mint };
         [
-            accent.mix(white, 0.78),
-            accent.mix(white, 0.55),
-            accent.mix(white, 0.28),
-            accent,
-            deep,
-            deep.mix(black, 0.27),
-            deep.mix(black, 0.52),
+            mint.mix(white, 0.12),
+            light,
+            desk.accent.mix(light, 0.5),
+            desk.accent,
+            if self.dark { desk.chosen } else { green.mix(black, 0.02) },
+            green.mix(black, 0.08),
+            green.mix(black, 0.25),
         ]
         .map(colour)
     }
@@ -211,12 +212,31 @@ mod tests {
     }
 
     #[test]
+    fn winui_fills_and_links_stay_close_to_the_active_accent() {
+        for dark in [false, true] {
+            let theme = Theme { dark, follow: false };
+            let shades = theme.shades();
+            let (fill, link) = if dark { (1, 0) } else { (4, 5) };
+            let accent = colour(theme.desk().accent).to_le_bytes();
+            for (index, limit) in [(fill, 5), (link, 14)] {
+                assert!(shades[index].to_le_bytes().into_iter().zip(accent).all(|(a, b)| a.abs_diff(b) <= limit));
+            }
+        }
+    }
+
+    #[test]
     fn buttons_and_captions_keep_their_contrast_in_both_themes() {
         for dark in [false, true] {
             let theme = Theme { dark, follow: false };
             let shades = theme.shades();
             assert!(shades.windows(2).all(|pair| luminance(pair[0]) > luminance(pair[1])));
             assert!(contrast(shades[1], 0) >= 4.5 && contrast(shades[4], 0xffffff) >= 4.5);
+            for (desk, link, fill) in [(DESK_LIGHT, shades[5], shades[4]), (DESK_DARK, shades[0], shades[1])] {
+                for background in [desk.ground, desk.sheet] {
+                    assert!(contrast(link, colour(background)) >= 4.5);
+                    assert!(contrast(fill, colour(background)) >= 3.0);
+                }
+            }
             let scheme = theme.frames();
             assert_ne!(scheme.front.border, scheme.back.border);
             assert_ne!(scheme.front.caption, scheme.back.caption);
