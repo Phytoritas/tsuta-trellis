@@ -10,6 +10,7 @@ pub mod resume;
 mod select;
 pub mod sheet;
 pub mod sound;
+pub(crate) mod switcher;
 pub mod tidy;
 mod tray;
 mod welcome;
@@ -32,6 +33,7 @@ pub enum Screen {
     Drawer,
     Alerts,
     Connections,
+    Switcher,
     Moments,
     Handle,
     Select,
@@ -47,7 +49,7 @@ pub enum Screen {
 }
 
 impl Screen {
-    pub const ALL: [Screen; 17] = [
+    pub const ALL: [Screen; 18] = [
         Screen::Sheet,
         Screen::Sound,
         Screen::Tidy,
@@ -56,6 +58,7 @@ impl Screen {
         Screen::Drawer,
         Screen::Alerts,
         Screen::Connections,
+        Screen::Switcher,
         Screen::Moments,
         Screen::Handle,
         Screen::Select,
@@ -76,6 +79,7 @@ impl Screen {
             Screen::Drawer => Box::new(drawer::Drawer::default()),
             Screen::Alerts => Box::new(alerts::Alerts::default()),
             Screen::Connections => Box::new(links::Connections::default()),
+            Screen::Switcher => Box::new(switcher::Switcher::default()),
             Screen::Moments => Box::new(moments::Moments::default()),
             Screen::Handle => Box::new(edge::Handle),
             Screen::Select => Box::new(select::Select::default()),
@@ -100,6 +104,7 @@ impl Screen {
             Screen::Drawer => "drawer",
             Screen::Alerts => "alerts",
             Screen::Connections => "connections",
+            Screen::Switcher => "switcher",
             Screen::Moments => "moments",
             Screen::Handle => "handle",
             Screen::Select => "select",

@@ -174,6 +174,7 @@ fn alerts(state: &mut State) {
 pub fn state_of(screen: Option<Screen>, part: Part, dark: bool) -> State {
     let mut state = state(dark);
     match (screen, part) {
+        (Some(Screen::Switcher), _) => switcher(&mut state, 14, 4),
         (Some(Screen::Drawer), _) => drawer(&mut state),
         (Some(Screen::Alerts), _) => alerts(&mut state),
         (Some(Screen::Moments), _) => moments(&mut state),
@@ -202,6 +203,54 @@ pub fn state_of(screen: Option<Screen>, part: Part, dark: bool) -> State {
         in_order(&mut state);
     }
     state
+}
+
+/// The preview pictures and titles here are the ones used by search.
+pub fn switcher(state: &mut State, programs: usize, windows: usize) {
+    tidy_monitors(state, "three", (3840, 2160), 2.0);
+    for (key, name) in [("studio", "Studio"), ("phyto", "Phyto"), ("termapp", "Terminal"), ("mail", "Mail")] {
+        if !state.apps.iter().any(|app| app.key == key) {
+            state.apps.push(App { key: key.into(), name: name.into(), ..App::default() });
+        }
+    }
+    let photos = files();
+    let mut recent = Vec::new();
+    for (i, app) in state.apps.iter_mut().enumerate() {
+        app.windows.clear();
+        if i >= programs {
+            continue;
+        }
+        let count = if i == 1 {
+            windows
+        } else if i == 4 {
+            3
+        } else {
+            1
+        };
+        for j in 0..count {
+            let id = WindowId((i * 100 + j + 1) as isize);
+            recent.push(id);
+            let title = if i != 1 {
+                &app.name
+            } else if j == 1 {
+                crate::words::switch_sample()
+            } else {
+                photos[j % 11].0
+            };
+            app.windows.push(Open {
+                id,
+                title: title.into(),
+                here: true,
+                monitor: (1 + j % 3) as isize,
+                active: i == 0,
+                minimized: i == 1 && j % 5 == 2,
+                attention: i == 7,
+            });
+        }
+    }
+    let mut visit = crate::screens::switcher::Visit::new(1, 1, false, recent.first().copied(), &recent, &state.apps);
+    visit.start(false, false);
+    state.switches.visit = Some(visit);
 }
 
 /// Additional screens in the pictures of the tidy board.
@@ -886,6 +935,15 @@ impl Demo {
 
     /// Puts the icons and photos into the state.
     pub fn dress(&mut self, state: &mut State) {
+        if state.switches.visit.is_some() {
+            for key in ["studio", "phyto", "termapp"] {
+                if let Some(icon) = self.photo(key, "png", None) {
+                    state.icons.insert(key.to_owned(), icon);
+                }
+            }
+            state.switches.samples =
+                files().into_iter().take(11).filter_map(|(_, name, ..)| self.photo(name, "jpg", Some((620, 370)))).collect();
+        }
         for (key, _) in apps() {
             if let Some(icon) = self.photo(key, "png", None) {
                 state.icons.insert(key.to_owned(), icon);

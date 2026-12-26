@@ -273,6 +273,7 @@ pub struct State {
     pub melted: Option<isize>,
     /// Pinned programs first, then the others in the order they were opened.
     pub apps: Vec<App>,
+    pub(crate) switches: crate::screens::switcher::Switches,
     /// Icons by the key of their program.
     pub icons: HashMap<String, Arc<Picture>>,
     /// The programs beside the clock, including those behind the arrow.
@@ -354,6 +355,7 @@ impl State {
             open: Vec::new(),
             melted: None,
             apps: Vec::new(),
+            switches: Default::default(),
             icons: HashMap::new(),
             tray: Vec::new(),
             hides_icons: false,
@@ -431,6 +433,7 @@ pub enum What {
     Language,
     /// A screen opened or closed.
     Screens,
+    Switcher,
     Windows,
     /// The icon of a program arrived.
     Icons,
@@ -685,6 +688,14 @@ pub enum Command {
     /// Hide the taskbar of Windows as long as this program runs.
     Instead(bool),
     NotificationShortcuts(bool),
+    GroupAltTab(bool),
+    SwitchThisMonitor(bool),
+    Switch(tsuta_shell::Switch),
+    BringHere {
+        window: WindowId,
+        from: isize,
+        to: isize,
+    },
     /// What was chosen in the card of the first start.
     Welcomed {
         starts: bool,

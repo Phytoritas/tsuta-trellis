@@ -1,6 +1,11 @@
 //! Follows the bar settings and the choices Trellis announces with SHCNE_ASSOCCHANGED.
+mod alt;
 mod hook;
 mod press;
+mod switch;
+
+pub use alt::SwitchKeys;
+pub use switch::{Switch, SwitchAction};
 
 use crate::bars::Mode;
 use crate::explorer::{Explorer, Place, Trellis, cabinet};
@@ -34,6 +39,7 @@ impl Keys {
     pub fn start(
         mode: Mode,
         panels: bool,
+        switches: Option<SwitchKeys>,
         link: Option<Arc<Mutex<TrellisLink>>>,
         sink: Sink,
         trouble: Trouble,
@@ -51,6 +57,7 @@ impl Keys {
                 window,
                 mode,
                 panels,
+                switches,
                 sink,
                 link,
                 trellis: None,
@@ -100,6 +107,7 @@ struct Keeper {
     window: HWND,
     mode: Mode,
     panels: bool,
+    switches: Option<SwitchKeys>,
     sink: Sink,
     link: Option<Arc<Mutex<TrellisLink>>>,
     trellis: Option<Trellis>,
@@ -160,7 +168,12 @@ impl Keeper {
         } else if let Some(hook) = &self.hook {
             hook.run(move |hook| hook.renew(take));
         } else {
-            match Hook::start(take, self.window.into(), self.sink.clone()) {
+            match Hook::start(
+                take,
+                self.window.into(),
+                self.sink.clone(),
+                self.switches.clone(),
+            ) {
                 Ok(hook) => self.hook = Some(hook),
                 Err(error) => (self.sink)(Event::Refused {
                     service: Service::Keys,

@@ -88,6 +88,14 @@ impl State {
                 self.settings.notification_shortcuts = *on;
                 return Some(What::Settings);
             }
+            Command::GroupAltTab(on) => {
+                self.settings.group_alt_tab = *on;
+                return Some(What::Settings);
+            }
+            Command::SwitchThisMonitor(on) => {
+                self.settings.switch_this_monitor = *on;
+                return Some(What::Settings);
+            }
             Command::Speak(code) => {
                 let known = code.as_deref().and_then(Language::from_code);
                 known.unwrap_or_else(Language::windows).select();

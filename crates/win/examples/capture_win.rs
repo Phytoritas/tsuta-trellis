@@ -128,6 +128,11 @@ fn main() -> Result<()> {
     let mut demo = Demo::new(Some(art));
     let mut state = demo::state_of(screen, part, dark);
     match option("with") {
+        Some(sizes) if screen == Some(Screen::Switcher) => {
+            if let Some((apps, windows)) = sizes.split_once('x') {
+                demo::switcher(&mut state, apps.parse().expect("program count"), windows.parse().expect("window count"));
+            }
+        }
         Some("drawer") => demo::drawer(&mut state),
         Some(which @ ("two" | "three" | "mixed")) if screen == Some(Screen::Tidy) => {
             demo::tidy_monitors(&mut state, which, size, scale);
