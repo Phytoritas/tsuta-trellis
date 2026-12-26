@@ -145,6 +145,9 @@ pub(super) fn open_file(
 /// fully qualified item in its parent folder, even for a shortcut.
 pub fn select_file(path: &Path) -> Result<()> {
     select(path, |item| unsafe {
+        if let Some(folder) = path.parent() {
+            super::leave_in_explorer(folder);
+        }
         SHOpenFolderAndSelectItems(item, None, 0)
     })
 }

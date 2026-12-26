@@ -4,6 +4,7 @@
 mod lay;
 mod look;
 mod model;
+pub(crate) use look::path_of;
 
 pub use model::{Certainty, Desk, DeskWindow, Place, Stand, What};
 

@@ -193,6 +193,7 @@ pub struct Engines {
     /// Somebody could see a prompt when news came last.
     present: bool,
     keeps_room: bool,
+    pub keys: bool,
     /// None while the program is only tried.
     startup: Option<Startup>,
 }
@@ -281,6 +282,7 @@ impl Engines {
             screen_on: true,
             present: true,
             keeps_room,
+            keys: keeps_room,
             startup,
         };
         state.day.recording = state.settings.record_day;
@@ -451,6 +453,7 @@ impl Engines {
             }
             // Without Trellis, showing a file must still never execute it.
             let shown = if path.is_dir() {
+                tsuta_shell::windows::leave_in_explorer(&path);
                 shell_open(&HSTRING::from(path.as_os_str()))
             } else {
                 tsuta_shell::windows::select_file(&path).is_ok()
@@ -738,8 +741,14 @@ impl Engines {
                 }
                 reply.change(What::Desks);
             }
+            Event::Start => {
+                if state.settings.instead {
+                    reply.commands.push(crate::bar::start());
+                }
+            }
             Event::Bars(BarChange::TaskbarStays) => {
                 state.settings.instead = false;
+                self.shell.use_start(Mode::Beside);
                 reply.say(words::taskbar_stays());
             }
             Event::Bars(change) => {
@@ -753,6 +762,7 @@ impl Engines {
                 reply.change(What::Moments);
             }
             Event::Trellis(change) => self.trellis_news(change, state, reply),
+            Event::Refused { service: Service::Bars, .. } => self.shell.use_start(Mode::Beside),
             Event::Refused { .. } => {}
         }
     }
@@ -1045,6 +1055,9 @@ impl Engine for Engines {
             startup.make_known();
         }
         SERVICES.into_iter().for_each(|service| self.shell.start(service));
+        if self.keeps_room && self.keys {
+            self.shell.start(Service::Keys);
+        }
         if let Some(windows) = self.shell.windows() {
             windows.follow_titles(false);
             if self.no_pins_yet {
@@ -1290,7 +1303,9 @@ impl Engine for Engines {
             }
             Command::Instead(on) => {
                 if let Some(bars) = self.shell.bars() {
-                    bars.set_mode(if on { Mode::Instead } else { Mode::Beside });
+                    let mode = if on { Mode::Instead } else { Mode::Beside };
+                    bars.set_mode(mode);
+                    self.shell.use_start(mode);
                 }
             }
             Command::Welcomed { starts, instead, wallpaper, folders } => {
@@ -1305,7 +1320,9 @@ impl Engine for Engines {
                 if state.settings.wallpaper != wallpaper {
                     reply.commands.push(Command::Wallpaper(wallpaper));
                 }
-                if let Some(program) = state.trellis.clone().filter(|_| folders) {
+                if let Some(program) =
+                    state.trellis.clone().filter(|_| folders && self.keeps_room && std::env::var_os("TSUTA_HOME").is_none())
+                {
                     let post = self.post.clone();
                     self.run(move || {
                         let take = |what| std::process::Command::new(&program).arg(what).status().is_ok_and(|end| end.success());
@@ -1545,6 +1562,23 @@ mod tests {
         assert!(!state.alerts.unread);
         engines.visit_alerts(&mut state, false, &mut reply);
         assert!(state.alerts.rows.is_empty());
+        drop(engines);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn only_a_replaced_taskbar_gives_start_to_the_windows_key() {
+        let _turn = crate::words::speak(trellis_words::Language::Korean);
+        let (mut engines, mut state, home) = quiet();
+        let mut reply = Reply::default();
+        state.settings.instead = true;
+        engines.shell_news(&mut state, Event::Start, &mut reply);
+        let Command::Toggle(screen, part) = crate::bar::start() else { panic!("the leaf must toggle Start") };
+        assert!(matches!(&reply.commands[..], [Command::Toggle(s, p)] if (*s, *p) == (screen, part)));
+        engines.shell_news(&mut state, Event::Bars(BarChange::TaskbarStays), &mut reply);
+        reply.commands.clear();
+        engines.shell_news(&mut state, Event::Start, &mut reply);
+        assert!(reply.commands.is_empty());
         drop(engines);
         std::fs::remove_dir_all(home).unwrap();
     }

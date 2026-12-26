@@ -74,6 +74,10 @@ fn asked() -> Asked {
         let mut folder = || given.next().and_then(|folder| place(&folder)).map(PathBuf::from);
         match part.to_str() {
             Some("--new-tab") => wish.new_tab = true,
+            Some("--select") => {
+                wish.selected = given.map(PathBuf::from).filter(|path| path.is_absolute()).collect();
+                break;
+            }
             Some("--tray") => wish.hidden = true,
             Some("--last-tabs") => wish.last_tabs = true,
             Some("--quit") => return Asked::End,

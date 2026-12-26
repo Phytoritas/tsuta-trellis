@@ -2,6 +2,7 @@
 //! hold up the others.
 
 use crate::bars::{BarOptions, Bars, Mode};
+use crate::keys::Keys;
 use crate::pump::lock;
 use crate::system::alerts::Alerts;
 use crate::system::clipboard::Clipboard;
@@ -28,6 +29,7 @@ use windows::core::{Error, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Service {
+    Keys,
     /// Keeps room for our bar on every monitor.
     Bars,
     Windows,
@@ -94,6 +96,7 @@ pub struct Shell {
     home: PathBuf,
     sink: Sink,
     options: Options,
+    keys: Option<Keys>,
     bars: Option<Bars>,
     windows: Option<Windows>,
     media: Option<Media>,
@@ -123,6 +126,7 @@ impl Shell {
             trial: pipe.filter(|name| name.starts_with("Trellis test ")),
             home: home.to_owned(),
             options,
+            keys: None,
             bars: None,
             windows: None,
             media: None,
@@ -158,6 +162,16 @@ impl Shell {
         let (sink, told) = (self.sink.clone(), self.sink.clone());
         let trouble: Trouble = Box::new(move |error| told(Event::Refused { service, error }));
         match service {
+            Service::Keys => {
+                if !cfg!(test) && std::env::var_os("TSUTA_HOME").is_none() {
+                    self.keys = Some(Keys::start(
+                        self.options.bars.mode,
+                        self.trellis.clone(),
+                        sink,
+                        trouble,
+                    )?);
+                }
+            }
             Service::Bars => {
                 self.bars = Some(Bars::start(
                     self.options.bars.clone(),
@@ -210,6 +224,7 @@ impl Shell {
     /// Ends the service and everything that belongs to it.
     pub fn stop(&mut self, service: Service) {
         match service {
+            Service::Keys => self.keys = None,
             Service::Bars => self.bars = None,
             Service::Windows => self.windows = None,
             Service::Media => self.media = None,
@@ -232,6 +247,7 @@ impl Shell {
 
     pub fn is_running(&self, service: Service) -> bool {
         match service {
+            Service::Keys => self.keys.is_some(),
             Service::Bars => self.bars.is_some(),
             Service::Windows => self.windows.is_some(),
             Service::Media => self.media.is_some(),
@@ -251,6 +267,13 @@ impl Shell {
 
     pub fn bars(&self) -> Option<&Bars> {
         self.bars.as_ref()
+    }
+
+    pub fn use_start(&mut self, mode: Mode) {
+        self.options.bars.mode = mode;
+        if let Some(keys) = &self.keys {
+            keys.set_mode(mode);
+        }
     }
 
     pub fn windows(&self) -> Option<&Windows> {

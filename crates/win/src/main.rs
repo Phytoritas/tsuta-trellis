@@ -53,7 +53,8 @@ fn main() -> ExitCode {
     let bars = BarOptions { height: BAR_HEIGHT as i32, mode };
     let shell = tsuta_shell::Options { bars, ..Default::default() };
     let started = Host::start(options, |window| {
-        let (engines, state) = Engines::start(window, tsuta_win::glass::WM_NEWS, &home, shell, !trial)?;
+        let (mut engines, state) = Engines::start(window, tsuta_win::glass::WM_NEWS, &home, shell, !trial)?;
+        engines.keys = !has("--no-keys");
         Ok((Box::new(engines), state))
     });
     match started {

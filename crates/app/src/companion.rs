@@ -120,6 +120,10 @@ impl App {
             self.open_outside(place);
             return;
         }
+        self.select_files(paths);
+    }
+
+    pub(crate) fn select_files(&mut self, paths: Vec<PathBuf>) {
         let mut folders: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
         for path in paths {
             let Some(parent) = path.parent().filter(|p| p.is_absolute()) else { continue };

@@ -26,6 +26,10 @@ use tsuta_ui::icons::Icon;
 use tsuta_ui::layers::{Layer, Motion, Ring};
 use tsuta_ui::motion::Curve;
 
+pub(crate) fn start() -> Command {
+    Command::Toggle(Screen::Find, Part::Usual)
+}
+
 /// Parts of the bar.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Piece {
@@ -571,7 +575,7 @@ impl Bar {
             (Piece::Notes, _) => sheet(Part::Notes),
             (Piece::Clips, _) => sheet(Part::Clips),
             (Piece::Capture, _) => Command::Capture,
-            (Piece::Start, _) => Command::Toggle(Screen::Find, Part::Usual),
+            (Piece::Start, _) => start(),
             (Piece::Rest, _) => Command::Menu(self.rest_menu(cx.state)),
             (Piece::Sharing, _) => Command::Share(false),
             (Piece::More, _) => Command::Toggle(Screen::Tray, Part::Usual),

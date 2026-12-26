@@ -21,8 +21,10 @@ pub enum ToTrellis {
     TellWindows { question: u64 },
     /// Opens windows as they were, each at its place.
     OpenWindows { windows: Vec<TrellisWindow> },
-    /// Shows these files in the window in front, or in a new one.
+    /// Shows these files in the window in front. An empty list asks for another tab.
     Show { paths: Vec<PathBuf> },
+    /// Selects the items themselves, even a single folder.
+    Select { paths: Vec<PathBuf> },
     /// Takes one deed back.
     Undo { deed: u64 },
     /// Holds a work or lets it go on.
