@@ -322,8 +322,12 @@ impl Host {
         let mods = glass::mods();
         let Some(key) = glass::key_of(VIRTUAL_KEY(message.wParam.0 as u16), mods) else { return false };
         let mut program = self.program.borrow_mut();
-        let pane = program.panes.iter().find(|pane| pane.frame.window == message.hwnd).map(|pane| pane.number);
-        pane.is_some_and(|pane| program.key(pane, key, mods))
+        let Some(pane) = program.panes.iter().find(|pane| pane.frame.window == message.hwnd) else { return false };
+        if message.lParam.0 & (1 << 30) != 0 && matches!(key, Key::Enter | Key::Space) && pane.shown.panel.confirming() {
+            return true;
+        }
+        let number = pane.number;
+        program.key(number, key, mods)
     }
 
     fn work_through(&mut self, time: u32) {

@@ -385,6 +385,11 @@ pub trait Panel {
         true
     }
 
+    /// A held Enter or Space is still the first press.
+    fn confirming(&self) -> bool {
+        false
+    }
+
     /// Gets every key first. Returns whether it used the key. Otherwise the text field takes it, and Escape closes
     /// the panel.
     fn key(&mut self, _key: Key, _mods: Mods, _cx: &mut Cx) -> bool {

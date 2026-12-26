@@ -71,6 +71,26 @@ fn arranges(commands: &[Command], wanted: Layout) -> bool {
 }
 
 #[test]
+fn only_the_plus_is_visible_until_there_are_other_desktops() {
+    use crate::session::Action;
+    use trellis_words::Language;
+    use tsuta_shell::desktops::Action as Change;
+    let _turn = words::speak(Language::Korean);
+    let mut board = Board::new(|_| {});
+    let first = board.names();
+    let plus = first.iter().find(|name| name.name == "새 데스크톱").unwrap();
+    assert!(matches!(board.click(plus.area.center()).as_slice(), [Command::System(Action::Desktop(Change::Add))]));
+    let mut board = Board::new(|state| demo::virtual_desktops(state, true));
+    let names = board.names();
+    let current = names.iter().find(|name| name.name.contains("다음 학기")).unwrap();
+    assert!(current.name.contains("12개") && matches!(current.role, Role::Entry(true)));
+    assert!(matches!(board.click(current.area.center()).as_slice(), [Command::Menu(_)]));
+    let other = names.iter().find(|name| name.name.starts_with("온실 관찰")).unwrap();
+    assert!(matches!(board.click(other.area.center()).as_slice(), [Command::System(Action::Desktop(Change::Go(_)))]));
+    assert!(names.iter().any(|name| name.name == "모든 데스크톱"));
+}
+
+#[test]
 fn the_keys_reach_every_part() {
     let mut board = Board::new(|state| state.tidying.undo = 1);
     // The first key begins at the layout in use.
@@ -148,12 +168,16 @@ fn everything_has_a_name_of_its_own() {
 
 #[test]
 fn an_empty_desktop_offers_no_layout() {
+    let _turn = words::speak(trellis_words::Language::Korean);
     let mut board = Board::new(|state| {
         state.apps.clear();
         state.tidying.windows.clear();
         state.tidying.on_top.clear();
     });
-    assert_eq!(board.names().len(), 1);
+    let names = board.names();
+    assert_eq!(names.len(), 2);
+    assert!(names.iter().any(|named| named.name == "새 데스크톱"));
+    assert!(names.iter().any(|named| named.name == words::share()));
     assert!(board.letters("1").is_empty());
     let at = board.plan().entry(1).center();
     assert!(board.click(at).is_empty());

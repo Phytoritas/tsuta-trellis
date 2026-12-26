@@ -1,5 +1,6 @@
 //! Things that can be done by writing them into the one line, like 어두운 테마로.
 
+pub(crate) mod windows;
 use crate::screens::Screen;
 use crate::settings::ThemeChoice;
 use crate::state::{Command, Part};
@@ -24,7 +25,7 @@ impl Deed {
     }
 }
 
-/// All of them. The place in the list is their number for the index.
+/// The built-in commands, numbered by position. Windows has a separate table.
 pub fn all() -> Vec<Deed> {
     let deed = |korean, english, icon, command| Deed { korean, english, icon, command };
     let open = |screen, part| Command::Open(screen, part);
@@ -56,8 +57,6 @@ pub fn all() -> Vec<Deed> {
         deed("소리 켜기", "Unmute the sound", Icon::Speaker, Command::Mute(false)),
         deed("화면 캡처", "Capture the screen", Icon::Capture, Command::Capture),
         deed("알림 센터 열기", "Open notifications", Icon::Bell, Command::Alerts),
-        deed("네트워크 설정 열기", "Open the network settings", Icon::Wifi, Command::NetworkSettings),
-        deed("소리 설정 열기", "Open the sound settings", Icon::Speaker, Command::SoundSettings),
         deed("Tsuta Win 끝내기", "Quit Tsuta Win", Icon::Power, Command::Quit),
         deed("비행기 모드 켜기", "Airplane mode on", Icon::Airplane, Command::Link(Wish::Airplane(true))),
         deed("비행기 모드 끄기", "Airplane mode off", Icon::Airplane, Command::Link(Wish::Airplane(false))),
@@ -75,6 +74,9 @@ pub fn deed(id: CommandId) -> Option<Deed> {
         let (korean, english) = &NAMES[value as usize];
         return Some(Deed { korean, english, icon: Icon::Sun, command: Command::Link(Wish::Brightness(None, value as u8)) });
     }
+    if id >= windows::FIRST {
+        return windows::deed(id);
+    }
     all().into_iter().nth(id as usize)
 }
 
@@ -85,12 +87,16 @@ pub fn commands() -> Commands {
     for (id, deed) in all().iter().enumerate() {
         commands.add(id as CommandId, &[deed.korean, deed.english]);
     }
+    windows::add(&mut commands);
     commands
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::Action;
+    use crate::words;
+    use trellis_words::Language;
     use tsuta_index::{Date, Moment, Reader, Reading};
 
     #[test]
@@ -111,6 +117,39 @@ mod tests {
         for (text, value) in [("airplane mode on", true), ("비행기 모드 끄기", false)] {
             let found = deed(reader.read(text).commands[0].id).unwrap();
             assert!(matches!(found.command, Command::Link(Wish::Airplane(on)) if value == on));
+        }
+    }
+
+    #[test]
+    fn settings_and_tools_in_both_languages_leave_file_search_first() {
+        let _turn = words::speak(Language::Korean);
+        let now = Moment { date: Date { year: 2026, month: 12, day: 24 }, minute: 1104 };
+        let commands = commands();
+        let reader = Reader { now, folder: &|_| None, commands: &commands };
+        for (line, target) in [
+            ("디스플레이", Action::Page("display")),
+            ("display", Action::Page("display")),
+            ("eltmvmffpdl", Action::Page("display")),
+            ("블루투스", Action::Page("bluetooth")),
+            ("qmffnxntm", Action::Page("bluetooth")),
+            ("night light", Action::Page("nightlight")),
+            ("야간 모드", Action::Page("nightlight")),
+            ("installed apps", Action::Page("appsfeatures")),
+            ("Windows 업데이트", Action::Page("windowsupdate")),
+            ("개인 정보", Action::Page("privacy")),
+            ("작업관리자", Action::Tool("Taskmgr.exe")),
+            ("task manager", Action::Tool("Taskmgr.exe")),
+            ("wkrdjqrhksflwk", Action::Tool("Taskmgr.exe")),
+            ("제어판", Action::Tool("control.exe")),
+            ("control panel", Action::Tool("control.exe")),
+            ("regedit", Action::Tool("regedit.exe")),
+            ("시스템 정보", Action::Tool("msinfo32.exe")),
+            ("설치된 앱", Action::Page("appsfeatures")),
+        ] {
+            let answer = reader.read(line);
+            assert!(matches!(answer.reading, Reading::Files(_)), "{line} {:?}", answer.reading);
+            let first = answer.commands.first().and_then(|found| deed(found.id)).map(|one| one.command);
+            assert!(matches!(first, Some(Command::System(action)) if action == target), "{line} {first:?}");
         }
     }
 

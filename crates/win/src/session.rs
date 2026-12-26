@@ -1,0 +1,134 @@
+//! The Windows commands shared by the line, the sheet and the bar.
+use crate::deeds;
+use crate::menu::{Item, Menu};
+use crate::state::{Command, State};
+use crate::words::{self, either};
+use std::path::PathBuf;
+use tsuta_index::CommandId;
+use tsuta_shell::desktops::{Action as Change, Desktops};
+use tsuta_shell::session::Power;
+use tsuta_shell::windows::Entry;
+use tsuta_ui::icons::Icon;
+
+#[derive(Default)]
+pub struct Session {
+    pub(crate) real: bool,
+    pub(crate) sample_bin: Option<tsuta_shell::session::Bin>,
+    pub(crate) sample_counts: Vec<usize>,
+    pub desktops: Desktops,
+    /// Includes the other desktops. The bar itself only lists windows on this one.
+    pub windows: Vec<Entry>,
+    pub sleep: bool,
+    pub hibernate: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Page(&'static str),
+    Tool(&'static str),
+    ReadPower,
+    Power(Power),
+    Desktop(Change),
+    /// The line reads the size and asks before issuing Command::EmptyBin.
+    EmptyBin,
+}
+
+impl Action {
+    pub fn available(self, state: &State) -> bool {
+        match self {
+            Self::Power(Power::Sleep) => state.session.sleep,
+            Self::Power(Power::Hibernate) => state.session.hibernate,
+            _ => true,
+        }
+    }
+
+    pub fn question(self, state: &State) -> Option<String> {
+        match self {
+            Self::Power(power) if power.asks() => {
+                let count = open_windows(state);
+                Some(if words::is_korean() {
+                    format!("창 {count}개가 열려 있어요")
+                } else if count == 1 {
+                    "1 window is open".into()
+                } else {
+                    format!("{count} windows are open")
+                })
+            }
+            Self::Desktop(Change::Close(_)) => Some(either("창은 열어 둬요", "Keep windows open").into()),
+            _ => None,
+        }
+    }
+}
+
+fn open_windows(state: &State) -> usize {
+    if state.session.windows.is_empty() {
+        state.apps.iter().map(|app| app.windows.len()).sum()
+    } else {
+        state.session.windows.len()
+    }
+}
+
+pub fn available(id: CommandId, state: &State) -> bool {
+    if let Some(deeds::Deed { command: Command::System(action), .. }) = deeds::windows::deed(id) {
+        return action.available(state);
+    }
+    true
+}
+
+pub fn power(state: &State) -> Menu {
+    let mut items = Vec::new();
+    for deed in deeds::windows::power() {
+        let Command::System(action) = deed.command else { continue };
+        if action.available(state) {
+            let mut item = Item::new(deed.name(), Some(deed.icon), deed.command);
+            item.apart = action == Action::Power(Power::SignOut);
+            items.push(item);
+        }
+    }
+    Menu { items }
+}
+
+pub fn name(desktops: &Desktops, index: usize) -> String {
+    if let Some(desktop) = desktops.order.get(index).filter(|one| !one.name.is_empty()) {
+        return desktop.name.clone();
+    }
+    format!("{} {}", either("데스크톱", "Desktop"), index + 1)
+}
+
+pub fn desktop_menu(desktops: &Desktops) -> Menu {
+    let mut items = Vec::new();
+    for (i, desktop) in desktops.order.iter().enumerate() {
+        let command = Command::System(Action::Desktop(Change::Go(desktop.id)));
+        let name = name(desktops, i);
+        let text = if desktop.name.is_empty() { name } else { format!("{}   {name}", i + 1) };
+        items.push(Item::new(text, None, command).ticked(Some(i) == desktops.current));
+    }
+    let add = Command::System(Action::Desktop(Change::Add));
+    items.push(Item::new(either("새 데스크톱", "New desktop"), Some(Icon::Plus), add).apart());
+    if let Some(id) = desktops.active().filter(|_| desktops.order.len() > 1) {
+        let close = Command::System(Action::Desktop(Change::Close(id)));
+        items.push(Item::new(either("현재 데스크톱 닫기", "Close this desktop"), Some(Icon::Close), close));
+    }
+    Menu { items }
+}
+
+/// Resolve the fixed tool names without looking in the working directory.
+pub(crate) fn tool_path(name: &str) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::System::SystemInformation::{GetSystemDirectoryW, GetWindowsDirectoryW};
+    let mut buf = [0; 512];
+    let folder = match name {
+        "wt.exe" => PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"Microsoft\WindowsApps"),
+        _ => {
+            let length = unsafe {
+                if name == "regedit.exe" { GetWindowsDirectoryW(Some(&mut buf)) } else { GetSystemDirectoryW(Some(&mut buf)) }
+            } as usize;
+            if length == 0 || length >= buf.len() {
+                return None;
+            }
+            PathBuf::from(std::ffi::OsString::from_wide(&buf[..length]))
+        }
+    };
+    let path = folder.join(name);
+    path.is_file().then_some(path)
+}

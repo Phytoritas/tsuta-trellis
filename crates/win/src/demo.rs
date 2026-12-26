@@ -308,6 +308,30 @@ fn afternoon(state: &mut State) {
     state.weather = Some(sunny(9, 14));
 }
 
+/// Sample desktops for the bar and the strip. No handles or names from this PC.
+pub fn virtual_desktops(state: &mut State, crowded: bool) {
+    use tsuta_shell::desktops::{Desktop, Desktops};
+    let names = [
+        either("집필", "Writing"),
+        either("온실 관찰", "Greenhouse"),
+        "",
+        either("다음 학기 식물생리학 수업 자료와 실습 계획", "Plant physiology lectures for next semester"),
+        either("읽을 논문", "Papers"),
+        either("사진 정리", "Photos"),
+        "",
+        either("발표", "Presentations"),
+        either("여행", "Travel"),
+    ];
+    let count = if crowded { names.len() } else { 3 };
+    let order = names[..count]
+        .iter()
+        .enumerate()
+        .map(|(i, name)| Desktop { id: windows::core::GUID::from_u128(i as u128 + 1), name: name.to_string() })
+        .collect();
+    state.session.desktops = Desktops { order, current: Some(if crowded { 3 } else { 1 }) };
+    state.session.sample_counts = vec![3, 5, 0, 12, 1, 3, 0, 1, 0];
+}
+
 /// The usual state, on the evening of the pictures.
 pub fn state(dark: bool) -> State {
     let settings = Settings {
@@ -318,6 +342,9 @@ pub fn state(dark: bool) -> State {
     let mut state = State::new(Moment { date: DAY, minute: 1104 }, settings, notes());
     state.dark = dark;
     (state.starts, state.trellis) = (Some(false), Some(TRELLIS.into()));
+    state.session.sleep = true;
+    state.session.hibernate = true;
+    state.session.sample_bin = Some(tsuta_shell::session::Bin { items: 18, bytes: 32_512_000 });
     let app = |(place, (key, name)): (usize, (&str, &str))| App {
         key: key.to_owned(),
         name: name.to_owned(),

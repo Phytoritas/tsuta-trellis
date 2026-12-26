@@ -57,6 +57,8 @@ const SIGN: f32 = 16.0;
 pub struct Popup {
     items: Vec<Item>,
     jumps: crate::apps::Rows,
+    question: Option<(usize, String)>,
+    double: bool,
     /// The row under the pointer or chosen with the keys.
     at: Option<usize>,
     pressed: bool,
@@ -109,15 +111,33 @@ impl Popup {
 
     fn point_to(&mut self, row: Option<usize>, cx: &mut Cx) {
         if self.at != row {
+            self.question = None;
             self.at = row;
             cx.orders.repaint();
         }
     }
 
     fn choose(&mut self, cx: &mut Cx) {
-        if let Some(command) = self.at.and_then(|at| self.items.get(at)?.command.clone()) {
+        if let Some(at) = self.at
+            && let Some(command) = self.items.get(at).and_then(|item| item.command.clone())
+        {
+            if let Some(question) = self.items[at].question(cx.state) {
+                let next = (at, question);
+                if self.question.as_ref() != Some(&next) {
+                    self.question = Some(next);
+                    cx.orders.repaint();
+                    return;
+                }
+            }
             cx.send(command);
             cx.orders.close();
+        }
+    }
+
+    fn caption(&self, index: usize) -> &str {
+        match &self.question {
+            Some((at, question)) if *at == index => question,
+            _ => &self.items[index].text,
         }
     }
 
@@ -139,6 +159,7 @@ impl Popup {
         self.wheel -= rows as f32;
         let first = self.first.saturating_add_signed(rows).min(self.last_page());
         if first != self.first {
+            self.question = None;
             self.first = first;
             self.at = self.row_at(at, cx.area);
             cx.orders.repaint();
@@ -146,11 +167,25 @@ impl Popup {
     }
 }
 
+impl Item {
+    fn question(&self, state: &State) -> Option<String> {
+        let Command::System(action) = self.command.as_ref()? else { return None };
+        Some(format!("{}?   ·   {}", self.text, action.question(state)?))
+    }
+}
+
 impl Panel for Popup {
+    fn confirming(&self) -> bool {
+        self.question.is_some()
+    }
+
     fn place(&mut self, room: &Room, state: &State, canvas: &mut Canvas) -> Rect {
         self.items = self.jumps.menu(&state.menu);
         let icons = self.items.iter().any(|item| item.icon.is_some() || item.ticked);
-        let texts = self.items.iter().map(|item| canvas.width(&item.text, if item.ticked { strong() } else { body(state.dark) }));
+        let texts = self.items.iter().map(|item| {
+            let text = item.question(state);
+            canvas.width(text.as_deref().unwrap_or(&item.text), if item.ticked { strong() } else { body(state.dark) })
+        });
         let width = texts.fold(0.0, f32::max).clamp(110.0, 320.0) + if icons { 56.0 } else { 32.0 } + EDGE * 2.0;
         let lines = self.items.iter().filter(|item| item.apart).count() as f32;
         let whole = self.items.len() as f32 * ROW + lines * APART + EDGE * 2.0;
@@ -186,6 +221,8 @@ impl Panel for Popup {
 
     fn opened(&mut self, cx: &mut Cx) {
         self.jumps.opened(cx);
+        self.question = None;
+        self.double = false;
         (self.at, self.first, self.pressed, self.wheel) = (None, 0, false, 0.0);
         let rise = if cx.room.at_bottom { 6.0 } else { -6.0 };
         cx.stage.all.move_to(Point { x: 0.0, y: rise }, Motion::AT_ONCE);
@@ -246,7 +283,7 @@ impl Panel for Popup {
                     Some(_) => (body(view.state.dark), desk.ink),
                     None => (fact(view.state.dark), desk.ink_faint),
                 };
-                canvas.text(&item.text, Rect::new(row.x + left, row.y, row.w - left - 8.0, row.h), style, ink);
+                canvas.text(self.caption(index), Rect::new(row.x + left, row.y, row.w - left - 8.0, row.h), style, ink);
             }
         });
     }
@@ -254,7 +291,8 @@ impl Panel for Popup {
     fn pointer(&mut self, pointer: Pointer, _: Mods, cx: &mut Cx) {
         match pointer {
             Pointer::Move(at) => self.point_to(self.row_at(at, cx.area), cx),
-            Pointer::Down(at, Button::Left, _) => {
+            Pointer::Down(at, Button::Left, clicks) => {
+                self.double = clicks > 1 && self.question.is_some();
                 self.pressed = true;
                 self.point_to(self.row_at(at, cx.area), cx);
                 cx.orders.repaint();
@@ -263,7 +301,9 @@ impl Panel for Popup {
                 // A menu can also be used by pressing, moving and letting go.
                 self.at = self.row_at(at, cx.area);
                 self.pressed = false;
-                self.choose(cx);
+                if !std::mem::take(&mut self.double) {
+                    self.choose(cx);
+                }
             }
             Pointer::Wheel(at, notches) => self.scroll_by(notches, at, cx),
             Pointer::Leave => self.point_to(None, cx),
@@ -292,7 +332,7 @@ impl Panel for Popup {
                 let item = &self.items[index];
                 Named {
                     area,
-                    name: item.text.clone(),
+                    name: self.caption(index).to_owned(),
                     role: if item.command.is_some() { Role::Entry(item.ticked) } else { Role::Text },
                 }
             })

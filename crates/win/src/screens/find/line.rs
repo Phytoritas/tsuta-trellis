@@ -32,7 +32,8 @@ impl Find {
             let words = text.get(part.span.clone());
             words.is_some() && words == self.answered.get(part.span.clone())
         };
-        answer.line.parts.iter().filter(stands).collect()
+        let parts = self.whole_command.as_ref().map_or(answer.line.parts.as_slice(), std::slice::from_ref);
+        parts.iter().filter(stands).collect()
     }
 
     pub(super) fn labels(&self) -> Vec<String> {
@@ -50,6 +51,9 @@ impl Find {
             Meaning::Title(_) => Icon::Edit,
             Meaning::Note => Icon::Clipboard,
             Meaning::Command => {
+                if matches!(self.list.rows.first(), Some(Row::End(_))) {
+                    return Icon::Close;
+                }
                 let first = self.answer.as_ref().and_then(|answer| answer.line.commands.first());
                 first.and_then(|called| deeds::deed(called.id)).map_or(Icon::Edit, |deed| deed.icon)
             }

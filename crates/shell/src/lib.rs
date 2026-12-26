@@ -5,6 +5,7 @@
 pub mod bars;
 pub mod counts;
 mod courier;
+pub mod desktops;
 mod errands;
 mod explorer;
 mod geometry;
@@ -15,6 +16,7 @@ mod picture;
 mod pump;
 pub mod run;
 mod services;
+pub mod session;
 pub mod startup;
 mod store;
 pub mod system;

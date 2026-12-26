@@ -15,6 +15,7 @@ use crate::windows::{Windows, trellis_path};
 use crate::workspace::link::{Owned, TrellisLink};
 use crate::{Event, Service, Sink, Trouble};
 use hook::Hook;
+pub(crate) use hook::OWN;
 pub(crate) use hook::come_forward;
 use press::Take;
 use std::sync::atomic::{AtomicIsize, Ordering};

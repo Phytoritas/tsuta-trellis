@@ -89,6 +89,10 @@ impl Sheet {
                 cx.orders.from(area);
                 cx.send(Command::Menu(crate::bar::own_menu(state)));
             }
+            Spot::Power => {
+                cx.orders.from(area);
+                cx.send(Command::Menu(crate::session::power(state)));
+            }
             Spot::Head(section) => self.open(*section, cx),
             Spot::Previous => cx.send(Command::Media(MediaWish::Previous)),
             Spot::Play => cx.send(Command::Media(MediaWish::PlayPause)),

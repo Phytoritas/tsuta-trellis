@@ -54,7 +54,7 @@ impl Tidy {
         }
         let board = (self.groups.is_empty() || self.groups.iter().any(|(one, _)| one.handle == cx.room.monitor)).then(|| {
             let area = self.area.unwrap_or(cx.view.room.work);
-            pane(&cx.view.room, &self.monitors).moved(-area.x, -area.y)
+            pane(&cx.view.room, &self.monitors, cx.state.session.desktops.order.len()).moved(-area.x, -area.y)
         });
         let screens = self
             .groups
@@ -116,6 +116,7 @@ impl Tidy {
     /// Only for parts that lie in the window itself. Those of an entry are given by [Tidy::part_area].
     fn area_of(&self, part: Part, plan: &Plan) -> Rect {
         match part {
+            part if part.desktop() => self.strip.area(part, plan),
             Part::Monitor(_) | Part::All => self.map_area(part, plan),
             Part::Pin => {
                 let row = plan.touch(0);
@@ -145,7 +146,7 @@ impl Tidy {
 
     /// Everything that can be used now, the smaller parts before those they lie on.
     fn parts(&self, plan: &Plan) -> Vec<Part> {
-        let mut parts = Vec::new();
+        let mut parts: Vec<Part> = self.strip.parts(plan).collect();
         if self.monitors.len() > 1 {
             parts.extend((0..self.monitors.len()).map(Part::Monitor));
             parts.push(Part::All);
@@ -187,11 +188,12 @@ impl Tidy {
         let rest = [Part::Undo, Part::Pin, Part::Pins, Part::Hide].map(Some);
         let screens = (0..self.monitors.len()).map(Part::Monitor).chain([Part::All]).map(Some);
         let all = screens.chain((0..COUNT).flat_map(of_layout)).chain(rest);
-        all.flatten().filter(|part| parts.contains(part)).collect()
+        all.flatten().filter(|part| parts.contains(part)).chain(self.strip.parts(plan)).collect()
     }
 
     fn press(&mut self, part: Part, cx: &mut Cx) {
         match part {
+            Part::Desktop(_) | Part::MoreDesktops | Part::NewDesktop => self.strip.press(part, cx),
             Part::Monitor(_) | Part::All => self.select(part, cx),
             Part::Layout(layout) => self.arrange(layout, cx),
             Part::Share => self.arrange(WIDE, cx),
@@ -441,6 +443,7 @@ impl Tidy {
         parts.dedup();
         let name = |part: Part| {
             let (name, role) = match part {
+                Part::Desktop(_) | Part::MoreDesktops | Part::NewDesktop => self.strip.named(part),
                 Part::Monitor(_) | Part::All => (super::monitors::label(part), Role::Entry(part == self.current())),
                 Part::Layout(layout) => (name_of(layout).to_owned(), Role::Entry(self.chosen == Some(layout))),
                 Part::Swap(layout) => {

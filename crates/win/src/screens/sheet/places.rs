@@ -63,6 +63,7 @@ pub enum Deed {
 pub enum Spot {
     Rail(Section),
     Gear,
+    Power,
 
     /// A heading at a glance, which leads to its section.
     Head(Section),

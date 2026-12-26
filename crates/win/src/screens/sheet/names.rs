@@ -28,6 +28,7 @@ impl Sheet {
         match spot {
             Spot::Rail(section) => Some((section.name().to_owned(), Role::Entry(*section == self.section))),
             Spot::Gear => button(words::menu()),
+            Spot::Power => button(either("전원", "Power")),
             Spot::Head(section) if words::is_korean() => button(&format!("{} 열기", section.name())),
             Spot::Head(section) => button(&format!("Open {}", section.name())),
             Spot::Previous => button(either("이전 곡", "Previous track")),

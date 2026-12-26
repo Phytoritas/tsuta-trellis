@@ -24,6 +24,7 @@ pub mod preview;
 pub mod program;
 pub mod scenery;
 pub mod screens;
+pub mod session;
 pub mod settings;
 pub mod shown;
 pub mod state;

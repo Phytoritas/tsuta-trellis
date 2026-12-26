@@ -119,6 +119,7 @@ pub enum Icon {
     Photo,
     Computer,
     Power,
+    Lock,
     Sharing,
 }
 
@@ -369,6 +370,10 @@ pub fn shape(icon: Icon) -> (&'static str, bool) {
             ("M4 3 H20 A2 2 0 0 1 22 5 V16 A2 2 0 0 1 20 18 H4 A2 2 0 0 1 2 16 V5 A2 2 0 0 1 4 3 Z M8 21 H16 M12 18 V21", false)
         }
         Power => ("M12 2 V12 M6 5.5 A9 9 0 1 0 18 5.5", false),
+        Lock => (
+            "M7 10 V7 A5 5 0 0 1 17 7 V10 M6 10 H18 A2 2 0 0 1 20 12 V19 A2 2 0 0 1 18 21 H6 A2 2 0 0 1 4 19 V12 A2 2 0 0 1 6 10 Z M12 14 V17",
+            false,
+        ),
         Sharing => ("M10 5 H4 V20 H19 V14 M13 3 H21 V11 M21 3 L10 14", false),
     }
 }

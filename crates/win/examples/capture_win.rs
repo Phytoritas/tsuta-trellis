@@ -139,6 +139,7 @@ fn main() -> Result<()> {
         }
         Some("drawer") => demo::drawer(&mut state),
         Some(which) if screen == Some(Screen::Connections) => demo::connections(&mut state, which),
+        Some(which @ ("desktops" | "crowded-desktops")) => demo::virtual_desktops(&mut state, which == "crowded-desktops"),
         Some(which) if screen == Some(Screen::Calendars) => demo::calendars(&mut state, which),
         Some(which @ ("busy-day" | "empty-day")) if screen == Some(Screen::Sheet) => demo::calendars(&mut state, which),
         Some(which @ ("two" | "three" | "mixed")) if screen == Some(Screen::Tidy) => {

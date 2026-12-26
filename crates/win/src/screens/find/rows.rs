@@ -34,6 +34,7 @@ pub enum Row {
         id: WindowId,
     },
     Deed(CommandId),
+    End(super::review::Program),
     Copy {
         name: &'static str,
         text: String,
@@ -137,10 +138,20 @@ pub fn read(text: &str, answer: Option<&Answer>, state: &State) -> Vec<Row> {
         return at_first(answer, state);
     }
     let Some(answer) = answer else { return Vec::new() };
+    if let Some(rows) = super::review::programs(text, state) {
+        return rows;
+    }
     let mut rows = match &answer.line.reading {
         Reading::Empty => return at_first(Some(answer), state),
         Reading::Files(_) => return files(text, answer, state),
-        Reading::Command => answer.line.commands.iter().take(2 * BESIDE).map(|called| Row::Deed(called.id)).collect(),
+        Reading::Command => answer
+            .line
+            .commands
+            .iter()
+            .filter(|called| crate::session::available(called.id, state))
+            .take(2 * BESIDE)
+            .map(|called| Row::Deed(called.id))
+            .collect(),
         reading => told(text, reading),
     };
     if !answer.hits.is_empty() {
@@ -238,7 +249,13 @@ fn files(text: &str, answer: &Answer, state: &State) -> Vec<Row> {
         let open = windows(state, move |name| plain && wanted.iter().all(|word| name.contains(&word[..])));
         section(either("열린 창", "Open windows"), open.take(BESIDE), &mut beside);
     }
-    let deeds = answer.line.commands.iter().take(BESIDE).map(|called| Row::Deed(called.id));
+    let deeds = answer
+        .line
+        .commands
+        .iter()
+        .filter(|called| crate::session::available(called.id, state))
+        .take(BESIDE)
+        .map(|called| Row::Deed(called.id));
     section(either("할 수 있는 일", "Things to do"), deeds, &mut beside);
     let also = told(text, meant(answer)).into_iter().take(BESIDE);
     section(either("이런 뜻일 수도 있어요", "It can also mean"), also, &mut beside);
@@ -418,6 +435,7 @@ pub fn face(row: &Row, answer: Option<&Answer>, icons: &Icons, view: &View) -> F
             Some(deed) => plain(deed.name(), deed_about(&deed.command), deed.icon),
             None => (String::new(), String::new(), Sign::None),
         },
+        Row::End(program) => plain(&program.title(), program.count(), Icon::Close),
         Row::Copy { name, text } => plain(name, text.clone(), Icon::Copy),
         Row::Plan => {
             let small = answer.and_then(appointment).map(begins).unwrap_or_default();
@@ -432,6 +450,10 @@ pub fn face(row: &Row, answer: Option<&Answer>, icons: &Icons, view: &View) -> F
 
 pub fn deed_about(command: &Command) -> String {
     match command {
+        Command::System(crate::session::Action::Page(_)) => either("Windows 설정", "Windows Settings"),
+        Command::System(crate::session::Action::Tool(_)) => either("Windows 도구", "Windows Tools"),
+        Command::System(crate::session::Action::EmptyBin) => either("영구 삭제", "Permanent deletion"),
+        Command::System(crate::session::Action::Power(_)) => either("전원", "Power"),
         Command::Open(..) => either("화면 열기", "Open a screen"),
         Command::Quit => either("바와 함께 닫혀요", "Closes the bar as well"),
         _ => either("지금 바로", "Right now"),

@@ -4,6 +4,7 @@ use crate::{
     keys::{self, is_gap},
     matching::{Name, PAD, Word, signature},
 };
+use std::collections::HashMap;
 
 /// Number that the caller gave a command.
 pub type CommandId = u32;
@@ -19,17 +20,25 @@ pub struct Called {
     pub sure: bool,
 }
 
+#[derive(Clone)]
 struct Known {
     id: CommandId,
     name: usize,
     keys: Vec<u8>,
     length: usize,
+    letters: usize,
     bits: u64,
 }
 
 /// The commands of the program.
 #[derive(Default)]
-pub struct Commands(Vec<Known>, Vec<(CommandId, &'static [&'static str])>);
+pub struct Commands {
+    main: Vec<Known>,
+    /// Extra names may appear beside a file. Look only at names with the right initial.
+    beside: HashMap<u8, Vec<Known>>,
+    /// Names with an exact percentage after them.
+    percents: Vec<(CommandId, &'static [&'static str])>,
+}
 
 /// Endings that belong to the sentence and not to the name.
 const ENDINGS: [&str; 8] = ["으로", "로", "을", "를", "에", "은", "는", "도"];
@@ -41,7 +50,7 @@ fn letters(keys: &[u8]) -> usize {
 impl Commands {
     /// A name and an exact percentage. Reserve 101 consecutive IDs starting at zero_percent.
     pub fn add_percent(&mut self, zero_percent: CommandId, names: &'static [&'static str]) {
-        self.1.push((zero_percent, names));
+        self.percents.push((zero_percent, names));
     }
 
     fn percent(&self, line: &str) -> Option<Called> {
@@ -52,7 +61,7 @@ impl Commands {
             return None;
         }
         let value = digits.parse::<u32>().ok().filter(|n| *n <= 100)?;
-        self.1.iter().find_map(|(base, names)| {
+        self.percents.iter().find_map(|(base, names)| {
             let name = names
                 .iter()
                 .position(|s| s.eq_ignore_ascii_case(prefix.trim_end()))?;
@@ -67,18 +76,27 @@ impl Commands {
 
     /// Names say what happens, like "어두운 테마로 바꾸기" and "Switch to the dark theme".
     pub fn add(&mut self, id: CommandId, names: &[&str]) {
+        self.main.extend(
+            names
+                .iter()
+                .enumerate()
+                .map(|(name, text)| Known::new(id, name, text)),
+        );
+    }
+
+    /// The best file or program always comes before these suggestions.
+    pub fn suggest(&mut self, id: CommandId, names: &[&str]) {
         for (name, text) in names.iter().enumerate() {
-            let mut keys = keys::keys_of(text);
-            let length = keys.len();
-            let bits = signature(&keys);
-            keys.extend([0; PAD]);
-            self.0.push(Known {
-                id,
-                name,
-                keys,
-                length,
-                bits,
-            });
+            let known = Known::new(id, name, text);
+            let mut initials = Vec::new();
+            for word in known.keys[..known.length].split(|&key| is_gap(key)) {
+                if let Some(&initial) = word.first()
+                    && !initials.contains(&initial)
+                {
+                    initials.push(initial);
+                    self.beside.entry(initial).or_default().push(known.clone());
+                }
+            }
         }
     }
 
@@ -88,9 +106,11 @@ impl Commands {
             return vec![exact];
         }
         // Each word as it is, and without its ending.
+        let mut initials = Vec::new();
         let words: Vec<Vec<(Word, usize)>> = line
             .split_whitespace()
-            .map(|word| {
+            .enumerate()
+            .map(|(index, word)| {
                 let bare = ENDINGS.iter().find_map(|end| word.strip_suffix(end));
                 let bare = bare.filter(|bare| bare.chars().count() > 1);
                 // A line of commands is short, so the wrong layout is no worse than the right one.
@@ -98,7 +118,25 @@ impl Commands {
                 [Some(word), bare, other.as_deref()]
                     .into_iter()
                     .flatten()
-                    .map(|word| (Word::new(word), letters(&keys::keys_of(word))))
+                    .map(|word| {
+                        let keys = keys::keys_of(word);
+                        if index == 0
+                            && keys.len() >= 2
+                            && !self.beside.is_empty()
+                            && let Some(&initial) = keys.first()
+                            && !initials.contains(&initial)
+                        {
+                            initials.push(initial);
+                        }
+                        (
+                            if Some(word) == bare {
+                                Word::new(word)
+                            } else {
+                                Word::one_layout(word)
+                            },
+                            letters(&keys),
+                        )
+                    })
                     .collect()
             })
             .collect();
@@ -106,23 +144,55 @@ impl Commands {
             return Vec::new();
         }
         let mut found: Vec<Called> = self
-            .0
+            .main
             .iter()
             .filter_map(|known| known.fits(&words))
             .collect();
+        for initial in initials {
+            if let Some(names) = self.beside.get(&initial) {
+                found.extend(names.iter().filter_map(|known| {
+                    let called = known.fits(&words)?;
+                    Some(Called {
+                        sure: false,
+                        ..called
+                    })
+                }));
+            }
+        }
         found.sort_by_key(|called| (std::cmp::Reverse(called.points), called.id));
         let mut seen = Vec::new();
         found.retain(|called| {
-            let new = !seen.contains(&called.id);
+            if seen.contains(&called.id) {
+                return false;
+            }
             seen.push(called.id);
-            new
+            true
         });
         found
     }
 }
 
 impl Known {
+    fn new(id: CommandId, name: usize, text: &str) -> Self {
+        let mut keys = keys::keys_of(text);
+        let length = keys.len();
+        let bits = signature(&keys);
+        let letters = letters(&keys);
+        keys.extend([0; PAD]);
+        Self {
+            id,
+            name,
+            keys,
+            length,
+            bits,
+            letters,
+        }
+    }
+
     fn fits(&self, words: &[Vec<(Word, usize)>]) -> Option<Called> {
+        if !words[0].iter().any(|(word, _)| word.possible(self.bits)) {
+            return None;
+        }
         let name = Name::new(&self.keys, 0, self.length, false);
         let mut said = 0;
         let mut sum = 0;
@@ -138,7 +208,7 @@ impl Known {
             sum += points;
             said += length;
         }
-        let all = letters(name.keys());
+        let all = self.letters;
         let share = (said.min(all) * 100 / all.max(1)) as u32;
         Some(Called {
             id: self.id,

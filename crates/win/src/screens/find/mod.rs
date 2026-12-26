@@ -8,6 +8,7 @@ mod band;
 mod foot;
 mod icons;
 mod line;
+mod review;
 mod rows;
 mod run;
 mod side;
@@ -260,7 +261,9 @@ struct Later {
 
 #[derive(Default)]
 pub(super) struct Find {
-    field: TextField,
+    review: review::Review,
+    whole_command: Option<tsuta_index::Part>,
+    pub(super) field: TextField,
     run: Option<run::Run>,
     places: Places,
     /// Also true for the recent files and open windows, reached with Down.
@@ -374,7 +377,7 @@ impl Find {
         if same && self.answer.as_deref().is_some_and(says) {
             // Nothing new, as usual when the screen is opened again. Only the number of files may be another one.
             (self.answer, self.known) = (Some(answer), entries);
-
+            self.watch_choice(cx);
             return self.go_on(cx);
         }
         let path = self.hit().map(|hit| hit.path.clone());
@@ -405,6 +408,11 @@ impl Find {
     fn make_list(&mut self, cx: &Cx) {
         let answer = self.answer.as_deref().filter(|_| self.answered == self.sent);
         self.list = List::new(rows::read(&self.sent, answer, cx.state));
+        // A file filter such as "Word documents" would misdescribe "kill word".
+        let first = self.list.first(0).and_then(|i| self.list.rows.get(i));
+        let whole = matches!(first, Some(Row::End(_)))
+            || matches!(first, Some(Row::Deed(id)) if *id >= deeds::windows::FIRST && answer.is_some_and(|a| a.hits.is_empty()));
+        self.whole_command = whole.then_some(tsuta_index::Part { span: 0..self.sent.len(), what: tsuta_index::What::Command });
     }
 
     /// After the list became another one.
@@ -567,6 +575,7 @@ impl Find {
 
     /// Asks for the content of the chosen file, or shows the chosen window.
     fn look_at_chosen(&mut self, cx: &mut Cx) {
+        self.watch_choice(cx);
         let mut live = None;
         if let Some(Row::Window { app, id }) = self.row() {
             let open = cx.state.app(app).and_then(|app| app.windows.iter().find(|open| open.id == *id));
@@ -629,7 +638,12 @@ impl Find {
                 (Act::Open, either("창으로 가기", "Go to the window"), "Enter"),
                 (Act::Beside, words::new_window(), "Ctrl Enter"),
             ],
+            Row::End(_) => self.review.button().map_or_else(Vec::new, one),
             Row::Deed(id) => match deeds::deed(*id).map(|deed| deed.command) {
+                Some(Command::System(crate::session::Action::EmptyBin)) => self.review.button().map_or_else(Vec::new, one),
+                Some(Command::System(crate::session::Action::Power(_))) if self.review.active() => one(either("확인", "Confirm")),
+                Some(Command::System(crate::session::Action::Power(_))) => one(deeds::deed(*id).unwrap().name()),
+                Some(Command::System(_)) => one(open),
                 Some(Command::Theme(_)) => one(either("바꾸기", "Change")),
                 Some(Command::Open(..)) => one(open),
                 _ => one(either("하기", "Do it")),
@@ -679,8 +693,12 @@ impl Find {
             }
             (Row::Window { id, .. }, Act::Open) => send(Command::Bring(id)),
             (Row::Window { app, .. }, Act::Beside) => send(Command::NewWindow(app)),
+            (Row::End(program), Act::Open) => return self.end(program, cx),
             (Row::Deed(id), Act::Open) => {
                 let Some(deed) = deeds::deed(id) else { return };
+                if let Command::System(action) = deed.command {
+                    return self.system(action, cx);
+                }
                 if matches!(deed.command, Command::Open(super::Screen::Sheet, _)) {
                     // This same window will open the chosen section.
                     return send(deed.command);
@@ -710,6 +728,9 @@ impl Find {
     }
 
     fn press(&mut self, spot: Spot, clicks: u32, cx: &mut Cx) {
+        if clicks > 1 && self.review.active() {
+            return;
+        }
         match spot {
             Spot::Row(index) => {
                 let shows_first = matches!(self.list.rows.get(index), Some(Row::Hit(_)))
@@ -721,6 +742,9 @@ impl Find {
                 }
             }
             Spot::Cut(index) => {
+                if self.whole_command.is_some() && self.is_current() {
+                    return self.write("", cx);
+                }
                 let text = match &self.answer {
                     Some(answer) if self.is_current() => answer.line.without(&self.sent, index),
                     _ => return,
@@ -887,6 +911,7 @@ impl Find {
     }
 
     pub(super) fn closing(&mut self) {
+        self.review = Default::default();
         self.live = None;
         if let Some(run) = &mut self.run {
             run.closing();
@@ -1024,6 +1049,11 @@ impl Find {
             Key::Home if mods.ctrl => self.list.first(0).into_iter().for_each(|index| self.choose(index, cx)),
             Key::End if mods.ctrl => self.list.last().into_iter().for_each(|index| self.choose(index, cx)),
             Key::Tab => self.go_round(mods.shift, cx),
+            Key::Escape if self.review.active() => {
+                self.review = Default::default();
+                self.watch_choice(cx);
+                cx.orders.repaint_area(self.places.side);
+            }
             Key::Escape if !self.field.text().is_empty() => self.write("", cx),
             // The list of recent things came up below an empty line.
             Key::Escape if self.showing => self.clear(cx),
@@ -1050,6 +1080,7 @@ impl Find {
         if self.field.text().is_empty() {
             return self.clear(cx);
         }
+        self.review = Default::default();
         if !self.showing {
             return self.show(cx);
         }
@@ -1101,7 +1132,7 @@ impl Find {
             }
             What::Notes if matches!(self.row(), Some(Row::Plan)) => self.update_side(cx),
             What::Windows => {
-                let shows = self.list.rows.iter().any(|row| matches!(row, Row::Window { .. }));
+                let shows = self.list.rows.iter().any(|row| matches!(row, Row::Window { .. } | Row::End(_)));
                 if shows || self.sent.is_empty() {
                     let row = self.row().cloned();
                     self.make_list(cx);
@@ -1144,6 +1175,9 @@ impl Find {
     }
 
     pub(super) fn done(&mut self, result: Box<dyn Any + Send>, cx: &mut Cx) {
+        if result.is::<review::Report>() {
+            return self.reviewed(*result.downcast().unwrap(), cx);
+        }
         if let Some(run) = &mut self.run {
             return run.done(result, cx);
         }
@@ -1180,6 +1214,9 @@ impl Find {
             } else {
                 names.push(named(*area, name, Role::Button));
             }
+        }
+        if let Some(about) = self.review.about() {
+            names.push(named(places.side, &about, Role::Text));
         }
         for ((_, words, about), area) in Self::tips(view.state.dark).into_iter().zip(&self.tips) {
             names.push(named(*area, &format!("{about} {words}"), Role::Button));
