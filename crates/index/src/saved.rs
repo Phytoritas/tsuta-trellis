@@ -20,7 +20,8 @@ use std::{
 
 /// Changes with every change of the layout or of how names become keys.
 // Version 3 could mark an incomplete walk as current in the journal.
-const VERSION: u32 = 4;
+// Version 4 could save entries without names after another file had taken the place of a mapped one.
+const VERSION: u32 = 5;
 const MAGIC: [u8; 8] = *b"TsutaIdx";
 const HEAD: usize = 48;
 /// Length and check sum in front of the tail.
@@ -275,7 +276,7 @@ fn read(file: &Path, mapped: bool, loaded: &mut Loaded) -> Option<()> {
     file.read_exact(&mut head).ok()?;
     let mut place = Place { head, end: 0 };
     if place.head[..8] != MAGIC
-        || !matches!(place.number(8) as u32, 3 | VERSION)
+        || !(3..=VERSION).contains(&(place.number(8) as u32))
         || place.number(40) != check(&place.head[..40], 0)
     {
         return None;
@@ -356,7 +357,7 @@ mod tests {
     use crate::testing::Folder;
 
     #[test]
-    fn version_three_keeps_recent_uses_but_rebuilds_even_with_a_valid_checksum() {
+    fn older_versions_keep_recent_uses_but_rebuild_even_with_a_valid_checksum() {
         let folder = Folder::new("old-index");
         let path = folder.path().join("index");
         let mut recent = Recent::default();
@@ -367,18 +368,20 @@ mod tests {
         let mut head = save(&path, &index, &tail(&recent, &[(0, vec![9])]), None)
             .unwrap()
             .head;
-        head[8..12].copy_from_slice(&3u32.to_le_bytes());
-        let sum = check(&head[..40], 0);
-        head[40..].copy_from_slice(&sum.to_le_bytes());
-        File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .write_all(&head)
-            .unwrap();
-        let old = load(&path);
-        assert!(old.index.is_none() && old.place.is_none() && old.bookmarks.is_empty());
-        assert_eq!(old.recent.uses, recent.uses);
+        for version in 3..VERSION {
+            head[8..12].copy_from_slice(&version.to_le_bytes());
+            let sum = check(&head[..40], 0);
+            head[40..].copy_from_slice(&sum.to_le_bytes());
+            File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .write_all(&head)
+                .unwrap();
+            let old = load(&path);
+            assert!(old.index.is_none() && old.place.is_none() && old.bookmarks.is_empty());
+            assert_eq!(old.recent.uses, recent.uses);
+        }
     }
 
     #[test]

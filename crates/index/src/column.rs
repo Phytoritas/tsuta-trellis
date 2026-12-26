@@ -12,6 +12,7 @@ use std::{
     ops::Deref,
     os::windows::io::AsRawHandle,
     ptr::NonNull,
+    sync::Arc,
 };
 use windows::{
     Win32::{
@@ -44,6 +45,9 @@ pub(crate) struct Column<T: Plain> {
     taken: usize,
     /// Mapped pages that became private, a bit for each.
     own: Vec<u64>,
+    /// Another file can take the place of this one. Windows empties a file without a handle, and pages that are
+    /// still to be read would come back as zeros.
+    _file: Option<Arc<File>>,
     kind: PhantomData<T>,
 }
 
@@ -59,6 +63,7 @@ impl<T: Plain> Default for Column<T> {
             mapped: 0,
             taken: 0,
             own: Vec::new(),
+            _file: None,
             kind: PhantomData,
         }
     }
@@ -116,7 +121,7 @@ impl<T: Plain> Column<T> {
     }
 
     /// Values that lie in the file from a whole page on.
-    fn mapped(section: HANDLE, offset: u64, count: usize) -> Option<Column<T>> {
+    fn mapped(section: &Section, offset: u64, count: usize) -> Option<Column<T>> {
         let mapped = pages(count * size_of::<T>());
         if mapped == 0 {
             return Some(Column::default());
@@ -135,7 +140,7 @@ impl<T: Plain> Column<T> {
             }
             let how = MEM_REPLACE_PLACEHOLDER;
             let view = MapViewOfFile3(
-                section,
+                section.handle,
                 None,
                 Some(base),
                 offset,
@@ -162,6 +167,7 @@ impl<T: Plain> Column<T> {
                 mapped,
                 taken: 0,
                 own: vec![0; (mapped / PAGE).div_ceil(64)],
+                _file: Some(section.file.clone()),
                 kind: PhantomData,
             })
         }
@@ -274,25 +280,30 @@ fn no_memory(bytes: usize) -> ! {
 }
 
 /// The front part of a file, ready to be mapped. The columns keep it open.
-pub(crate) struct Section(HANDLE);
+pub(crate) struct Section {
+    handle: HANDLE,
+    file: Arc<File>,
+}
 
 impl Section {
     pub fn new(file: &File, end: u64) -> Option<Section> {
-        let file = HANDLE(file.as_raw_handle());
+        let file = Arc::new(file.try_clone().ok()?);
         let (high, low) = ((end >> 32) as u32, end as u32);
-        let section =
-            unsafe { CreateFileMappingW(file, None, PAGE_READONLY, high, low, PCWSTR::null()) };
-        section.ok().map(Section)
+        let own = HANDLE(file.as_raw_handle());
+        let handle =
+            unsafe { CreateFileMappingW(own, None, PAGE_READONLY, high, low, PCWSTR::null()) };
+        let handle = handle.ok()?;
+        Some(Section { handle, file })
     }
 
     pub fn column<T: Plain>(&self, offset: u64, count: usize) -> Option<Column<T>> {
-        Column::mapped(self.0, offset, count)
+        Column::mapped(self, offset, count)
     }
 }
 
 impl Drop for Section {
     fn drop(&mut self) {
-        let _ = unsafe { CloseHandle(self.0) };
+        let _ = unsafe { CloseHandle(self.handle) };
     }
 }
 
@@ -339,6 +350,36 @@ mod tests {
         std::fs::write(folder.path().join("other"), "other").expect("a file");
         std::fs::rename(folder.path().join("other"), &path).expect("the place is free");
         assert_eq!((column[10], column[80_000]), (10, 80_000));
+    }
+
+    #[test]
+    fn pages_nobody_has_read_yet_outlive_a_replaced_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::FILE_FLAG_NO_BUFFERING;
+        const COUNT: u32 = 1 << 20;
+        let folder = Folder::new("replaced");
+        let path = folder.path().join("numbers");
+        let bytes: Vec<u8> = (1..=COUNT).flat_map(u32::to_le_bytes).collect();
+        std::fs::write(&path, &bytes).expect("a file");
+        let mut open = File::options();
+        open.read(true).write(true);
+        open.open(&path)
+            .expect("the file")
+            .sync_all()
+            .expect("a written file");
+        // Windows drops what it still remembers of the file, as after hours of rest.
+        drop(open.custom_flags(FILE_FLAG_NO_BUFFERING.0).open(&path));
+        let file = File::open(&path).expect("the file");
+        let section = Section::new(&file, bytes.len() as u64).expect("a section");
+        let column = section.column::<u32>(0, COUNT as usize).expect("a column");
+        drop((section, file));
+        std::fs::write(folder.path().join("other"), "other").expect("a file");
+        std::fs::rename(folder.path().join("other"), &path).expect("the place is free");
+        let wrong = column
+            .iter()
+            .zip(1..=COUNT)
+            .filter(|(value, number)| *value != number);
+        assert_eq!(wrong.count(), 0);
     }
 
     #[test]
