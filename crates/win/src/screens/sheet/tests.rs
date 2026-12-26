@@ -113,6 +113,66 @@ impl Table {
 
 const SECTIONS: [Section; 7] = Section::ALL;
 
+#[test]
+fn the_first_syllable_and_the_results_stay_in_the_sheet() {
+    let _turn = crate::words::speak(Language::Korean);
+    let mut table = Table::new(Part::Usual, 1280.0, 720.0);
+    let pane = table.shown.area;
+    let inner = parts::inner(pane);
+    assert_eq!((inner.center().x, inner.y), (640.0, BAR_HEIGHT + BELOW_BAR));
+    assert!(!table.sent.iter().any(|command| matches!(command, Command::Find { .. })));
+    let line = table.find("한 줄 찾기");
+    let showing_glance = |table: &Table| table.names().iter().any(|item| item.name == "클립보드 열기");
+    assert!(showing_glance(&table));
+    // Composition can begin before the first paint.
+    for syllable in ["ㅌ", "토"] {
+        assert!(table.shown.compose(&table.state, &mut table.canvas, syllable));
+        table.settle();
+        table.paint();
+        let field = table.shown.panel.field().unwrap();
+        assert_eq!(field.text(), syllable);
+        assert!(field.composing().is_some());
+        assert!(!showing_glance(&table));
+    }
+    assert!(table.shown.commit(&table.state, &mut table.canvas, "토"));
+    table.write("마토");
+    table.settle();
+    table.paint();
+    assert_eq!(table.shown.panel.field().unwrap().text(), "토마토");
+    assert_eq!(table.find("한 줄 찾기"), line);
+    assert_eq!(table.shown.area, pane);
+    assert!(table.names().iter().any(|item| item.name.starts_with("토마토 안내서")));
+    table.keys(&[Key::Tab, Key::Escape]);
+    assert!(showing_glance(&table));
+    assert_eq!(table.find("한 줄 찾기"), line);
+    assert_eq!(table.key(Key::Escape), Pressed::Leave);
+}
+
+#[test]
+fn recent_files_clearing_the_line_and_writing_in_another_section() {
+    let _turn = crate::words::speak(Language::Korean);
+    let mut table = Table::new(Part::Usual, 1600.0, 900.0);
+    let glance = table.chosen();
+    table.press_name("한 줄 찾기");
+    assert!(table.names().iter().any(|item| item.name.starts_with("토마토 안내서")));
+    table.write("1");
+    table.keys(&[Key::Backspace]);
+    assert_eq!(table.chosen(), glance);
+    table.write("2+3");
+    table.settle();
+    table.paint();
+    table.press_name("메모");
+    assert_eq!(table.chosen()[0], "메모");
+    let before = table.sent.len();
+    table.press_name("할 일 적기");
+    table.write("물을 줘요");
+    table.settle();
+    assert_eq!(table.shown.panel.field().unwrap().text(), "물을 줘요");
+    assert!(!table.sent[before..].iter().any(|command| matches!(command, Command::Find { .. })));
+    table.press_name("지금 한눈에");
+    assert_eq!(table.shown.panel.field().unwrap().text(), "");
+}
+
 /// Opens each section with its key and does something there.
 fn in_every_section(table: &mut Table, mut act: impl FnMut(&mut Table, Section)) {
     for section in SECTIONS {

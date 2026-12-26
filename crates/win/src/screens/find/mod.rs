@@ -1,9 +1,8 @@
 //! 한 줄 찾기. One line that finds files, folders and programs while it is written, counts, makes appointments and
 //! carries out what the program can do.
 //!
-//! The pane is painted once and lies below. Every visible row is a small picture of its own in a band that Windows
-//! moves, so scrolling paints only the rows that come into sight. The line, the side and the examples are painted
-//! into the window.
+//! The line belongs to the sheet even before there is a question. Its results take the place of the three columns.
+//! Every visible row is a small picture in a band that Windows moves. Scrolling paints only the rows that come into sight.
 
 mod band;
 mod foot;
@@ -40,10 +39,6 @@ use windows::Win32::UI::Input::Ime::{CPS_COMPLETE, ImmGetContext, ImmNotifyIME, 
 /// Every size, distance and radius of the screen, in device independent pixels. The whole screen gets tighter or wider
 /// by changing only this. The glass, the rim and the usual sizes come from [tsuta_ui::desk] and [parts].
 struct Layout {
-    /// The most the pane takes, the room that stays free beside it, and the part of the free height above it.
-    pane: (f32, f32),
-    beside: f32,
-    lift: f32,
     /// Left end of the texts in the pane.
     left: f32,
     /// Upper end and height of the line, which is also the height of the marks behind the words.
@@ -95,8 +90,8 @@ struct Layout {
     row_folder: f32,
     row_icon: f32,
     row_sign: f32,
-    /// The side, measured from the left and right edge of the pane, and its distance from the upper end of the list.
-    side_left: f32,
+    /// Space between list and side, beyond the side and above it.
+    side_gap: f32,
     side_right: f32,
     side_top: f32,
     see_radius: f32,
@@ -125,21 +120,18 @@ struct Layout {
 }
 
 const L: Layout = Layout {
-    pane: (820.0, 465.0),
-    beside: 16.0,
-    lift: 0.142,
-    left: 18.0,
-    line: (14.0, 36.0),
-    line_left: 60.0,
+    left: 16.0,
+    line: (7.0, 32.0),
+    line_left: 52.0,
     line_right: 26.0,
-    line_icon: 25.0,
-    letters: 23.0,
+    line_icon: 22.0,
+    letters: 18.0,
     words_apart: 14.0,
     word_side: 8.0,
     word_end: 4.0,
     word_radius: 8.0,
-    chips: 76.0,
-    chip_left: 52.0,
+    chips: 65.0,
+    chip_left: 44.0,
     chip: 30.0,
     chip_radius: 8.0,
     chip_apart: 8.0,
@@ -151,7 +143,7 @@ const L: Layout = Layout {
     stem: STEM_WIDTH,
     stem_crowded: 4.5,
     stem_turn: 5.75,
-    low: 118.0,
+    low: 107.0,
     list_left: 10.0,
     list: 330.0,
     list_end: 4.0,
@@ -169,7 +161,7 @@ const L: Layout = Layout {
     row_folder: 24.0,
     row_icon: 21.0,
     row_sign: 17.0,
-    side_left: 358.0,
+    side_gap: 18.0,
     side_right: 14.0,
     side_top: 2.0,
     see_radius: 9.0,
@@ -226,6 +218,7 @@ enum Act {
 }
 
 /// Where everything is.
+#[derive(Clone, Copy, Default)]
 struct Places {
     pane: Rect,
     /// The part of the list that can be seen.
@@ -235,18 +228,23 @@ struct Places {
 }
 
 impl Places {
-    fn of(area: Rect) -> Places {
-        let pane = parts::inner(area);
+    fn of(pane: Rect) -> Places {
         let foot = Rect::new(pane.x + L.left, pane.bottom() - L.foot, pane.w - 2.0 * L.left, L.foot);
         let low = pane.y + L.low;
-        let list = Rect::new(pane.x + L.list_left, low, L.list, (foot.y - 5.0 - low).max(0.0));
-        let (left, top) = (pane.x + L.side_left, low + L.side_top);
+        let width = L.list.min((pane.w * 0.37).round());
+        let list = Rect::new(pane.x + L.list_left, low, width, (foot.y - 5.0 - low).max(0.0));
+        let (left, top) = (list.right() + L.side_gap, low + L.side_top);
         let side = Rect::new(left, top, pane.right() - L.side_right - left, (foot.y - 12.0 - top).max(0.0));
         Places { pane, list, side, foot }
     }
 
     fn line(&self) -> Rect {
         Rect { h: L.low - 4.0, ..self.pane }.inset(4.0, 4.0)
+    }
+
+    fn field(&self) -> Rect {
+        let pane = self.pane;
+        Rect::new(pane.x + L.line_left, pane.y + L.line.0, pane.w - L.line_left - L.line_right, L.line.1)
     }
 }
 
@@ -260,8 +258,11 @@ struct Later {
 }
 
 #[derive(Default)]
-pub struct Find {
-    field: TextField,
+pub(super) struct Find {
+    pub(super) field: TextField,
+    places: Places,
+    /// Also true for the recent files and open windows, reached with Down.
+    pub(super) showing: bool,
     /// The text of the newest question, and the one the list answers.
     sent: String,
     answered: String,
@@ -299,8 +300,6 @@ pub struct Find {
     layers: Option<Band>,
     later: Later,
     clicks: u32,
-    /// The pane, for the question what lies where.
-    reach: Option<Rect>,
 }
 
 /// The texts of this screen are names and sentences, in which every digit looks best in its own width.
@@ -361,10 +360,10 @@ impl Find {
         let entries = answer.entries;
         if self.answer.is_none() {
             // The examples arrive with the first rows, after the field can take input.
-            cx.orders.repaint_area(Places::of(cx.area).foot.inset(-L.left, -4.0));
+            cx.orders.repaint_area(self.places.foot.inset(-L.left, -4.0));
         }
         if self.known != entries && self.sent.is_empty() {
-            cx.orders.repaint_area(Places::of(cx.area).line());
+            cx.orders.repaint_area(self.places.line());
         }
         let says = |known: &Answer| {
             (known.total, known.kinds) == (answer.total, answer.kinds) && known.line == answer.line && known.hits == answer.hits
@@ -397,7 +396,7 @@ impl Find {
         }
         self.later.line = None;
         self.settle_list(cx);
-        cx.orders.repaint_area(Places::of(cx.area).line());
+        cx.orders.repaint_area(self.places.line());
         self.go_on(cx);
     }
 
@@ -409,7 +408,7 @@ impl Find {
     /// After the list became another one.
     fn settle_list(&mut self, cx: &mut Cx) {
         if self.layers.is_none() && !self.list.rows.is_empty() {
-            self.layers = Some(Band::new(Places::of(cx.area).list, cx));
+            self.layers = Some(Band::new(self.places.list, cx));
         }
         self.scroll_to(self.scroll, Motion::AT_ONCE, cx);
         self.show_chosen(Motion::AT_ONCE, cx);
@@ -437,7 +436,7 @@ impl Find {
     }
 
     fn scroll_to(&mut self, to: f32, motion: Motion, cx: &mut Cx) {
-        let places = Places::of(cx.area);
+        let places = self.places;
         let furthest = self.furthest(&places);
         self.scroll = cx.canvas.snap(to.clamp(0.0, furthest));
         if let Some(layers) = &self.layers {
@@ -489,7 +488,7 @@ impl Find {
 
     fn show_rows(&mut self, cx: &mut Cx) {
         let Some(mut layers) = self.layers.take() else { return };
-        let (view, height, now) = (cx.view, Places::of(cx.area).list.h, layers.at(cx.now));
+        let (view, height, now) = (cx.view, self.places.list.h, layers.at(cx.now));
         let way = (now.min(self.scroll), now.max(self.scroll));
         layers.show(&self.list, height, way, |index| self.face(index, &view), cx);
         self.layers = Some(layers);
@@ -539,11 +538,11 @@ impl Find {
         (self.at, self.moved) = (index, true);
         self.show_chosen(Motion::new(110, Curve::SETTLE), cx);
         let (top, height) = self.list.span(index);
-        let room = Places::of(cx.area).list.h;
+        let room = self.places.list.h;
         // The heading above the first entry belongs to it.
         let highest = if self.list.first(0) == Some(index) { 0.0 } else { top - EDGE };
         let lowest = top + height + EDGE - room;
-        let to = self.scroll.max(lowest).min(highest).clamp(0.0, self.furthest(&Places::of(cx.area)));
+        let to = self.scroll.max(lowest).min(highest).clamp(0.0, self.furthest(&self.places));
         if to == self.scroll {
             self.show_rows(cx);
         } else {
@@ -574,7 +573,7 @@ impl Find {
             }
         }
         if self.live.as_ref().map(|(id, _)| *id) != live {
-            self.live = live.and_then(|id| side::living(id, Places::of(cx.area).side, cx).map(|picture| (id, picture)));
+            self.live = live.and_then(|id| side::living(id, self.places.side, cx).map(|picture| (id, picture)));
         }
         self.update_side(cx);
         let wanted = self.hit().filter(|hit| hit.kind != Kind::App).map(|hit| &hit.path);
@@ -593,7 +592,7 @@ impl Find {
         if path != self.preview {
             self.preview = path.clone();
             if let Some(path) = path {
-                let edge = (Places::of(cx.area).side.w * cx.scale).ceil() as u32;
+                let edge = (self.places.side.w * cx.scale).ceil() as u32;
                 cx.send(Command::Preview(path, edge));
             }
         }
@@ -673,6 +672,10 @@ impl Find {
             (Row::Window { app, .. }, Act::Beside) => send(Command::NewWindow(app)),
             (Row::Deed(id), Act::Open) => {
                 let Some(deed) = deeds::deed(id) else { return };
+                if matches!(deed.command, Command::Open(super::Screen::Sheet, _)) {
+                    // This same window will open the chosen section.
+                    return send(deed.command);
+                }
                 let stays = matches!(deed.command, Command::Theme(_));
                 send(deed.command);
                 if stays {
@@ -732,7 +735,7 @@ impl Find {
     }
 
     fn spot_at(&self, at: Point, cx: &Cx) -> Option<Spot> {
-        let places = Places::of(cx.area);
+        let places = self.places;
         if places.list.contains(at) {
             let y = at.y - places.list.y + self.layers.as_ref().map_or(0.0, |layers| layers.at(cx.now));
             return self.list.at(y).map(Spot::Row);
@@ -772,7 +775,7 @@ impl Find {
     fn drag_bar(&mut self, y: f32, cx: &mut Cx) {
         let Some(held) = self.held else { return };
         self.interacting();
-        let places = Places::of(cx.area);
+        let places = self.places;
         let bar = Self::bar(&places, self.list.height(), self.scroll);
         let way = (places.list.h - L.list_end - bar.h).max(1.0);
         let to = (y - held - places.list.y) / way * self.furthest(&places);
@@ -791,7 +794,7 @@ impl Find {
         };
         let focus = next.and_then(|next| spots.get(next)).map(|(spot, _)| *spot);
         self.mark(self.over, focus, cx);
-        cx.orders.repaint_area(Places::of(cx.area).line());
+        cx.orders.repaint_area(self.places.line());
     }
 }
 
@@ -805,11 +808,11 @@ fn finish_letter(cx: &Cx) {
     }
 }
 
-fn paint_row(canvas: &mut Canvas, face: &Face, view: &View) {
+fn paint_row(canvas: &mut Canvas, width: f32, face: &Face, view: &View) {
     let (desk, dark) = (view.desk, view.desk.theme.dark);
-    let area = Rect::new(0.0, 0.0, L.list, face.height);
+    let area = Rect::new(0.0, 0.0, width, face.height);
     if face.sign == Sign::None {
-        let inside = Rect::new(L.row_pad, 0.0, L.list - L.row_pad - L.row_end, 24.0);
+        let inside = Rect::new(L.row_pad, 0.0, width - L.row_pad - L.row_end, 24.0);
         if face.small.is_empty() {
             let line = Rect { y: area.h - L.head, ..inside };
             canvas.text(&face.title, line, flat(Style { size: 12.5, ..parts::strong() }), desk.ink_soft);
@@ -833,7 +836,7 @@ fn paint_row(canvas: &mut Canvas, face: &Face, view: &View) {
         Sign::Photo(None) => canvas.round(place, L.photo_radius, desk.fill_strong),
     }
     let left = place.right() + L.row_gap;
-    let line = Rect::new(left, 0.0, L.list - left - L.row_end, area.h);
+    let line = Rect::new(left, 0.0, width - left - L.row_end, area.h);
     let title = flat(if face.chosen { parts::strong() } else { parts::body(dark) }).keeping(Keep::Ends);
     if face.small.is_empty() {
         canvas.text(&face.title, line, title, ink);
@@ -848,25 +851,10 @@ fn paint_row(canvas: &mut Canvas, face: &Face, view: &View) {
     canvas.text(&face.title, Rect { w: line.w - width - 10.0, ..line }, title, ink);
 }
 
-impl Panel for Find {
-    fn place(&mut self, room: &Room, _: &State, _: &mut Canvas) -> Rect {
-        let free = room.free();
-        let width = L.pane.0.min(free.w - 2.0 * L.beside);
-        let height = L.pane.1.min(free.h - 2.0 * L.beside);
-        let (left, top) = ((free.w - width) / 2.0, (free.h - height) * L.lift);
-        let all = parts::around(Rect::new(free.x + left, free.y + top, width, height));
-        self.reach = Some(parts::inner(Rect { x: 0.0, y: 0.0, ..all }));
-        all
-    }
-
-    fn backdrop(&self, view: &View) -> Backdrop {
-        parts::pane_backdrop(view)
-    }
-
-    fn layers(&mut self, cx: &mut Cx) {
-        let (view, stage) = (cx.view, cx.stage);
-        let ground = stage.painted(cx.canvas, view.area.w, view.area.h, |canvas| parts::floating(canvas, &view));
-        stage.below.add(&ground);
+impl Find {
+    pub(super) fn layers(&mut self, pane: Rect, cx: &mut Cx) {
+        self.places = Places::of(pane);
+        self.field.area = self.places.field();
         self.layers = None;
         self.live = None;
         self.thumbnails.clear();
@@ -877,32 +865,47 @@ impl Panel for Find {
         }
     }
 
-    fn opened(&mut self, cx: &mut Cx) {
-        let known = self.answer.take().filter(|_| self.answered.is_empty());
-        let (icons, layers, reach) = (std::mem::take(&mut self.icons), self.layers.take(), self.reach);
-        *self = Find { answer: known, icons, layers, reach, limit: FIRST, ..Find::default() };
+    pub(super) fn show(&mut self, cx: &mut Cx) {
+        self.showing = true;
+        self.limit = FIRST;
         self.reading = cx.state.find.reading;
         self.building = self.reading && cx.state.find.answer.as_deref().is_some_and(Answer::building);
-        if self.answer.is_some() || self.layers.is_some() {
-            self.make_list(cx);
-            self.at = self.list.first(0).unwrap_or(0);
-            self.settle_list(cx);
-        }
         self.ask(cx);
-        parts::appear(cx.stage);
-        cx.orders.repaint();
+        cx.orders.repaint_area(self.places.pane);
     }
 
-    fn closing(&mut self, cx: &mut Cx) -> Duration {
-        // Windows does not fade the living picture with ours.
+    pub(super) fn closing(&mut self) {
         self.live = None;
-        parts::vanish(cx.stage)
     }
 
-    fn paint(&mut self, canvas: &mut Canvas, area: Rect, view: &View) {
-        let places = Places::of(view.area);
+    pub(super) fn reset(&mut self, cx: &mut Cx) {
+        if self.showing {
+            self.clear(cx);
+        }
+        self.field = TextField::default();
+        self.field.area = self.places.field();
+    }
+
+    pub(super) fn clear(&mut self, cx: &mut Cx) {
+        cx.send(Command::StopFinding);
+        if let Some(layers) = self.layers.take() {
+            layers.remove(cx.stage);
+        }
+        let field = if self.field.text().is_empty() { std::mem::take(&mut self.field) } else { TextField::default() };
+        *self = Find { field, places: self.places, ..Find::default() };
+        self.field.area = self.places.field();
+        self.field.stops.clear();
+        self.field.scroll = 0.0;
+        cx.orders.repaint_area(self.places.pane);
+    }
+
+    pub(super) fn paint(&mut self, canvas: &mut Canvas, area: Rect, view: &View) {
+        let places = self.places;
         if overlap(area, places.line()) {
             self.paint_line(canvas, &places, view);
+        }
+        if !self.showing {
+            return;
         }
         if overlap(area, places.side.inset(-4.0, -4.0)) {
             self.paint_side(canvas, &places, area, view);
@@ -912,11 +915,7 @@ impl Panel for Find {
         }
     }
 
-    fn holds(&self, at: Point) -> bool {
-        self.reach.is_none_or(|reach| reach.contains(at))
-    }
-
-    fn pointer(&mut self, pointer: Pointer, _: Mods, cx: &mut Cx) {
+    pub(super) fn pointer(&mut self, pointer: Pointer, cx: &mut Cx) {
         match pointer {
             Pointer::Move(at) => {
                 if self.held.is_some() {
@@ -934,7 +933,7 @@ impl Panel for Find {
                 self.pressed = self.spot_at(at, cx);
                 self.clicks = clicks;
                 if self.pressed == Some(Spot::Bar) {
-                    let bar = Self::bar(&Places::of(cx.area), self.list.height(), self.scroll);
+                    let bar = Self::bar(&self.places, self.list.height(), self.scroll);
                     let inside = bar.inset(-8.0, 0.0).contains(at);
                     self.held = Some(if inside { at.y - bar.y } else { bar.h / 2.0 });
                     self.drag_bar(at.y, cx);
@@ -963,8 +962,8 @@ impl Panel for Find {
         }
     }
 
-    fn key(&mut self, key: Key, mods: Mods, cx: &mut Cx) -> bool {
-        let page = (Places::of(cx.area).list.h / (L.row + L.row_apart)).floor().max(1.0) as isize;
+    pub(super) fn key(&mut self, key: Key, mods: Mods, cx: &mut Cx) -> bool {
+        let page = (self.places.list.h / (L.row + L.row_apart)).floor().max(1.0) as isize;
         match key {
             Key::Enter => match self.focus.filter(|_| !mods.ctrl) {
                 Some(spot) => self.press(spot, 1, cx),
@@ -986,25 +985,26 @@ impl Panel for Find {
             Key::Home if mods.ctrl => self.list.first(0).into_iter().for_each(|index| self.choose(index, cx)),
             Key::End if mods.ctrl => self.list.last().into_iter().for_each(|index| self.choose(index, cx)),
             Key::Tab => self.go_round(mods.shift, cx),
-            Key::Escape if self.focus.is_some() => self.mark(self.over, None, cx),
             Key::Escape if !self.field.text().is_empty() => self.write("", cx),
             _ => return false,
         }
         true
     }
 
-    fn field(&mut self) -> Option<&mut TextField> {
-        Some(&mut self.field)
-    }
-
-    fn edited(&mut self, cx: &mut Cx) {
+    pub(super) fn edited(&mut self, cx: &mut Cx) {
         if self.focus.is_some() {
             self.mark(self.over, None, cx);
         }
         if self.field.text() == self.sent {
             // The caret moved, or a letter was finished as it was.
-            cx.orders.repaint_area(Places::of(cx.area).line());
+            cx.orders.repaint_area(self.places.line());
             return self.go_on(cx);
+        }
+        if self.field.text().is_empty() {
+            return self.clear(cx);
+        }
+        if !self.showing {
+            return self.show(cx);
         }
         if !self.letter {
             self.after = None;
@@ -1016,7 +1016,7 @@ impl Panel for Find {
         cx.wake_in(TOGETHER);
     }
 
-    fn changed(&mut self, what: What, cx: &mut Cx) {
+    pub(super) fn changed(&mut self, what: What, cx: &mut Cx) {
         match what {
             What::Find => {
                 let find = &cx.state.find;
@@ -1027,7 +1027,7 @@ impl Panel for Find {
                 if self.building != building || self.reading != find.reading {
                     self.building = building;
                     self.reading = find.reading;
-                    cx.orders.repaint_area(Places::of(cx.area).line());
+                    cx.orders.repaint_area(self.places.line());
                     if self.is_current() && self.list.rows.iter().any(|row| matches!(row, Row::Nothing(..))) {
                         self.make_list(cx);
                         self.show_rows(cx);
@@ -1065,11 +1065,11 @@ impl Panel for Find {
         }
     }
 
-    fn woke(&mut self, cx: &mut Cx) {
+    pub(super) fn woke(&mut self, cx: &mut Cx) {
         let now = cx.now;
         let due = |time: &mut Option<Instant>| time.take_if(|time| *time <= now).is_some();
         if due(&mut self.later.line) {
-            cx.orders.repaint_area(Places::of(cx.area).line());
+            cx.orders.repaint_area(self.places.line());
         }
         if due(&mut self.later.preview) {
             self.ask_for_preview(cx);
@@ -1090,7 +1090,7 @@ impl Panel for Find {
         later.into_iter().flatten().for_each(|time| cx.orders.wake_at(time));
     }
 
-    fn done(&mut self, result: Box<dyn Any + Send>, cx: &mut Cx) {
+    pub(super) fn done(&mut self, result: Box<dyn Any + Send>, cx: &mut Cx) {
         if let Ok(read) = result.downcast::<icons::Read>() {
             self.icons.take(*read);
             self.show_rows(cx);
@@ -1098,10 +1098,10 @@ impl Panel for Find {
         }
     }
 
-    fn names(&self, view: &View) -> Vec<Named> {
-        let places = Places::of(view.area);
+    pub(super) fn names(&self, view: &View) -> Vec<Named> {
+        let places = self.places;
         let named = |area, name: &str, role| Named { area, name: name.to_owned(), role };
-        let mut names = vec![named(self.field.area, words::start(), Role::Field(self.field.text().to_owned()))];
+        let mut names = vec![named(self.field.area, words::find_line(), Role::Field(self.field.text().to_owned()))];
         let labels = self.labels();
         for (label, area) in labels.iter().zip(&self.cuts) {
             let name = if words::is_korean() { format!("{label} 빼기") } else { format!("Remove {label}") };
@@ -1109,7 +1109,7 @@ impl Panel for Find {
         }
         for index in self.list.between(self.scroll, self.scroll + places.list.h) {
             let (top, height) = self.list.span(index);
-            let area = Rect::new(places.list.x, places.list.y + top - self.scroll, L.list, height).overlap(places.list);
+            let area = Rect::new(places.list.x, places.list.y + top - self.scroll, places.list.w, height).overlap(places.list);
             let face = self.face(index, view);
             let is_entry = self.list.first(index) == Some(index);
             let role = if is_entry { Role::Entry(index == self.at) } else { Role::Text };
@@ -1125,7 +1125,7 @@ impl Panel for Find {
     }
 
     /// many:5000 repeats the hits, scroll:400 goes to a place in the list.
-    fn demo(&mut self, step: &str, cx: &mut Cx) -> bool {
+    pub(super) fn demo(&mut self, step: &str, cx: &mut Cx) -> bool {
         let Some((name, number)) = step.split_once(':') else { return false };
         let Ok(number) = number.parse::<usize>() else { return false };
         match (name, self.answer.as_deref()) {

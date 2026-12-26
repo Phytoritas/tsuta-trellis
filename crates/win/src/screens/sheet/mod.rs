@@ -26,8 +26,10 @@ mod vine;
 use crate::panel::*;
 use crate::parts;
 use crate::scenery::Scene;
+use crate::screens::find::Find;
 use crate::state::{Command, Part, State, What};
 use columns::Branch;
+pub(super) use layout::PANE;
 use layout::*;
 use places::{Line, Place, Scroll, Section, Spot, Zone};
 use std::any::Any;
@@ -38,6 +40,7 @@ use std::time::{Duration, Instant};
 use trellis_files::api::{Picture, ThumbnailKey};
 use tsuta_index::Date;
 use tsuta_ui::canvas::Canvas;
+use tsuta_ui::desk::BELOW_BAR;
 use tsuta_ui::geometry::{Point, Rect};
 use tsuta_ui::layers::{self, Motion};
 use tsuta_ui::motion::Curve;
@@ -51,6 +54,7 @@ const FRESH: f32 = 0.3;
 pub struct Sheet {
     frame: Frame,
     section: Section,
+    find: Find,
     places: Vec<Place>,
     vine: Vine,
 
@@ -139,11 +143,11 @@ impl Sheet {
         self.places.clear();
         self.today = Some(view.state.now.date);
         self.lay_rail(canvas, view);
-        if self.section == Section::Glance {
-            self.lay_glance(canvas, view);
-        } else {
+        if self.section != Section::Glance {
             self.lay_columns(canvas, view);
             self.lay_foot(canvas, view);
+        } else if !self.find.showing {
+            self.lay_glance(canvas, view);
         }
         // What lies under the pointer may have moved away.
         self.hover = self.pointer.and_then(|at| self.spot_at(at));
@@ -175,6 +179,7 @@ impl Sheet {
 
     fn zones(&self) -> &'static [Zone] {
         match self.section {
+            Section::Glance if self.find.showing => &[],
             Section::Glance => &[Zone::Song, Zone::Voices, Zone::Clips, Zone::Notes, Zone::Month, Zone::Plans, Zone::Foot],
             _ => &[Zone::Branches, Zone::List, Zone::Details, Zone::Foot],
         }
@@ -183,7 +188,7 @@ impl Sheet {
     /// The part of the window that belongs to a zone, with room for lines around its rows.
     fn bounds(&self, zone: Zone) -> Rect {
         let frame = &self.frame;
-        let (top, middle, foot) = (frame.pane.y + 4.0, frame.second(), frame.foot.y - 2.0);
+        let (top, middle, foot) = (frame.glance[0].y + 4.0, frame.second(), frame.foot.y - 2.0);
         let part = |column: usize, below: bool| {
             let area = frame.glance[column];
             let (from, until) = if below { (middle, foot) } else { (top, middle) };
@@ -338,6 +343,9 @@ impl Sheet {
 
     /// Goes to another part. The frame and the rail stay, the outline grows into the new columns.
     fn open(&mut self, section: Section, cx: &mut Cx) {
+        if self.find.showing {
+            self.search(cx, Find::clear);
+        }
         if section == self.section {
             return;
         }
@@ -417,6 +425,9 @@ impl Sheet {
 
     /// Asks workers for what the shown part needs.
     fn fetch(&mut self, cx: &mut Cx) {
+        if self.find.showing {
+            return;
+        }
         match self.section {
             Section::Scenery => self.fetch_scene(cx),
             Section::Glance | Section::Clips => self.fetch_photos(cx),
@@ -426,6 +437,29 @@ impl Sheet {
         if self.section == Section::Glance && self.drive.is_none() {
             cx.orders.work(glance::drive);
         }
+    }
+
+    /// A key, a click on a chip or a late answer can each change what stands below the line.
+    fn search<T>(&mut self, cx: &mut Cx, act: impl FnOnce(&mut Find, &mut Cx) -> T) -> T {
+        let before = self.find.showing;
+        let result = act(&mut self.find, cx);
+        if self.find.showing != before {
+            let ring = self.by_keys && matches!(self.focus, Some(Spot::Rail(_) | Spot::Gear));
+            (self.focus, self.by_keys, self.pressed, self.grab, self.near) = Default::default();
+            self.lay(cx.canvas, &cx.view);
+            self.show_touch();
+            if ring {
+                self.repaint(Zone::Rail, cx);
+            }
+            if self.find.showing {
+                self.next_column = None;
+            } else {
+                self.fetch(cx);
+                self.ask_for_faces(cx);
+                self.keep_time(cx);
+            }
+        }
+        result
     }
 }
 
@@ -467,6 +501,7 @@ impl Panel for Sheet {
             }
         });
         self.vine = vine;
+        self.find.layers(self.frame.body(), cx);
         // A new window arranges its columns in opened, before its first picture.
         if !opening {
             self.arrange(cx, true);
@@ -478,6 +513,7 @@ impl Panel for Sheet {
         if !self.vine.is_for(&Frame::of(parts::inner(cx.view.area), cx.view.scale)) {
             self.layers(cx);
         }
+        self.search(cx, Find::reset);
         let hidden = !self.was_open || cx.stage.all.opacity(layers::now()) < 0.001;
         let section = section_for(cx.view.part);
         let fresh_rail = new && self.section == section;
@@ -516,6 +552,7 @@ impl Panel for Sheet {
     }
 
     fn closing(&mut self, cx: &mut Cx) -> Duration {
+        self.find.closing();
         self.keep_todo(cx);
         self.next_column = None;
         self.grab = None;
@@ -523,6 +560,9 @@ impl Panel for Sheet {
     }
 
     fn changed(&mut self, what: What, cx: &mut Cx) {
+        if self.find.showing {
+            self.search(cx, |find, cx| find.changed(what, cx));
+        }
         match what {
             What::Settings => {
                 self.vine.paint_glass(cx);
@@ -595,6 +635,9 @@ impl Panel for Sheet {
     }
 
     fn woke(&mut self, cx: &mut Cx) {
+        if self.find.showing {
+            self.find.woke(cx);
+        }
         self.keep_time(cx);
         self.prepare_column(cx);
     }
@@ -610,16 +653,24 @@ impl Panel for Sheet {
                     self.scenes.insert(scene.0, scene.1);
                     self.repaint(Zone::Details, cx);
                 }
-                Err(result) => {
-                    if let Ok(seen) = result.downcast::<clips::Seen>() {
-                        self.seen(*seen, cx);
-                    }
-                }
+                Err(result) => match result.downcast::<clips::Seen>() {
+                    Ok(seen) => self.seen(*seen, cx),
+                    Err(result) if self.find.showing => self.find.done(result, cx),
+                    _ => {}
+                },
             },
         }
     }
 
     fn paint(&mut self, canvas: &mut Canvas, area: Rect, view: &View) {
+        if self.section == Section::Glance {
+            self.find.paint(canvas, area, view);
+            if self.find.showing {
+                return;
+            }
+            let line = self.frame.glance[0];
+            pen::hairline(canvas, view, line.x, line.y, self.frame.glance[2].right() - line.x);
+        }
         for zone in self.zones() {
             if !self.bounds(*zone).overlap(area).is_empty() {
                 self.paint_zone(*zone, canvas, view, area);
@@ -633,6 +684,26 @@ impl Panel for Sheet {
     }
 
     fn pointer(&mut self, pointer: Pointer, _: Mods, cx: &mut Cx) {
+        if self.section == Section::Glance {
+            let header = Rect { h: SEARCH, ..self.frame.body() };
+            if self.find.showing {
+                self.search(cx, |find, cx| find.pointer(pointer, cx));
+                match pointer {
+                    Pointer::Move(at) if at.x >= header.x => return self.point_to(None, cx),
+                    Pointer::Down(at, ..) | Pointer::Up(at, _) | Pointer::Wheel(at, _) if at.x >= header.x => return,
+                    _ => {}
+                }
+            } else if let Pointer::Down(at, Button::Left, _) = pointer
+                && header.contains(at)
+            {
+                return self.search(cx, Find::show);
+            }
+            if let Pointer::Move(at) = pointer
+                && header.contains(at)
+            {
+                cx.orders.cursor(Cursor::Text);
+            }
+        }
         match pointer {
             Pointer::Move(at) => {
                 if let Some(slider) = self.grab.clone() {
@@ -677,15 +748,31 @@ impl Panel for Sheet {
     }
 
     fn key(&mut self, key: Key, mods: Mods, cx: &mut Cx) -> bool {
+        if self.find.showing {
+            if mods.ctrl && !mods.alt && matches!(key, Key::Letter('1'..='7')) {
+                self.search(cx, Find::clear);
+            } else {
+                return self.search(cx, |find, cx| find.key(key, mods, cx));
+            }
+        } else if self.section == Section::Glance && key == Key::Down && mods == Mods::default() && self.focus.is_none() {
+            self.search(cx, Find::show);
+            return true;
+        }
         self.answer(key, mods, cx)
     }
 
     fn field(&mut self) -> Option<&mut TextField> {
+        if self.section == Section::Glance {
+            return Some(&mut self.find.field);
+        }
         let line = self.writing()?;
         Some(self.line(line))
     }
 
     fn edited(&mut self, cx: &mut Cx) {
+        if self.section == Section::Glance {
+            return self.search(cx, Find::edited);
+        }
         self.misread = false;
         match self.writing() {
             Some(Line::NewTodo | Line::NewPlan) => self.repaint_spot(&self.focus, cx),
@@ -698,13 +785,15 @@ impl Panel for Sheet {
             let (name, role) = self.name(&place.spot, view)?;
             (!place.seen.is_empty()).then_some(Named { area: place.seen, name, role })
         };
-        self.places.iter().filter_map(named).collect()
+        let mut names = if self.section == Section::Glance { self.find.names(view) } else { Vec::new() };
+        names.extend(self.places.iter().filter_map(named));
+        names
     }
 
     fn demo(&mut self, step: &str, cx: &mut Cx) -> bool {
         // The free space of this PC has no place in a picture.
         if step != "drive" {
-            return false;
+            return self.find.showing && self.find.demo(step, cx);
         }
         self.drive = Some((412 << 30, 1_873 << 30));
         self.repaint(Zone::Foot, cx);

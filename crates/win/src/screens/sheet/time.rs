@@ -98,6 +98,9 @@ impl Sheet {
 
     /// Paints the place of the song when its second changed.
     fn follow_song(&mut self, cx: &mut Cx) {
+        if self.find.showing {
+            return;
+        }
         let Some(song) = &cx.view.state.song else { return };
         let now = cx.view.now;
         let place = self.song_place(song, now);

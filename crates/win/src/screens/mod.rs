@@ -20,8 +20,6 @@ pub enum Screen {
     Sheet,
     /// 풍경 소리.
     Sound,
-    /// 한 줄 찾기.
-    Find,
     /// 창 정리.
     Tidy,
     /// The frames in which windows would land, over the whole screen.
@@ -43,10 +41,9 @@ pub enum Screen {
 }
 
 impl Screen {
-    pub const ALL: [Screen; 15] = [
+    pub const ALL: [Screen; 14] = [
         Screen::Sheet,
         Screen::Sound,
-        Screen::Find,
         Screen::Tidy,
         Screen::Landing,
         Screen::Resume,
@@ -65,7 +62,6 @@ impl Screen {
         match self {
             Screen::Sheet => Box::new(sheet::Sheet::default()),
             Screen::Sound => Box::new(sound::Sound::default()),
-            Screen::Find => Box::new(find::Find::default()),
             Screen::Tidy => Box::new(tidy::Tidy::default()),
             Screen::Landing => Box::new(tidy::Landing::default()),
             Screen::Drawer => Box::new(drawer::Drawer::default()),
@@ -86,7 +82,6 @@ impl Screen {
         match self {
             Screen::Sheet => "sheet",
             Screen::Sound => "sound",
-            Screen::Find => "find",
             Screen::Tidy => "tidy",
             Screen::Landing => "landing",
             Screen::Resume => "resume",
@@ -103,6 +98,9 @@ impl Screen {
     }
 
     pub fn from_name(name: &str) -> Option<Screen> {
+        if name == "find" {
+            return Some(Screen::Sheet);
+        }
         Screen::ALL.into_iter().find(|screen| screen.name() == name)
     }
 }

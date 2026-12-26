@@ -974,7 +974,7 @@ impl Engines {
             self.finder = Finder::start(&self.home.join("index.bin"), sources, deeds::commands(), report).ok();
         }
         if let Some(finder) = &self.finder {
-            if text.is_empty() {
+            if text.is_empty() || state.find.answer.is_none() {
                 finder.refresh();
             }
             state.find.asked = finder.ask(Ask { text, now: state.now, near: None, limit });

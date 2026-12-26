@@ -3,6 +3,7 @@
 use super::*;
 use crate::demo::{self, Demo};
 use crate::engine::Engine;
+use crate::screens::Screen;
 use crate::shown::{Pressed, Shown};
 use crate::state::Part;
 use trellis_words::Language;
@@ -21,17 +22,22 @@ struct Desk {
 
 impl Desk {
     fn open() -> Desk {
+        Self::at(1600.0, 900.0)
+    }
+
+    fn at(width: f32, height: f32) -> Desk {
         let canvas = crate::assets::canvas(Device::quick().unwrap()).unwrap();
         let stage = Stage::without_window(&canvas.device, 1.0);
-        let screen = Rect::new(0.0, 0.0, 1600.0, 900.0);
-        let room = Room { screen, work: screen, bar: Rect::new(0.0, 0.0, 1600.0, tsuta_ui::desk::BAR_HEIGHT), ..Room::default() };
-        let shown = Shown::new(None, Box::new(Find::default()), stage, room, 1.0, Part::Usual);
+        let screen = Rect::new(0.0, 0.0, width, height);
+        let room = Room { screen, work: screen, bar: Rect::new(0.0, 0.0, width, tsuta_ui::desk::BAR_HEIGHT), ..Room::default() };
+        let shown = Shown::new(Some(Screen::Sheet), Screen::Sheet.panel(), stage, room, 1.0, Part::Usual);
         let (state, demo) = (demo::state(false), Demo::new(None));
         let mut desk = Desk { shown, canvas, state, demo, done: Vec::new(), closed: false };
         desk.shown.place(&desk.state, &mut desk.canvas);
         desk.shown.layers(&desk.state, &mut desk.canvas);
         desk.shown.ask(&desk.state, &mut desk.canvas, |panel, cx| panel.opened(cx));
         desk.settle();
+        desk.done.retain(|command| !matches!(command, Command::AskWeather));
         desk
     }
 
@@ -50,7 +56,8 @@ impl Desk {
                     continue;
                 }
                 let reply = self.demo.carry_out(&mut self.state, command.clone());
-                if !matches!(command, Command::Find { .. } | Command::Thumbnails(_) | Command::Preview(..)) {
+                if !matches!(command, Command::Find { .. } | Command::StopFinding | Command::Thumbnails(_) | Command::Preview(..))
+                {
                     self.done.push(command);
                 }
                 for what in reply.changed {
@@ -146,6 +153,9 @@ fn everything_that_can_be_pressed_has_a_name() {
     let _turn = words::speak(Language::Korean);
     for line in ["", "지난주 온실 사진", "3840 / 2.4", "내일 오전 9시 회의", "없는 이름 파일"] {
         let mut desk = Desk::open();
+        if line.is_empty() {
+            desk.key(Key::Down, false);
+        }
         desk.letters(line);
         desk.settle();
         let area = desk.shown.inside();
@@ -172,13 +182,14 @@ fn only_visible_rows_have_a_picture() {
     let (mut find, mut orders) = (Find { sent: "사진".to_owned(), limit: MOST, ..Find::default() }, Orders::default());
     let view = desk.shown.view(&desk.state);
     let mut cx = Cx { view, stage: &desk.shown.stage, canvas: &mut desk.canvas, orders: &mut orders };
-    find.layers(&mut cx);
+    find.layers(parts::inner(cx.area), &mut cx);
     find.take(desk.state.find.answer.clone().unwrap(), &mut cx);
     assert!(find.demo("many:5000", &mut cx));
     assert_eq!(find.list.rows.len(), 5001);
     for place in [0.0, 1000.0, 200_000.0, f32::MAX] {
         find.scroll_to(place, Motion::AT_ONCE, &mut cx);
-        assert!((9..=11).contains(&find.layers.as_ref().unwrap().rows.len()));
+        let visible = (find.places.list.h / (L.row + L.row_apart)).ceil() as usize;
+        assert!((visible - 1..=visible + 1).contains(&find.layers.as_ref().unwrap().rows.len()));
     }
 }
 
@@ -191,10 +202,10 @@ fn the_chosen_row_never_rests_in_a_soft_end() {
     let (mut find, mut orders) = (Find { sent: "사진".to_owned(), limit: MOST, ..Find::default() }, Orders::default());
     let view = desk.shown.view(&desk.state);
     let mut cx = Cx { view, stage: &desk.shown.stage, canvas: &mut desk.canvas, orders: &mut orders };
-    find.layers(&mut cx);
+    find.layers(parts::inner(cx.area), &mut cx);
     find.take(desk.state.find.answer.clone().unwrap(), &mut cx);
     find.demo("many:200", &mut cx);
-    let (room, furthest) = (Places::of(cx.area).list.h, find.furthest(&Places::of(cx.area)));
+    let (room, furthest) = (find.places.list.h, find.furthest(&find.places));
     for by in [1, 1, 8, 8, 1, -1, 8, -8, -8, -1, 150, -1, 60, -300] {
         find.step(by, &mut cx);
         let (top, height) = find.list.span(find.at);
@@ -232,16 +243,24 @@ fn the_drawer_keeps_the_chosen_file_and_the_search_open() {
 fn all_four_file_actions_fit_beside_the_results() {
     for language in [Language::English, Language::Korean] {
         let _turn = words::speak(language);
-        let mut desk = Desk::open();
-        let area = desk.shown.inside();
-        desk.shown.paint(&desk.state, &mut desk.canvas, area);
-        let side = Places::of(area).side;
-        let buttons = desk.shown.panel.names(&desk.shown.view(&desk.state));
-        let actions: Vec<_> =
-            buttons.iter().filter(|item| matches!(item.role, Role::Button) && side.contains(item.area.center())).collect();
-        assert_eq!(actions.len(), 4);
-        for action in actions {
-            assert!(action.area.right() <= side.right(), "{}", action.name);
+        for (width, height) in [(1600.0, 900.0), (800.0, 480.0)] {
+            let mut desk = Desk::at(width, height);
+            desk.key(Key::Down, false);
+            desk.settle();
+            let area = desk.shown.inside();
+            desk.shown.paint(&desk.state, &mut desk.canvas, area);
+            let pane = parts::inner(area);
+            let line = desk.shown.panel.field().unwrap().area;
+            let bottom = pane.bottom() - L.foot - 12.0;
+            let buttons = desk.shown.panel.names(&desk.shown.view(&desk.state));
+            let actions: Vec<_> = buttons
+                .iter()
+                .filter(|item| matches!(item.role, Role::Button) && item.area.x > line.x && item.area.bottom() == bottom)
+                .collect();
+            assert_eq!(actions.len(), 4);
+            for action in actions {
+                assert!(action.area.right() <= pane.right() - L.side_right + 0.1, "{}", action.name);
+            }
         }
     }
 }
@@ -262,6 +281,7 @@ fn the_drawer_waits_for_a_new_question_and_ignores_non_files() {
     assert!(matches!(&desk.done[..], [Command::AddToDrawer(files)] if files[0].ends_with("온실")));
     // Clearing the field must not put the stale, still visible result in the drawer.
     desk.key(Key::Escape, false);
+    desk.key(Key::Down, false);
     desk.key(Key::Letter('D'), true);
     desk.settle();
     assert!(matches!(&desk.done[1..], [Command::AddToDrawer(files)] if files[0].ends_with("토마토 안내서.docx")));
@@ -277,12 +297,12 @@ fn unchanged_rows_follow_a_new_answer_and_the_details_stay_put() {
     let mut orders = Orders::default();
     let view = desk.shown.view(&desk.state);
     let mut cx = Cx { view, stage: &desk.shown.stage, canvas: &mut desk.canvas, orders: &mut orders };
-    find.layers(&mut cx);
+    find.layers(parts::inner(cx.area), &mut cx);
     assert!(find.layers.is_none());
     let answer = desk.state.find.answer.clone().unwrap();
     find.take(answer.clone(), &mut cx);
     let row = find.layers.as_ref().unwrap().rows[&2].0.clone();
-    let places = Places::of(cx.area);
+    let places = find.places;
     find.paint_side(cx.canvas, &places, cx.area, &cx.view);
     cx.orders.paint = None;
     let mut new = (*answer).clone();

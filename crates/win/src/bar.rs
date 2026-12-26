@@ -153,6 +153,11 @@ pub struct Bar {
     watching: bool,
 }
 
+/// The leaf and its keyboard shortcuts open the same sheet.
+pub fn start() -> Command {
+    Command::Toggle(Screen::Sheet, Part::Usual)
+}
+
 impl Bar {
     pub fn new(slim: bool) -> Bar {
         Bar {
@@ -374,7 +379,7 @@ impl Bar {
         match piece {
             Piece::Resume => state.is_open(Screen::Resume),
             Piece::Sound => state.is_open(Screen::Sound),
-            Piece::Clock => state.is_open(Screen::Sheet),
+            Piece::Start => state.is_open(Screen::Sheet),
             _ => false,
         }
     }
@@ -548,13 +553,13 @@ impl Bar {
             (Piece::Notes, _) => sheet(Part::Notes),
             (Piece::Clips, _) => sheet(Part::Clips),
             (Piece::Capture, _) => Command::Capture,
-            (Piece::Start, _) => Command::Toggle(Screen::Find, Part::Usual),
+            (Piece::Start, _) => start(),
             (Piece::Rest, _) => Command::Menu(self.rest_menu(cx.state)),
             (Piece::Sharing, _) => Command::Share(false),
             (Piece::More, _) => Command::Tray(TrayWish::Hidden),
             (Piece::Network, _) => Command::NetworkSettings,
             (Piece::Sound, _) => Command::Toggle(Screen::Sound, Part::Usual),
-            (Piece::Clock, _) => sheet(Part::Usual),
+            (Piece::Clock, _) => sheet(Part::Calendar),
             (Piece::Alerts, _) => Command::Alerts,
             (Piece::Typing | Piece::Battery | Piece::Processor | Piece::Memory | Piece::Graphics, _) => return,
         };
@@ -592,7 +597,7 @@ impl Bar {
                 return gauge(piece, state).map_or(String::new(), |gauge| format!("{} {}", gauge.name, gauge.number));
             }
             Piece::Clock => {
-                return format!("{} {}", words::clock(state.now.minute), words::day_short(state.now.date));
+                return format!("{} {}  {}", words::clock(state.now.minute), words::day_short(state.now.date), words::calendar());
             }
             Piece::Battery => {
                 let battery = state.power.as_ref().and_then(|power| power.battery.as_ref());

@@ -130,8 +130,8 @@ impl Moments {
                 self.expires = Some(cx.now + OFFER);
                 cx.wake_in(OFFER);
             }
-            // Find owns the list of thumbnail requests while it is open.
-            if !cx.state.is_open(Screen::Find) {
+            // The sheet and its results share the list of thumbnail requests.
+            if !cx.state.is_open(Screen::Sheet) {
                 let key = ThumbnailKey {
                     path: file.path.clone(),
                     size: file.bytes,

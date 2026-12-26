@@ -3,7 +3,7 @@
 //!     bench_win [demo|real] [size=2560x1600] [dpi=144] [rest=20] [repeat=1] [rounds=30] [parts=rest,sweep,changes,screens]
 //! With parts=first, only=resume opens just Resume. Without only this opens the sheet.
 //! parts=sections measures Ctrl+2 through Ctrl+7 then Ctrl+1. start=10 is the initial rest in seconds.
-//! only=sheet,find limits parts=screens to those two. The load at rest is the
+//! only=sheet,sound limits parts=screens to those two. The load at rest is the
 //! middle of the repeated rests, and a table tells which thread it came from and what had happened on the PC.
 //! With demo the contents are those of the pictures and no engine runs. With real the engines of this PC run, and
 //! only numbers are written.
@@ -29,8 +29,7 @@ use windows::Win32::System::Threading::*;
 use windows::Win32::System::WindowsProgramming::{QueryProcessCycleTime, QueryThreadCycleTime};
 use windows::core::{HSTRING, PCWSTR};
 
-const SCREENS: [Screen; 7] =
-    [Screen::Sheet, Screen::Sound, Screen::Find, Screen::Tidy, Screen::Resume, Screen::Drawer, Screen::Moments];
+const SCREENS: [Screen; 6] = [Screen::Sheet, Screen::Sound, Screen::Tidy, Screen::Resume, Screen::Drawer, Screen::Moments];
 
 #[test]
 fn benchmark_uses_the_shipping_heap() {
@@ -97,7 +96,7 @@ fn main() {
             Screen::Sheet
         } else {
             let name = option("only").unwrap_or("sheet");
-            SCREENS.into_iter().find(|screen| screen.name() == name).expect("one screen for parts=first")
+            Screen::from_name(name).filter(|screen| SCREENS.contains(screen)).expect("one screen for parts=first")
         };
         bench.fill(screen);
         let (start, cycles, own) = (Instant::now(), process_cycles(), own_cycles());
@@ -122,8 +121,9 @@ fn main() {
     }
     if does("screens") {
         let only = option("only");
-        for screen in
-            SCREENS.into_iter().filter(|screen| only.is_none_or(|only| only.split(',').any(|word| word == screen.name())))
+        for screen in SCREENS
+            .into_iter()
+            .filter(|screen| only.is_none_or(|only| only.split(',').any(|word| Screen::from_name(word) == Some(*screen))))
         {
             bench.opening(screen, rounds);
         }

@@ -315,6 +315,12 @@ impl Sheet {
 
     pub(super) fn seen(&mut self, seen: Seen, cx: &mut Cx) {
         self.faces = seen.0;
+        if !self.find.showing {
+            self.ask_for_faces(cx);
+        }
+    }
+
+    pub(super) fn ask_for_faces(&self, cx: &mut Cx) {
         let mut wanted: Vec<ThumbnailKey> = self.faces.values().cloned().collect();
         wanted.sort_by(|one, other| one.path.cmp(&other.path));
         if !wanted.is_empty() {
