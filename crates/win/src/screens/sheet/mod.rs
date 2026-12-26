@@ -12,7 +12,7 @@ mod keys;
 mod layout;
 mod names;
 mod notes;
-mod pen;
+pub(crate) mod pen;
 mod places;
 mod plans;
 mod player;

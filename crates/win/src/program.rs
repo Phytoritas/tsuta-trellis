@@ -110,6 +110,8 @@ pub struct Pane<F> {
     paint: Option<Paint>,
     backdrop: Option<Backdrop>,
     wake: Option<Instant>,
+    /// How often it was asked for.
+    opened: u32,
 }
 
 impl<F> Pane<F> {
@@ -155,6 +157,8 @@ pub struct Program<F: Frames> {
     attention: Attention,
     /// The menu that the present press closed. The same press should not open it again.
     closed_menu: Option<Rect>,
+    /// The screens that were open when the press on a bar began.
+    pressed_with: Vec<(u64, u32)>,
     /// The shared caches rest, and the device can give memory back.
     warm: Cooldown,
 }
@@ -199,6 +203,7 @@ impl<F: Frames> Program<F> {
             pointed: false,
             attention: Attention::Resting,
             closed_menu: None,
+            pressed_with: Vec::new(),
             warm,
         })
     }
@@ -331,6 +336,7 @@ impl<F: Frames> Program<F> {
             paint: Some(Paint::All),
             backdrop: None,
             wake: None,
+            opened: 0,
         })
     }
 
@@ -392,6 +398,7 @@ impl<F: Frames> Program<F> {
         let was_seen = self.panes[index].is_seen();
         let pane = &mut self.panes[index];
         pane.phase = Phase::Open;
+        pane.opened += 1;
         pane.shown.ask(&self.state, &mut self.canvas, |panel, cx| panel.opened(cx));
         if !matches!(screen, Screen::Handle | Screen::Moments) {
             self.warm.wake();
@@ -786,16 +793,17 @@ impl<F: Frames> Program<F> {
 
     pub fn pointer(&mut self, number: u64, pointer: Pointer, mods: Mods) {
         let Some(index) = self.at(number) else { return };
-        if self.panes[index].is_bar() {
+        let is_bar = self.panes[index].is_bar();
+        if is_bar {
             self.pointed = pointer != Pointer::Leave;
         }
         if let Pointer::Down(at, ..) = pointer {
             self.closed_menu = None;
-            let within = self.panes[index].is_bar() || self.panes[index].shown.panel.holds(at);
+            let within = is_bar || self.panes[index].shown.panel.holds(at);
             for other in 0..self.panes.len() {
                 let pane = &self.panes[other];
                 let above = if within { other > index } else { true };
-                let stays = self.panes[index].is_bar() && pane.shown.screen != Some(Screen::Menu);
+                let stays = is_bar && pane.shown.screen != Some(Screen::Menu);
                 if pane.is_open() && pane.manners.leaves && above && !stays {
                     if pane.shown.screen == Some(Screen::Menu) {
                         self.closed_menu = pane.shown.room.anchor;
@@ -803,11 +811,23 @@ impl<F: Frames> Program<F> {
                     self.leave(other, true);
                 }
             }
+            let open = self.panes.iter().filter(|pane| is_bar && pane.is_open() && pane.manners.leaves);
+            self.pressed_with = open.map(|pane| (pane.number, pane.opened)).collect();
         }
+        let ends = is_bar && matches!(pointer, Pointer::Up(..));
         if self.panes[index].is_open() {
             self.panes[index].shown.pointer(&self.state, &mut self.canvas, pointer, mods);
         }
         self.settle();
+        if ends && !self.pressed_with.is_empty() {
+            // The button of an open screen has closed it by now, or shows another part of it.
+            for (number, opened) in std::mem::take(&mut self.pressed_with) {
+                if let Some(index) = self.at(number).filter(|index| self.panes[*index].opened == opened) {
+                    self.leave(index, true);
+                }
+            }
+            self.settle();
+        }
     }
 
     /// Returns whether anybody used the key.

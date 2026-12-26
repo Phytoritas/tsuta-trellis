@@ -1,6 +1,6 @@
 //! The pictures of 풍경 소리 with the sounds that live in them.
 
-use crate::words::either;
+use crate::words::{self, either};
 use serde::{Deserialize, Serialize};
 use tsuta_audio::Sound;
 use tsuta_ui::icons::Icon;
@@ -140,6 +140,8 @@ pub struct Scenery {
     pub scene: Scene,
     #[serde(skip)]
     pub playing: bool,
+    /// The user paused it, so another landscape stays silent as well.
+    pub quiet: bool,
     pub volume: u8,
     /// Fade out an hour after the start.
     pub sleep: bool,
@@ -158,6 +160,7 @@ impl Default for Scenery {
         Scenery {
             scene: Scene::Hill,
             playing: false,
+            quiet: false,
             volume: 70,
             sleep: true,
             sleeps_at: None,
@@ -168,6 +171,11 @@ impl Default for Scenery {
 }
 
 impl Scenery {
+    /// What is heard now, named after the landscape.
+    pub fn name(&self) -> String {
+        words::sounds_of(self.scene.name())
+    }
+
     pub fn spots(&self) -> &[Spot] {
         self.spots.get(self.scene.number()).map_or(&[], Vec::as_slice)
     }

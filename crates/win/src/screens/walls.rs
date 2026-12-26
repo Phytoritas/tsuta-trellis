@@ -1,11 +1,14 @@
-//! The background of the desktop, changed with one press. Beside the landscapes is the one from before.
+//! The background of the desktop, changed with one press, and its sounds. Beside the landscapes is the one from
+//! before.
 
+use super::Screen;
+use super::sheet::pen;
 use crate::assets;
 use crate::engines::former_wallpaper;
 use crate::panel::*;
 use crate::parts::{self, bold, plain};
-use crate::scenery::Scene;
-use crate::state::{Command, State, What};
+use crate::scenery::{Scene, Scenery};
+use crate::state::{Command, Part, State, What};
 use crate::words;
 use std::any::Any;
 use std::sync::Arc;
@@ -25,6 +28,18 @@ const GAP: f32 = 12.0;
 const EDGE: f32 = 16.0;
 const HEAD: f32 = 38.0;
 const RADIUS: f32 = 7.0;
+/// The row with the sounds.
+const FOOT: f32 = 46.0;
+const PLAY: f32 = 28.0;
+const SOUNDS: f32 = 128.0;
+/// One notch or one press of an arrow key, in percent.
+const STEP: f32 = 5.0;
+
+/// What the pointer or the arrow keys can be on. The tiles come first.
+const PLAYS: usize = COUNT;
+const VOLUME: usize = COUNT + 1;
+const MIXER: usize = COUNT + 2;
+const STOPS: usize = COUNT + 3;
 
 /// The pictures of the tiles, from a worker.
 struct Seen([Option<Arc<Picture>>; COUNT]);
@@ -33,6 +48,8 @@ struct Seen([Option<Arc<Picture>>; COUNT]);
 pub struct Walls {
     pane: Rect,
     seen: [Option<Arc<Picture>>; COUNT],
+    /// The words of the way to the mixer.
+    mixer: f32,
     hot: Option<usize>,
     down: Option<usize>,
 }
@@ -46,6 +63,8 @@ fn chosen(state: &State) -> usize {
 fn choose(index: usize, state: &State) -> Vec<Command> {
     let on = state.settings.wallpaper;
     match Scene::ALL.get(index) {
+        // Nothing but its sounds can be missing.
+        Some(scene) if on && *scene == state.scenery.scene && !state.scenery.playing => vec![Command::PlayScenery(true)],
         Some(scene) if on && *scene == state.scenery.scene => Vec::new(),
         // The scene comes first, so the desktop changes once.
         Some(scene) if on => vec![Command::Scene(*scene)],
@@ -67,6 +86,10 @@ pub fn next(state: &State, forward: bool) -> Vec<Command> {
     choose(index, state)
 }
 
+pub fn louder(scenery: &Scenery, steps: f32) -> u8 {
+    (f32::from(scenery.volume) + steps * STEP).round().clamp(0.0, 100.0) as u8
+}
+
 fn name(index: usize) -> &'static str {
     Scene::ALL.get(index).map_or_else(words::former_wallpaper, |scene| scene.name())
 }
@@ -84,21 +107,71 @@ impl Walls {
         Rect { h: TILE.1 + NAME, ..tile }
     }
 
-    fn at(&self, at: Point) -> Option<usize> {
-        (0..COUNT).find(|index| self.whole(*index).inset(-GAP / 2.0, -2.0).contains(at))
+    fn foot(&self) -> Rect {
+        Rect::new(self.pane.x + EDGE, self.pane.bottom() - FOOT, self.pane.w - EDGE * 2.0, FOOT)
     }
 
-    fn use_tile(&self, index: usize, cx: &mut Cx) {
-        choose(index, cx.state).into_iter().for_each(|command| cx.send(command));
+    fn area(&self, stop: usize) -> Rect {
+        let foot = self.foot();
+        let mixer = Rect::new(foot.right() - self.mixer - 20.0, foot.y + 8.0, self.mixer + 20.0, FOOT - 16.0);
+        let from = foot.x + PLAY + 10.0 + SOUNDS;
+        match stop {
+            PLAYS => Rect::new(foot.x, foot.center().y - PLAY / 2.0, PLAY, PLAY),
+            VOLUME => Rect::new(from, foot.y, mixer.x - 18.0 - from, FOOT),
+            MIXER => mixer,
+            tile => self.whole(tile),
+        }
+    }
+
+    fn at(&self, at: Point) -> Option<usize> {
+        (0..STOPS).find(|stop| {
+            let room = if *stop < COUNT { (GAP / 2.0, 2.0) } else { (6.0, 0.0) };
+            self.area(*stop).inset(-room.0, -room.1).contains(at)
+        })
+    }
+
+    fn use_stop(&self, stop: usize, cx: &mut Cx) {
+        match stop {
+            PLAYS => cx.send(Command::PlayScenery(!cx.state.scenery.playing)),
+            VOLUME => {}
+            MIXER => cx.send(Command::Open(Screen::Sound, Part::Usual)),
+            tile => choose(tile, cx.state).into_iter().for_each(|command| cx.send(command)),
+        }
+    }
+
+    fn slide_to(&self, at: Point, cx: &mut Cx) {
+        let track = self.area(VOLUME);
+        let volume = ((at.x - track.x) / track.w * 100.0).round().clamp(0.0, 100.0) as u8;
+        if volume != cx.state.scenery.volume {
+            cx.send(Command::SceneryVolume(volume));
+        }
+    }
+
+    fn paint_sounds(&self, canvas: &mut Canvas, view: &View) {
+        let (desk, scenery, foot) = (view.desk, &view.state.scenery, self.foot());
+        pen::hairline(canvas, view, foot.x, foot.y, foot.w);
+        let play = self.area(PLAYS).center();
+        let ground = if self.hot == Some(PLAYS) { desk.chosen.mix(desk.accent, 0.3) } else { desk.chosen };
+        canvas.circle(play, PLAY / 2.0 - if self.down == Some(PLAYS) { 1.0 } else { 0.0 }, ground);
+        let icon = if scenery.playing { Icon::Pause } else { Icon::Play };
+        pen::sign(canvas, icon, play, PLAY * 0.5, desk.chosen_ink);
+        let line = Rect::new(foot.x + PLAY + 10.0, foot.y, SOUNDS - 14.0, FOOT);
+        let ink = if scenery.playing { desk.ink } else { desk.ink_soft };
+        canvas.text(&scenery.name(), line, bold(12.5), ink);
+        pen::volume(canvas, view, self.area(VOLUME), f32::from(scenery.volume) / 100.0, !scenery.playing);
+        let mixer = self.area(MIXER);
+        parts::touch(canvas, mixer, ROW_RADIUS, self.hot == Some(MIXER), self.down == Some(MIXER), view);
+        canvas.text(words::mix_sounds(), mixer, bold(12.5).aligned(Align::Center), desk.accent);
     }
 }
 
 impl Panel for Walls {
-    fn place(&mut self, room: &Room, _: &State, _: &mut Canvas) -> Rect {
+    fn place(&mut self, room: &Room, _: &State, canvas: &mut Canvas) -> Rect {
+        self.mixer = canvas.width(words::mix_sounds(), bold(12.5));
         let across = ACROSS as f32;
         let rows = COUNT.div_ceil(ACROSS) as f32;
         let width = EDGE * 2.0 + TILE.0 * across + GAP * (across - 1.0);
-        let height = HEAD + (TILE.1 + NAME) * rows + 4.0 * (rows - 1.0) + 8.0;
+        let height = HEAD + (TILE.1 + NAME) * rows + 4.0 * (rows - 1.0) + 8.0 + FOOT;
         let area = room.beside_bar(width, height, BELOW_BAR);
         let window = parts::around(area);
         self.pane = area.moved(-window.x, -window.y);
@@ -171,21 +244,29 @@ impl Panel for Walls {
             let (style, ink) = if index == chosen { (bold(12.5), desk.ink) } else { (plain(12.5, dark), desk.ink_soft) };
             canvas.text(name(index), line, style.aligned(Align::Center), ink);
         }
+        self.paint_sounds(canvas, view);
     }
 
     fn pointer(&mut self, pointer: Pointer, _: Mods, cx: &mut Cx) {
         let before = (self.hot, self.down);
         match pointer {
+            Pointer::Move(at) if self.down == Some(VOLUME) => self.slide_to(at, cx),
             Pointer::Move(at) => self.hot = self.at(at),
             Pointer::Down(at, Button::Left, _) => {
                 self.hot = self.at(at);
                 self.down = self.hot;
+                if self.down == Some(VOLUME) {
+                    self.slide_to(at, cx);
+                }
             }
             Pointer::Up(at, Button::Left) => {
                 self.hot = self.at(at);
-                if let Some(index) = self.down.take().filter(|index| self.hot == Some(*index)) {
-                    self.use_tile(index, cx);
+                if let Some(stop) = self.down.take().filter(|stop| self.hot == Some(*stop)) {
+                    self.use_stop(stop, cx);
                 }
+            }
+            Pointer::Wheel(at, notches) if self.foot().contains(at) => {
+                cx.send(Command::SceneryVolume(louder(&cx.state.scenery, notches)));
             }
             Pointer::Leave => (self.hot, self.down) = (None, None),
             _ => {}
@@ -200,16 +281,25 @@ impl Panel for Walls {
 
     fn key(&mut self, key: Key, mods: Mods, cx: &mut Cx) -> bool {
         let from = self.hot.unwrap_or_else(|| chosen(cx.state));
-        let step = |by: usize| (from + by) % COUNT;
+        let step = |by: usize| (from + by) % STOPS;
         let to = match key {
-            Key::Tab if mods.shift => step(COUNT - 1),
+            Key::Left | Key::Right if from == VOLUME => {
+                let steps = if key == Key::Right { 1.0 } else { -1.0 };
+                cx.send(Command::SceneryVolume(louder(&cx.state.scenery, steps)));
+                from
+            }
+            Key::Tab if mods.shift => step(STOPS - 1),
             Key::Right | Key::Tab => step(1),
-            Key::Left => step(COUNT - 1),
-            Key::Down | Key::Up => step(ACROSS),
+            Key::Left => step(STOPS - 1),
+            Key::Down if from + ACROSS < COUNT => from + ACROSS,
+            Key::Down if from < COUNT => PLAYS,
+            Key::Down => from,
+            Key::Up if from >= COUNT => COUNT - ACROSS,
+            Key::Up => from.checked_sub(ACROSS).unwrap_or(from),
             Key::Home => 0,
             Key::End => COUNT - 1,
             Key::Enter | Key::Space => {
-                self.use_tile(from, cx);
+                self.use_stop(from, cx);
                 from
             }
             _ => return false,
@@ -221,8 +311,17 @@ impl Panel for Walls {
 
     fn names(&self, view: &View) -> Vec<Named> {
         let chosen = chosen(view.state);
-        let named = |index| Named { area: self.whole(index), name: name(index).to_owned(), role: Role::Entry(index == chosen) };
-        (0..COUNT).map(named).collect()
+        let scenery = &view.state.scenery;
+        let named = |stop| {
+            let (name, role) = match stop {
+                PLAYS => (words::play_or_pause(&scenery.name(), scenery.playing), Role::Button),
+                VOLUME => (scenery.name(), Role::Slider(f32::from(scenery.volume) / 100.0)),
+                MIXER => (words::mix_sounds().to_owned(), Role::Button),
+                tile => (name(tile).to_owned(), Role::Entry(tile == chosen)),
+            };
+            Named { area: self.area(stop), name, role }
+        };
+        (0..STOPS).map(named).collect()
     }
 }
 
@@ -243,7 +342,7 @@ mod tests {
         let _turn = words::speak(Language::Korean);
         let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
         let mut state = demo::state(false);
-        (state.settings.wallpaper, state.scenery.scene) = (false, Scene::Hill);
+        (state.settings.wallpaper, state.scenery.scene, state.scenery.playing) = (false, Scene::Hill, false);
         let screen = Rect::new(0.0, 0.0, 1280.0, 720.0);
         let bar = Rect { h: BAR_HEIGHT, ..screen };
         let room = Room { screen, work: screen, bar, ..Room::default() };
@@ -252,14 +351,21 @@ mod tests {
         shown.place(&state, &mut canvas);
         shown.layers(&state, &mut canvas);
         let places = shown.panel.names(&shown.view(&state));
-        assert_eq!(places.len(), COUNT);
+        assert_eq!(places.len(), STOPS);
         assert_eq!(places[COUNT - 1].role, Role::Entry(true));
-        for (index, wanted) in [
-            (3, vec!["Scene(Rooftop)", "Wallpaper(true)"]),
-            (3, vec![]),
-            (1, vec!["Scene(Greenhouse)"]),
-            (COUNT - 1, vec!["Wallpaper(false)"]),
-            (COUNT - 1, vec![]),
+        // Each press with whether the sounds are heard afterwards.
+        for (index, wanted, heard) in [
+            (3, vec!["Scene(Rooftop)", "Wallpaper(true)"], true),
+            (3, vec![], true),
+            (PLAYS, vec!["PlayScenery(false)"], false),
+            (1, vec!["Scene(Greenhouse)"], false),
+            (1, vec!["PlayScenery(true)"], true),
+            (0, vec!["Scene(Hill)"], true),
+            (COUNT - 1, vec!["Wallpaper(false)"], false),
+            (COUNT - 1, vec![], false),
+            (4, vec!["Scene(Alley)", "Wallpaper(true)"], true),
+            (VOLUME, vec!["SceneryVolume(50)"], true),
+            (MIXER, vec!["Open(Sound, Usual)"], true),
         ] {
             let at = places[index].area.center();
             shown.pointer(&state, &mut canvas, Pointer::Down(at, Button::Left, 1), Mods::default());
@@ -269,6 +375,7 @@ mod tests {
             for command in &sent {
                 state.apply(command);
             }
+            assert_eq!(state.scenery.playing, heard, "{index}");
         }
     }
 

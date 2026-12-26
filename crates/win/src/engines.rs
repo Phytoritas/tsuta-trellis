@@ -537,8 +537,8 @@ impl Engines {
         });
     }
 
-    /// Lets the player do what the state says.
-    fn play(&mut self, state: &mut State, reply: &mut Reply) {
+    /// Lets the player do what the state says. Without a loudspeaker only somebody who asked for sound hears why.
+    fn play(&mut self, state: &mut State, asked: bool, reply: &mut Reply) {
         let scenery = &state.scenery;
         if self.player.is_none() && scenery.playing {
             let post = self.post.clone();
@@ -549,7 +549,9 @@ impl Engines {
                 }
                 Err(_) => {
                     state.scenery.playing = false;
-                    reply.say(words::no_sound());
+                    if asked {
+                        reply.say(words::no_sound());
+                    }
                     return;
                 }
             }
@@ -1210,10 +1212,14 @@ impl Engine for Engines {
 
             Command::PlayScenery(_)
             | Command::Scene(_)
+            | Command::Wallpaper(_)
             | Command::SceneryVolume(_)
             | Command::SpotVolume(..)
             | Command::SpotOn(..)
-            | Command::Duck(_) => self.play(state, &mut reply),
+            | Command::Duck(_) => {
+                let along = matches!(command, Command::Scene(_) | Command::Wallpaper(_));
+                self.play(state, !along, &mut reply)
+            }
             Command::Sleep(on) => {
                 if let Some(player) = &self.player {
                     player.set_sleep(on.then_some(Duration::from_secs(3600)));

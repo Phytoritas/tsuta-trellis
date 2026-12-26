@@ -115,6 +115,7 @@ words! {
     wallpaper: "배경화면으로 쓰기", "Use as wallpaper";
     change_wallpaper: "배경 바꾸기", "Change wallpaper";
     former_wallpaper: "원래 배경", "Previous";
+    mix_sounds: "소리 섞기", "Mix sounds";
     wallpaper_failed: "배경화면을 바꾸지 못했어요", "Couldn’t change the wallpaper";
     wallpaper_trial: "시험 실행 중에는 배경화면을 바꿀 수 없어요", "Wallpaper is unavailable in a trial";
     instead: "Windows 작업 표시줄 대신 쓰기", "Replace the Windows taskbar";
@@ -301,6 +302,16 @@ pub fn volume(part: f32, muted: bool) -> String {
         (false, true) => format!("Volume {percent}%, muted"),
         (false, false) => format!("Volume {percent}%"),
     }
+}
+
+/// The sounds of a landscape.
+pub fn sounds_of(landscape: &str) -> String {
+    if is_korean() { format!("{landscape} 소리") } else { format!("{landscape} sounds") }
+}
+
+pub fn play_or_pause(what: &str, playing: bool) -> String {
+    let does = if playing { pause() } else { play() };
+    if is_korean() { format!("{what} {does}") } else { format!("{does} {what}") }
 }
 
 /// Which part of the day an hour belongs to.

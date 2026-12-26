@@ -37,6 +37,8 @@ pub enum Piece {
     Clips,
     Capture,
     Wall,
+    /// Plays or pauses the sounds of the landscape.
+    Scenery,
     Start,
     /// By the key of the program.
     App(String),
@@ -332,6 +334,7 @@ impl Bar {
                 song.map(|song| (&song.title, song.cover.as_ref().map(address))).hash(hash);
             }
             Piece::PlayPause => state.song.as_ref().map(|song| song.playing).hash(hash),
+            Piece::Scenery => state.scenery.playing.hash(hash),
             Piece::App(key) => {
                 if let Some(app) = state.app(key) {
                     (app.icon.as_ref().map(address), app.windows.len().min(1), app.is_active(), app.wants_attention()).hash(hash);
@@ -362,7 +365,7 @@ impl Bar {
     fn plate(spot: &Spot) -> Rect {
         let beside = match spot.piece {
             Piece::App(_) | Piece::Start | Piece::Rest => 3.0,
-            Piece::Clock | Piece::PlayPause => 0.0,
+            Piece::Clock | Piece::PlayPause | Piece::Scenery => 0.0,
             Piece::Processor | Piece::Memory | Piece::Graphics => 4.0,
             _ => 6.0,
         };
@@ -584,6 +587,7 @@ impl Bar {
             (Piece::Bluetooth, Button::Right) => Command::BluetoothSettings,
             (Piece::Network, Button::Right) => Command::NetworkSettings,
             (Piece::Sound, Button::Right) => Command::Mute(!cx.state.sounds.muted),
+            (Piece::Scenery, Button::Right) => Command::Toggle(Screen::Sound, Part::Usual),
             (Piece::Tray(id), Button::Left) if clicks == 2 => Command::Tray(TrayWish::Double(id.clone())),
             (Piece::Tray(id), Button::Left) => Command::Tray(TrayWish::Press(id.clone())),
             (Piece::Tray(id), Button::Right) => Command::Tray(TrayWish::Menu(id.clone())),
@@ -598,6 +602,7 @@ impl Bar {
             (Piece::Clips, _) => sheet(Part::Clips),
             (Piece::Capture, _) => Command::Capture,
             (Piece::Wall, _) => Command::Toggle(Screen::Walls, Part::Usual),
+            (Piece::Scenery, _) => Command::PlayScenery(!cx.state.scenery.playing),
             (Piece::Start, _) => start(),
             (Piece::Rest, _) => Command::Menu(self.rest_menu(cx.state)),
             (Piece::Sharing, _) => Command::Share(false),
@@ -638,6 +643,7 @@ impl Bar {
                 return degrees.map_or(name.clone(), |degrees| format!("{degrees} {name}"));
             }
             Piece::Song => return state.song.as_ref().map_or(String::new(), |song| song.title.clone()),
+            Piece::Scenery => return words::play_or_pause(&state.scenery.name(), state.scenery.playing),
             Piece::App(key) => return state.app(key).map_or(String::new(), |app| app.name.clone()),
             Piece::Processor | Piece::Memory | Piece::Graphics => {
                 return gauge(piece, state).map_or(String::new(), |gauge| format!("{} {}", gauge.name, gauge.number));
@@ -730,6 +736,10 @@ impl Bar {
             Piece::Clips => sign(canvas, Icon::Clipboard, first, SIGN, desk.ink),
             Piece::Capture => sign(canvas, Icon::Capture, first, SIGN, desk.ink),
             Piece::Wall => sign(canvas, Icon::Picture, first, SIGN, desk.ink),
+            Piece::Scenery => {
+                let icon = if state.scenery.playing { Icon::Pause } else { Icon::PlayFull };
+                sign(canvas, icon, body.center().x, 14.0, desk.ink);
+            }
             Piece::Start => canvas.emblem(if state.dark { Emblem::MarkDusk } else { Emblem::Mark }, body, 1.0),
             Piece::App(key) => {
                 let Some(app) = state.app(key) else { return };
@@ -910,6 +920,7 @@ impl Panel for Bar {
             | What::Alerts
             | What::Quiet
             | What::Weather
+            | What::Scenery
             | What::Tidying => self.settle(cx),
             _ => {}
         }
@@ -935,9 +946,6 @@ impl Panel for Bar {
             }
             Pointer::Down(at, button, clicks) => {
                 self.over = self.piece_at(at);
-                if cx.state.is_open(Screen::Alerts) && (self.over != Some(Piece::Alerts) || button != Button::Left) {
-                    cx.send(Command::Close(Screen::Alerts));
-                }
                 self.pressed = self.over.clone().map(|piece| (piece, button, clicks));
                 (self.from, self.moved) = (at, false);
                 self.touch(cx);
@@ -974,6 +982,19 @@ impl Panel for Bar {
                     self.turned = 0.0;
                     cx.send(Command::Hint(None));
                     walls::next(cx.state, forward).into_iter().for_each(|command| cx.send(command));
+                }
+            }
+            Pointer::Wheel(at, notches) if matches!(self.piece_at(at), Some(Piece::Scenery)) => {
+                self.turned += notches;
+                let steps = self.turned.trunc();
+                if steps != 0.0 {
+                    self.turned -= steps;
+                    let volume = walls::louder(&cx.state.scenery, steps);
+                    if let Some(area) = self.spot(&Piece::Scenery) {
+                        cx.orders.from(area);
+                    }
+                    cx.send(Command::SceneryVolume(volume));
+                    cx.send(Command::Hint(Some(Hint::Words(format!("{} {volume}%", cx.state.scenery.name())))));
                 }
             }
             Pointer::Wheel(..) => {}
@@ -1062,7 +1083,7 @@ fn left(canvas: &mut Canvas, state: &State, less: usize) -> Vec<(Piece, Rect)> {
     sizes.extend([Piece::Notes, Piece::Clips, Piece::Capture].map(|piece| (piece, SIGN, sign)));
     // A trial changes nothing of Windows.
     if state.starts.is_some() {
-        sizes.push((Piece::Wall, SIGN, sign));
+        sizes.extend([(Piece::Wall, SIGN, 4.0), (Piece::Scenery, PLAY, sign - 4.0)]);
     }
     let mut x = EDGE;
     let place = |(piece, width, behind): (Piece, f32, f32)| {

@@ -188,6 +188,7 @@ impl State {
 
             Command::Wallpaper(on) => {
                 self.settings.wallpaper = *on;
+                self.apply_scenery(command);
                 return Some(What::Scenery);
             }
             Command::PlayScenery(_)
@@ -265,9 +266,15 @@ impl State {
     fn apply_scenery(&mut self, command: &Command) {
         let now = self.now.minute;
         let scenery = &mut self.scenery;
+        let before = scenery.playing;
         match command {
-            Command::PlayScenery(playing) => scenery.playing = *playing,
-            Command::Scene(scene) => scenery.scene = *scene,
+            Command::PlayScenery(playing) => (scenery.playing, scenery.quiet) = (*playing, !*playing),
+            // A landscape brings its sounds along, and they go with it.
+            Command::Scene(scene) => {
+                scenery.scene = *scene;
+                scenery.playing |= !scenery.quiet;
+            }
+            Command::Wallpaper(on) => scenery.playing = *on && (scenery.playing || !scenery.quiet),
             Command::SceneryVolume(volume) => scenery.volume = (*volume).min(100),
             Command::SpotVolume(index, volume) => {
                 if let Some(spot) = scenery.spot(*index) {
@@ -287,7 +294,7 @@ impl State {
             Command::Duck(on) => scenery.duck = *on,
             _ => {}
         }
-        if matches!(command, Command::PlayScenery(_) | Command::Sleep(_)) {
+        if scenery.playing != before || matches!(command, Command::PlayScenery(_) | Command::Sleep(_)) {
             scenery.sleeps_at = (scenery.playing && scenery.sleep).then_some((now + 60) % 1440);
         }
     }

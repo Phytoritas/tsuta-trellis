@@ -226,6 +226,49 @@ impl Walk {
         });
         slider.expect("the handle")
     }
+
+    /// Presses the bar at the part with this name, or where nothing is.
+    fn press_bar(&mut self, name: Option<&str>) {
+        let bar = self.program.panes.iter().find(|pane| pane.is_bar()).expect("a bar");
+        let names = bar.shown.panel.names(&bar.shown.view(&self.program.state));
+        let at = match name {
+            Some(name) => names.iter().find(|named| named.name.contains(name)).expect("the part").area.center(),
+            None => (0..)
+                .map(|x| Point { x: x as f32, y: BAR_HEIGHT / 2.0 })
+                .find(|at| names.iter().all(|named| !named.area.inset(-2.0, 0.0).contains(*at)))
+                .unwrap(),
+        };
+        let number = bar.number;
+        for pointer in [Pointer::Move(at), Pointer::Down(at, Button::Left, 1), Pointer::Up(at, Button::Left)] {
+            self.program.pointer(number, pointer, PLAIN);
+            self.settle();
+        }
+        self.wait(400);
+    }
+
+    fn open(&self) -> Vec<(Screen, Part)> {
+        let open = self.program.panes.iter().filter(|pane| pane.is_open() && pane.manners().leaves);
+        open.filter_map(|pane| Some((pane.shown.screen?, pane.shown.part))).collect()
+    }
+}
+
+#[test]
+fn a_press_anywhere_on_the_bar_closes_the_open_screen() {
+    let mut walk = Walk::usual(Part::Desks);
+    walk.press_bar(None);
+    assert!(walk.open().is_empty());
+    // The button of a screen closes it, that of another part of it only turns to this part.
+    walk.press_bar(Some(words::calendar()));
+    assert_eq!(walk.open(), [(Screen::Sheet, Part::Calendar)]);
+    walk.press_bar(Some(words::notes()));
+    assert_eq!(walk.open(), [(Screen::Sheet, Part::Notes)]);
+    walk.press_bar(Some(words::notes()));
+    assert!(walk.open().is_empty());
+    // So does a part that opens nothing.
+    walk.press_bar(Some(words::sound()));
+    assert_eq!(walk.open().len(), 1);
+    walk.press_bar(Some("RAM"));
+    assert!(walk.open().is_empty());
 }
 
 fn work(lane: usize, from: f32, to: f32, name: &str) -> Work {
