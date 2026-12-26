@@ -193,7 +193,6 @@ pub fn state_of(screen: Option<Screen>, part: Part, dark: bool) -> State {
             } else {
                 afternoon(&mut state);
             }
-            state.scenery.sleeps_at = Some((state.now.minute + 60) % 1440);
         }
         (Some(Screen::Sheet | Screen::Tidy | Screen::Landing), _) if dark => state.weather = Some(rainy()),
         (Some(Screen::Sheet | Screen::Tidy | Screen::Landing), _) => afternoon(&mut state),

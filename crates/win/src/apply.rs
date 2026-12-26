@@ -332,9 +332,11 @@ mod tests {
     }
 
     #[test]
-    fn scenery_sleeps_an_hour_after_it_began() {
+    fn scenery_repeats_and_sleeps_after_an_hour_only_on_request() {
         let mut state = state();
         state.apply(&Command::PlayScenery(true));
+        assert_eq!(state.scenery.sleeps_at, None);
+        state.apply(&Command::Sleep(true));
         assert_eq!(state.scenery.sleeps_at, Some(50));
         state.apply(&Command::Sleep(false));
         assert_eq!(state.scenery.sleeps_at, None);

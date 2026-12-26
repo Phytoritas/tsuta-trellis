@@ -143,7 +143,9 @@ pub struct Scenery {
     /// The user paused it, so another landscape stays silent as well.
     pub quiet: bool,
     pub volume: u8,
-    /// Fade out an hour after the start.
+    /// Fade out an hour after the start. The sounds repeat until someone asks for this. Older files hold an
+    /// earlier usual value under the name "sleep", which nobody chose.
+    #[serde(rename = "fade_after_an_hour")]
     pub sleep: bool,
     /// Minutes since midnight at which it falls silent, while it plays.
     #[serde(skip)]
@@ -162,7 +164,7 @@ impl Default for Scenery {
             playing: false,
             quiet: false,
             volume: 70,
-            sleep: true,
+            sleep: false,
             sleeps_at: None,
             duck: true,
             spots: Scene::ALL.map(usual).to_vec(),
@@ -223,6 +225,14 @@ mod tests {
         let scenery = serde_json::from_str::<Scenery>(broken).unwrap().mended();
         assert_eq!((scenery.scene, scenery.volume, scenery.spots().len()), (Scene::Crossing, 100, 3));
         assert_eq!(scenery.sounds()[0], (Sound::Tram, 0.5));
+    }
+
+    #[test]
+    fn sounds_repeat_until_someone_asks_for_an_end() {
+        let older = serde_json::from_str::<Scenery>(r#"{"scene":"rooftop","sleep":true}"#).unwrap();
+        assert!(!older.sleep && !Scenery::default().sleep);
+        let chosen = serde_json::to_string(&Scenery { sleep: true, ..Scenery::default() }).unwrap();
+        assert!(serde_json::from_str::<Scenery>(&chosen).unwrap().sleep);
     }
 
     #[test]

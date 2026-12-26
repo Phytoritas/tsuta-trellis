@@ -14,6 +14,7 @@
 - Turn on **Use as wallpaper** to show the selected scene on every monitor. Turn it off to restore your previous wallpaper.
 - Change the wallpaper from the bar. Click the picture icon to choose a scene, or turn the wheel over it to go to the next one. The last tile brings back your previous wallpaper.
 - A scene brings its sounds along. Play or pause them with the button beside the picture icon, and turn the wheel over it to change their volume. Once you pause them, other scenes stay silent too.
+- Scenery sounds repeat until you pause them. **Fade out after an hour** is still there and now starts off.
 - The scenes are now drawn in 4K.
 - Alt+Tab groups the windows by app, with live previews and a small map of the monitors. A quick tap goes back to the app before. While you hold Alt, choose a window with the arrow keys or its number, bring it to this monitor with Shift+Enter or close it with Delete. Alt+` goes through the windows of the app in front. The menu of the leaf turns this off.
 - Turn on **Use this theme in Windows** to give Explorer, Settings and title bars the colors of Tsuta Win. Turn it off to restore your previous colors.
