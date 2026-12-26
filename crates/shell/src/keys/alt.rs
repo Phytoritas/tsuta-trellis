@@ -1,5 +1,6 @@
 //! The hook owns the deadline and the mouse watch. Neither survives the press.
 use super::hook::{emit, mask, read};
+use super::press::{Shortcut, WinKey};
 use super::switch::{Modifiers, Press, Switch, SwitchAction as Action};
 use crate::pump::WM_OWN;
 use crate::{Event, Mailbox, Sink, WindowId};
@@ -28,6 +29,7 @@ struct Link {
     window: WindowId,
     message: u32,
     ready: AtomicBool,
+    bar: AtomicU32,
     hook: AtomicIsize,
     current: AtomicU32,
     serial: AtomicU32,
@@ -40,6 +42,7 @@ impl SwitchKeys {
             window,
             message,
             ready: AtomicBool::default(),
+            bar: AtomicU32::default(),
             hook: AtomicIsize::default(),
             current: AtomicU32::default(),
             serial: AtomicU32::default(),
@@ -48,6 +51,27 @@ impl SwitchKeys {
 
     pub fn enable(&self, on: bool) {
         self.0.ready.store(on, Relaxed);
+    }
+
+    /// Zero leaves all chords to Windows. One means the bar can open but has no programs.
+    pub fn enable_bar(&self, programs: Option<usize>) {
+        self.0
+            .bar
+            .store(programs.map_or(0, |n| 1 + n.min(10) as u32), Relaxed);
+    }
+
+    pub fn failed_shortcut(&self, shortcut: Shortcut) {
+        let hook = WindowId(self.0.hook.load(Relaxed));
+        if hook.0 != 0 {
+            let _ = unsafe {
+                PostMessageW(
+                    Some(hook.handle()),
+                    super::hook::RETURN_KEY,
+                    WPARAM(usize::from(shortcut.key.0)),
+                    LPARAM(shortcut.time as isize),
+                )
+            };
+        }
     }
 
     pub fn current(&self, session: u32) -> bool {
@@ -106,6 +130,28 @@ thread_local! {
     static LINK: RefCell<Option<SwitchKeys>> = const { RefCell::new(None) };
     static ALT: RefCell<Press> = RefCell::default();
     static CHECKED: Cell<Option<HWND>> = const { Cell::new(None) };
+}
+
+pub(super) fn bar_ready(action: Option<WinKey>) -> bool {
+    LINK.with_borrow(|link| {
+        let Some(link) = link else { return false };
+        let count = link.0.bar.load(Relaxed) as usize;
+        match action {
+            Some(WinKey::Program(i) | WinKey::NewWindow(i) | WinKey::Menu(i)) => count > i + 1,
+            _ => count > 0,
+        }
+    })
+}
+
+pub(super) fn send_shortcut(shortcut: Shortcut) -> bool {
+    LINK.with_borrow(|link| {
+        let Some(link) = link else { return false };
+        let event = match shortcut.action {
+            WinKey::Desktop(number) => Event::Desktop(number),
+            _ => Event::Shortcut(shortcut),
+        };
+        link.0.mail.try_post(link.0.window, link.0.message, event)
+    })
 }
 
 /// Ask the shell between Alt down and Tab, outside the keyboard callback.

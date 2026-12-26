@@ -1,13 +1,14 @@
 //! A quick chord and a visible switcher use the same choice. Only Show creates a window.
 use super::*;
 use crate::screens::switcher::Visit;
-use tsuta_shell::{Switch, SwitchAction as Action};
+use tsuta_shell::{Shortcut, Switch, SwitchAction as Action, WinKey};
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
 use windows::Win32::UI::WindowsAndMessaging::{GA_ROOTOWNER, GetAncestor, GetForegroundWindow};
 
 impl<F: Frames> Program<F> {
     pub(super) fn allow_switching(&mut self) {
         let Some(keys) = &self.state.switches.keys else { return };
+        keys.enable_bar(self.bar_ready().then_some(self.state.apps.len()));
         let ready = !self.locked
             && !self.trouble
             && self.state.settings.instead
@@ -18,6 +19,55 @@ impl<F: Frames> Program<F> {
         if !ready && let Some(visit) = &self.state.switches.visit {
             self.end_switch(visit.session);
         }
+    }
+
+    fn bar_ready(&self) -> bool {
+        !self.locked
+            && !self.trouble
+            && self.state.settings.instead
+            && self.state.settings.notification_shortcuts
+            && self.state.starts.is_some()
+            && std::env::var_os("TSUTA_HOME").is_none()
+            && self.sites.iter().any(|site| !site.slim)
+    }
+
+    pub(super) fn shortcut(&mut self, shortcut: Shortcut) {
+        if self.bar_ready() && self.press_shortcut(shortcut.action) && !self.trouble {
+            return;
+        }
+        if let Some(keys) = &self.state.switches.keys {
+            keys.failed_shortcut(shortcut);
+        }
+    }
+
+    fn press_shortcut(&mut self, action: WinKey) -> bool {
+        let part = match action {
+            WinKey::Run => Part::Run,
+            WinKey::Search => Part::Search,
+            WinKey::Clipboard => Part::Clips,
+            WinKey::Desktop(_) => return false,
+            WinKey::Program(_) | WinKey::NewWindow(_) | WinKey::Menu(_) => {
+                let Some(main) = self.sites.iter().find(|site| !site.slim) else { return false };
+                let Some(bar) = self.panes.iter_mut().find(|p| p.is_bar() && p.shown.room.monitor == main.room.monitor) else {
+                    return false;
+                };
+                if !bar.shown.ask(&self.state, &mut self.canvas, |panel, cx| panel.shortcut(action, cx)) {
+                    return false;
+                }
+                if matches!(action, WinKey::Menu(_)) {
+                    self.settle();
+                    return self.state.is_open(Screen::Menu);
+                }
+                return true;
+            }
+        };
+        if let Some(monitor) = self.frames.pointed()
+            && let Some(place) = self.sites.iter().position(|site| site.room.monitor == monitor)
+        {
+            self.home = place;
+        }
+        self.open(Screen::Sheet, part, None);
+        self.state.is_open(Screen::Sheet)
     }
 
     pub(super) fn refresh_switch(&mut self) {

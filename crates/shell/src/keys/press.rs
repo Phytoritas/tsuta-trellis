@@ -2,7 +2,72 @@
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 const BUTTONS: [VIRTUAL_KEY; 5] = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2];
-const LETTERS: [VIRTUAL_KEY; 3] = [VK_E, VK_N, VK_A];
+const LETTERS: [VIRTUAL_KEY; 17] = [
+    VK_E, VK_N, VK_A, VK_R, VK_S, VK_Q, VK_V, VK_1, VK_2, VK_3, VK_4, VK_5, VK_6, VK_7, VK_8, VK_9,
+    VK_0,
+];
+
+/// Program positions start at zero, desktop numbers at one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WinKey {
+    Run,
+    Search,
+    Clipboard,
+    Program(usize),
+    NewWindow(usize),
+    Menu(usize),
+    Desktop(u8),
+}
+
+/// Keep the original key (including the distinction between S and Q) for a failed opening.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shortcut {
+    pub action: WinKey,
+    pub(super) key: VIRTUAL_KEY,
+    pub(super) time: u32,
+}
+
+impl Shortcut {
+    // Only one modifier can belong to a bar shortcut. Preserve it across WM_HOTKEY,
+    // even when the user has already let go before Windows grants foreground access.
+    pub(super) fn code(self) -> usize {
+        let modifier = match self.action {
+            WinKey::NewWindow(_) => VK_SHIFT,
+            WinKey::Menu(_) => VK_MENU,
+            WinKey::Desktop(_) => VK_CONTROL,
+            _ => VIRTUAL_KEY(0),
+        };
+        usize::from(self.key.0) | (usize::from(modifier.0) << 16)
+    }
+
+    pub(super) fn from_code(code: usize, time: u32) -> Option<Self> {
+        let key = VIRTUAL_KEY(code as u16);
+        let action = shortcut(key, |other| usize::from(other.0) == code >> 16)?;
+        Some(Self { action, key, time })
+    }
+}
+
+fn shortcut(key: VIRTUAL_KEY, held: impl Fn(VIRTUAL_KEY) -> bool) -> Option<WinKey> {
+    use WinKey::*;
+    let modifiers = (held(VK_CONTROL), held(VK_SHIFT), held(VK_MENU));
+    if (VK_0.0..=VK_9.0).contains(&key.0) {
+        let digit = (key.0 - VK_0.0) as u8;
+        let index = usize::from((digit + 9) % 10);
+        return match modifiers {
+            (false, false, false) => Some(Program(index)),
+            (false, true, false) => Some(NewWindow(index)),
+            (false, false, true) => Some(Menu(index)),
+            (true, false, false) if digit != 0 => Some(Desktop(digit)),
+            _ => None,
+        };
+    }
+    match (key, modifiers) {
+        (VK_R, (false, false, false)) => Some(Run),
+        (VK_S | VK_Q, (false, false, false)) => Some(Search),
+        (VK_V, (false, false, false)) => Some(Clipboard),
+        _ => None,
+    }
+}
 
 /// Win down already read all five buttons. A short click may have ended before the hook was ready.
 pub(super) fn clicked_since_down(read: impl Fn(VIRTUAL_KEY) -> i16) -> bool {
@@ -27,6 +92,7 @@ pub(super) enum Act {
     Start,
     Notifications,
     QuickSettings,
+    Shortcut(WinKey),
     Trellis,
     Explorer,
     Eat,
@@ -37,7 +103,14 @@ pub(super) struct Press {
     win: Option<VIRTUAL_KEY>,
     alone: bool,
     /// Releases and repeats can interleave, even after Win comes up.
-    swallowed: [Option<u32>; LETTERS.len()],
+    swallowed: [Option<Taken>; LETTERS.len()],
+}
+
+#[derive(Clone, Copy)]
+struct Taken {
+    first: u32,
+    last: u32,
+    action: Act,
 }
 
 impl Press {
@@ -55,6 +128,23 @@ impl Press {
         }
     }
 
+    pub fn still_held(
+        &self,
+        key: VIRTUAL_KEY,
+        time: u32,
+        held: impl Fn(VIRTUAL_KEY) -> bool,
+    ) -> bool {
+        let taken = LETTERS
+            .iter()
+            .position(|&letter| letter == key)
+            .and_then(|i| self.swallowed[i]);
+        self.win.is_some_and(&held)
+            && !(held(VK_LWIN) && held(VK_RWIN))
+            && taken.is_some_and(|press| {
+                press.first == time && shortcut(key, held).map(Act::Shortcut) == Some(press.action)
+            })
+    }
+
     pub fn key(
         &mut self,
         take: Take,
@@ -67,7 +157,7 @@ impl Press {
         // A missed release must not eat the next word. Even the slowest repeat starts within a second.
         if down {
             for previous in &mut self.swallowed {
-                if previous.is_some_and(|last| time.wrapping_sub(last) > 1500) {
+                if previous.is_some_and(|press| time.wrapping_sub(press.last) > 1500) {
                     *previous = None;
                 }
             }
@@ -86,7 +176,7 @@ impl Press {
                     && !modified()
                     && self.swallowed.iter().all(Option::is_none)
                     && !held(VK_E)
-                    && !(take.panels && (held(VK_N) || held(VK_A)))
+                    && !(take.panels && LETTERS[1..].iter().copied().any(&held))
                     && !BUTTONS.into_iter().any(&held);
                 return if self.alone { Mask } else { Pass };
             }
@@ -99,31 +189,40 @@ impl Press {
         let Some(i) = LETTERS.iter().position(|&letter| letter == key) else {
             return Pass;
         };
-        if self.swallowed[i].take().is_some() {
+        if let Some(press) = self.swallowed[i].take() {
             if down {
-                self.swallowed[i] = Some(time);
+                self.swallowed[i] = Some(Taken {
+                    last: time,
+                    ..press
+                });
             }
             return Eat;
         }
-        if down
-            && self.win.is_some_and(&held)
-            && !held(key)
-            && !(held(VK_LWIN) && held(VK_RWIN))
-            && !modified()
-        {
+        if down && self.win.is_some_and(&held) && !held(key) && !(held(VK_LWIN) && held(VK_RWIN)) {
             let action = match key {
-                VK_E if take.trellis => Trellis,
-                VK_E if take.folders => return Explorer,
-                VK_N if take.panels => Notifications,
-                VK_A if take.panels => QuickSettings,
+                VK_E if take.trellis && !modified() => Trellis,
+                VK_E if take.folders && !modified() => return Explorer,
+                VK_N if take.panels && !modified() => Notifications,
+                VK_A if take.panels && !modified() => QuickSettings,
+                _ if take.panels => match shortcut(key, held) {
+                    Some(action) => Shortcut(action),
+                    None => return Pass,
+                },
                 _ => return Pass,
             };
-            self.swallowed[i] = Some(time);
+            self.swallowed[i] = Some(Taken {
+                first: time,
+                last: time,
+                action,
+            });
             return action;
         }
         Pass
     }
 }
+
+#[cfg(test)]
+mod shortcuts;
 
 #[cfg(test)]
 mod tests {
@@ -193,7 +292,7 @@ mod tests {
                 assert_eq!(press.key(BOTH, win, true, 4, |k| k == modifier), Pass);
                 assert_eq!(press.key(BOTH, win, false, 5, |k| k == win), Pass);
             }
-            for key in [VK_L, VK_D, VK_LEFT, VK_V, VK_1, VK_X, VK_SHIFT] {
+            for key in [VK_L, VK_D, VK_LEFT, VK_I, VK_P, VK_TAB, VK_X, VK_SHIFT] {
                 press.key(BOTH, win, true, 0, |_| false);
                 for down in [true, false] {
                     assert_eq!(press.key(BOTH, key, down, 1, |k| k == win), Pass);

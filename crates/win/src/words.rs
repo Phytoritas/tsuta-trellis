@@ -138,7 +138,7 @@ words! {
     tone_ginkgo: "은행", "Ginkgo";
     tone_sunset: "노을", "Sunset";
     instead: "Windows 작업 표시줄 대신 쓰기", "Replace the Windows taskbar";
-    notification_shortcuts: "Win+N으로 알림, Win+A로 연결 열기", "Use Win+N for notifications and Win+A for connections";
+    notification_shortcuts: "작업 표시줄에서 Windows 키 조합 사용", "Use Windows key shortcuts on the bar";
     group_alt_tab: "Alt+Tab을 앱별로 묶기", "Group Alt+Tab by app";
     switch_all: "모든 모니터", "All monitors";
     switch_here: "이 모니터만", "This monitor only";

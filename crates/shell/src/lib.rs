@@ -13,6 +13,7 @@ mod mailbox;
 mod monitors;
 mod picture;
 mod pump;
+pub mod run;
 mod services;
 pub mod startup;
 mod store;
@@ -23,7 +24,7 @@ pub mod windows;
 pub mod workspace;
 
 pub use geometry::{Rect, WindowId, pixels};
-pub use keys::{Switch, SwitchAction, SwitchKeys};
+pub use keys::{Shortcut, Switch, SwitchAction, SwitchKeys, WinKey};
 pub use mailbox::Mailbox;
 pub use monitors::{Monitor, leave_out, monitors, same_monitor};
 pub use picture::Picture;
@@ -43,6 +44,9 @@ pub enum Event {
     Start,
     Notifications,
     QuickSettings,
+    Shortcut(Shortcut),
+    /// The desktop number on the key, from one through nine.
+    Desktop(u8),
     Switch(Switch),
     Bars(bars::BarChange),
     Windows(windows::WindowChange),

@@ -83,6 +83,61 @@ impl Desk {
 }
 
 #[test]
+fn run_uses_the_same_line_and_an_empty_backspace_goes_back_to_search() {
+    let _turn = words::speak(Language::Korean);
+    let mut desk = Desk::open();
+    desk.shown.orders.jobs.clear();
+    desk.shown.letters(&desk.state, &mut desk.canvas, ">not");
+    assert_eq!(desk.text(), "not");
+    desk.shown.ask(&desk.state, &mut desk.canvas, |panel, cx| assert!(panel.demo("run-list", cx)));
+    assert_eq!(desk.key(Key::Tab, false), Pressed::Done);
+    assert_eq!(desk.text(), "notepad");
+    let admin = Mods { ctrl: true, shift: true, alt: false };
+    assert_eq!(desk.shown.key(&desk.state, &mut desk.canvas, Key::Enter, admin), Pressed::Done);
+    let names = desk.shown.panel.names(&desk.shown.view(&desk.state));
+    assert!(names.iter().any(|entry| entry.name.contains("시험 실행")));
+    assert!(desk.shown.orders.jobs.is_empty() && !desk.shown.orders.close);
+    desk.key(Key::Escape, false);
+    assert_eq!(desk.text(), "");
+    desk.key(Key::Backspace, false);
+    assert_eq!(desk.shown.panel.names(&desk.shown.view(&desk.state))[0].name, words::find_line());
+    desk.letters("온실");
+    desk.settle();
+    assert_eq!(desk.text(), "온실");
+}
+
+#[test]
+fn run_history_removal_needs_another_press_and_tab_completes_a_folder() {
+    let _turn = words::speak(Language::Korean);
+    let mut desk = Desk::open();
+    desk.shown.part = Part::Run;
+    desk.shown.ask(&desk.state, &mut desk.canvas, |panel, cx| {
+        panel.opened(cx);
+        assert!(panel.demo("run-list", cx));
+    });
+    let entries = |d: &Desk| {
+        let names = d.shown.panel.names(&d.shown.view(&d.state));
+        // The rail has its own entries, left of the field.
+        let x = names[0].area.x;
+        names.iter().filter(|name| matches!(name.role, Role::Entry(_)) && name.area.right() > x).count()
+    };
+    assert_eq!(entries(&desk), 5);
+    desk.key(Key::Down, false);
+    let shift = Mods { shift: true, ..Mods::default() };
+    desk.shown.key(&desk.state, &mut desk.canvas, Key::Delete, shift);
+    assert_eq!(entries(&desk), 5);
+    desk.key(Key::Escape, false);
+    assert_eq!(entries(&desk), 5);
+    desk.shown.key(&desk.state, &mut desk.canvas, Key::Delete, shift);
+    desk.key(Key::Enter, false);
+    assert_eq!(entries(&desk), 4);
+    desk.letters("D:\\");
+    desk.shown.ask(&desk.state, &mut desk.canvas, |panel, cx| assert!(panel.demo("run-paths", cx)));
+    desk.key(Key::Tab, false);
+    assert_eq!(desk.text(), "D:\\온실 사진\\");
+}
+
+#[test]
 fn enter_waits_for_the_answer_to_the_whole_line() {
     let _turn = words::speak(Language::Korean);
     let mut desk = Desk::open();

@@ -9,7 +9,7 @@ use windows::Win32::Foundation::ERROR_NO_ASSOCIATION;
 use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{PCWSTR, Result};
+use windows::core::{PCWSTR, Result, w};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Target {
@@ -72,6 +72,10 @@ impl From<Target> for Start {
 
 /// Waits until Windows has handed the start on, so it belongs on a worker.
 pub(crate) fn start_now(start: &Start) -> Result<()> {
+    execute(start, false)
+}
+
+pub(crate) fn execute(start: &Start, admin: bool) -> Result<()> {
     let arguments = wide(&start.arguments);
     let file = match &start.target {
         Target::App(id) if id.contains('!') => {
@@ -95,6 +99,7 @@ pub(crate) fn start_now(start: &Start) -> Result<()> {
     let mut about = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: if admin { w!("runas") } else { PCWSTR::null() },
         lpFile: text(&file),
         lpParameters: if start.arguments.is_empty() {
             PCWSTR::null()
@@ -105,7 +110,9 @@ pub(crate) fn start_now(start: &Start) -> Result<()> {
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };
-    if matches!(&start.target, Target::App(_)) {
+    if matches!(&start.target, Target::App(_))
+        || matches!(&start.target, Target::File(path) if path.to_str().and_then(|s| s.get(..6)).is_some_and(|prefix| prefix.eq_ignore_ascii_case("shell:")))
+    {
         // A shell: URL can be handed off successfully even if no such app exists.
         // Resolve it here so that a missing Start menu entry reports an error.
         unsafe {

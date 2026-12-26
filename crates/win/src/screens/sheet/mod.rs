@@ -534,7 +534,9 @@ impl Panel for Sheet {
             self.vine.touch(None, false);
             self.arrange(cx, true);
             self.show_choice(cx, true);
-            self.fetch(cx);
+            if !matches!(cx.view.part, Part::Run | Part::Search) {
+                self.fetch(cx);
+            }
         } else {
             self.open(section, cx);
         }
@@ -544,6 +546,11 @@ impl Panel for Sheet {
             cx.orders.wake_at(at);
         }
         self.was_open = true;
+        match cx.view.part {
+            Part::Search => self.search(cx, Find::show),
+            Part::Run => self.search(cx, Find::run),
+            _ => {}
+        }
         if cx.view.part == Part::Notes {
             (self.focus, self.by_keys) = (Some(Spot::Line(Line::NewTodo)), false);
             self.lay(cx.canvas, &cx.view);
@@ -776,7 +783,7 @@ impl Panel for Sheet {
 
     fn field(&mut self) -> Option<&mut TextField> {
         if self.section == Section::Glance {
-            return Some(&mut self.find.field);
+            return Some(self.find.field());
         }
         let line = self.writing()?;
         Some(self.line(line))

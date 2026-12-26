@@ -101,6 +101,8 @@ fn kind(event: &Event) -> String {
         Event::Start => "Start",
         Event::Notifications => "Win+N",
         Event::QuickSettings => "Win+A",
+        Event::Shortcut(_) => "Bar shortcut",
+        Event::Desktop(_) => "Desktop shortcut",
         Event::Switch(_) => "Switcher",
         Event::Refused { service, error } => {
             return format!("{service:?} refused {:08x}", error.code().0);

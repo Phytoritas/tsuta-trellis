@@ -623,6 +623,7 @@ impl<F: Frames> Program<F> {
         }
         match command {
             Command::Switch(signal) => self.switch(signal),
+            Command::Shortcut(shortcut) => self.shortcut(shortcut),
             Command::Open(screen, part) => self.open(screen, part, origin),
             Command::Toggle(screen, part) => {
                 // A shortcut names no monitor. The pointer does.

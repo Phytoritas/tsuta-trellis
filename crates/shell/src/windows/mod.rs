@@ -28,7 +28,7 @@ pub use thumbnail::Thumbnail;
 pub(crate) use program::{Process, process_of};
 pub(crate) use recent::recent_of;
 pub(crate) use rules::{Cloak, Facts, seen_frame};
-pub(crate) use start::start_now;
+pub(crate) use start::{execute, start_now};
 pub(crate) use tracker::{Tracker, title, top_windows};
 
 use crate::errands::Errands;
