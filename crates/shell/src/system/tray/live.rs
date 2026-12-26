@@ -267,7 +267,8 @@ impl Link {
         matches!(wish, TrayWish::Hover(_) | TrayWish::Leave(_))
     }
 
-    pub(super) fn update(&self, update: Update, picture: Option<Picture>) {
+    /// Returns whether the icon can be shown and pressed from now on, whatever Explorer knows of it.
+    pub(super) fn update(&self, update: Update, picture: Option<Picture>) -> bool {
         let address = update.address;
         let mut book = lock(&self.0);
         let index = book
@@ -282,7 +283,7 @@ impl Link {
                 }
                 book.changed(true);
             }
-            return;
+            return index.is_some();
         }
         let mut structure = index.is_none();
         let behind_arrow = !book.viewing
@@ -292,7 +293,7 @@ impl Link {
         } else {
             let process = process_of(address.window.handle());
             if process == 0 || update.message == NIM_SETVERSION {
-                return;
+                return false;
             }
             let key = key(address, process);
             book.next += 1;
@@ -326,7 +327,7 @@ impl Link {
             if version <= NOTIFYICON_VERSION_4 {
                 client.recipient.version = version;
             }
-            return;
+            return true;
         }
         if update.modern && structure && update.message == NIM_MODIFY {
             client.recipient.version = NOTIFYICON_VERSION_4;
@@ -360,7 +361,9 @@ impl Link {
             client.plain = plain;
             client.picture = Some(picture);
         }
+        let ready = client.recipient.ready();
         book.changed(structure);
+        ready
     }
 
     pub(super) fn rereading(&self) {

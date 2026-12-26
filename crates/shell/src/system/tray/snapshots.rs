@@ -46,7 +46,7 @@ pub(super) fn read(mut buttons: Vec<(&mut TrayIcon, Rect)>, arrow: Option<Rect>)
         let exact = !tip.is_empty() && buttons.iter().any(|(icon, _)| icon.name == tip);
         if let Some((key, area)) = entry.locate(&mut owners, exact) {
             let promoted = if let Some(arrow) = arrow.filter(|area| !area.is_empty()) {
-                area != arrow
+                !beside(area, arrow)
             } else {
                 entry.number(w!("IsPromoted")) == Some(1)
             };
@@ -88,13 +88,24 @@ impl Saved {
     }
 }
 
+/// The shell and UI Automation round the same button apart by a pixel.
+fn beside(one: Rect, other: Rect) -> bool {
+    let far = [
+        one.left - other.left,
+        one.top - other.top,
+        one.right - other.right,
+        one.bottom - other.bottom,
+    ];
+    far.iter().all(|far| far.abs() * 8 <= other.width())
+}
+
 fn match_buttons(buttons: &mut [(&mut TrayIcon, Rect)], mut entries: Vec<Saved>) {
     // A shell rectangle identifies a single button whenever the panel is open.
     // When it is folded, all hidden entries report the same arrow rectangle.
     for (icon, area) in &mut *buttons {
         if let Some(found) = entries.iter().position(|s| match &icon.key {
             Some(key) => s.key == *key,
-            None => !area.is_empty() && s.area == *area,
+            None => !area.is_empty() && beside(s.area, *area),
         }) {
             entries.remove(found).give(icon);
         }
@@ -309,6 +320,20 @@ mod tests {
 
     #[test]
     fn a_partial_provider_does_not_shift_the_remaining_pins() {
+        let place = |left| Rect::new(left, 0, 56, 64);
+        let mut icons = [button("A"), button("B"), button("C")];
+        for icon in &mut icons {
+            icon.promoted = true;
+        }
+        let mut buttons: Vec<_> = icons.iter_mut().zip([100, 156, 212].map(place)).collect();
+        let entries = [(9, 99), (3, 211), (5, 155)].map(|(index, left)| Saved {
+            area: place(left),
+            promoted: true,
+            ..folded(index, "")
+        });
+        match_buttons(&mut buttons, entries.into());
+        assert_eq!(icons.map(|icon| icon.key.unwrap()), ["9", "5", "3"]);
+
         let mut beta = [button("App Beta")];
         let mut one: Vec<_> = beta
             .iter_mut()

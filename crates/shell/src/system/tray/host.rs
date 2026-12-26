@@ -203,7 +203,7 @@ impl Relay {
         self.send(w, l, ICON_TIMEOUT).unwrap_or_default()
     }
 
-    fn register(&self, w: WPARAM, l: LPARAM, bytes: &[u8]) -> LRESULT {
+    fn register(&self, w: WPARAM, l: LPARAM, bytes: &[u8]) -> Option<LRESULT> {
         match self.send(w, l, ICON_TIMEOUT) {
             // TaskbarCreated also reaches clients already registered with Explorer.
             // Refresh their old entry so the client can proceed to SETVERSION.
@@ -215,9 +215,9 @@ impl Relay {
                     cbData: update.len() as u32,
                     lpData: update.as_mut_ptr().cast(),
                 };
-                self.forward(w, LPARAM((&raw const data) as isize))
+                self.send(w, LPARAM((&raw const data) as isize), ICON_TIMEOUT)
             }
-            reply => reply.unwrap_or_default(),
+            reply => reply,
         }
     }
 
@@ -255,16 +255,24 @@ impl Relay {
         let local = process_of(change.address.window.handle()) == std::process::id();
         #[cfg(not(test))]
         let local = false;
+        let message = change.message;
         let reply = if local {
-            LRESULT(1)
+            Some(LRESULT(1))
         } else if change.message == NIM_ADD {
             self.register(w, l, bytes)
         } else {
-            self.forward(w, l)
+            self.send(w, l, ICON_TIMEOUT)
         };
         let picture = copy.and_then(|icon| Picture::from_icon(*icon).ok());
-        self.link.update(change, picture);
-        reply
+        let known = self.link.update(change, picture);
+        trace(format_args!(
+            "client message={} reply={:?} known={known}",
+            message.0,
+            reply.map(|reply| reply.0)
+        ));
+        // Explorer can be busy for seconds. A program that takes this for a refusal
+        // never tells which version of the messages it understands.
+        reply.unwrap_or(LRESULT(known.into()))
     }
 }
 

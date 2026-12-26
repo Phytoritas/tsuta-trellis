@@ -409,8 +409,9 @@ impl Keeper {
         let old = std::mem::take(&mut self.known);
         for (index, (button, area)) in icons.iter().enumerate() {
             let id = button_id(unsafe { id_of(button) });
-            let name =
-                String::from_utf16_lossy(&unsafe { button.CachedName() }.unwrap_or_default());
+            let name = said_once(&String::from_utf16_lossy(
+                &unsafe { button.CachedName() }.unwrap_or_default(),
+            ));
             // The buttons overlap a little.
             let next = icons[..promoted]
                 .get(index + 1)
@@ -734,6 +735,16 @@ fn role(id: &str, class: &str, name: &str) -> Role {
     }
 }
 
+/// Explorer puts the name of the program in front of what its icon says, which often begins with it.
+fn said_once(name: &str) -> String {
+    let name = name.trim();
+    name.match_indices(' ')
+        .map(|(space, _)| (&name[..space], &name[space + 1..]))
+        .find(|(program, rest)| rest.starts_with(program))
+        .map_or(name, |(_, rest)| rest)
+        .into()
+}
+
 fn button_id(runtime: Result<String>) -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -774,6 +785,19 @@ mod tests {
         .into()))));
         assert!(!stale(Some(&Err(E_ACCESSDENIED.into()))));
         assert!(!stale(Some(&Ok(()))));
+    }
+
+    #[test]
+    fn a_program_is_named_once() {
+        for (heard, said) in [
+            ("Probe Tool Probe Tool: ready", "Probe Tool: ready"),
+            (" Probe\n\nConnected", "Probe\n\nConnected"),
+            ("Probe: ready", "Probe: ready"),
+            ("프로브 도구", "프로브 도구"),
+            ("", ""),
+        ] {
+            assert_eq!(said_once(heard), said);
+        }
     }
 
     #[test]
