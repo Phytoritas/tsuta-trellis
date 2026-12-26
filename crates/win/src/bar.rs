@@ -925,7 +925,7 @@ impl Panel for Bar {
         {
             cx.orders.from(area);
         }
-        self.click(&piece, button, 1, cx);
+        self.click(&piece, button, 1, Mods::default(), cx);
         true
     }
 
