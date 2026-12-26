@@ -676,6 +676,7 @@ pub enum Command {
     SoundSettings,
 
     Theme(ThemeChoice),
+    WindowsColours(bool),
     Gauges(bool),
     StartWithWindows(bool),
     /// Hide the taskbar of Windows as long as this program runs.
@@ -685,6 +686,7 @@ pub enum Command {
         starts: bool,
         instead: bool,
         wallpaper: bool,
+        windows_colours: bool,
         folders: bool,
     },
     /// The code of a language, None for the one of Windows.

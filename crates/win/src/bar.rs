@@ -1182,6 +1182,12 @@ pub fn own_menu(state: &State) -> Menu {
         theme(words::follow(), ThemeChoice::Follow),
         theme(words::light(), ThemeChoice::Light),
         theme(words::dark(), ThemeChoice::Dark),
+    ];
+    if state.starts.is_some() {
+        let colours = state.settings.windows_colours;
+        items.push(Entry::new(words::windows_colours(), None, Command::WindowsColours(!colours)).ticked(colours));
+    }
+    items.extend([
         Entry::new(words::language(), None, Command::Menu(language_menu(state))).apart(),
         Entry::new(words::gauges(), None, Command::Gauges(!state.settings.gauges)).ticked(state.settings.gauges).apart(),
         Entry::new(words::share(), None, Command::Share(!share)).ticked(share),
@@ -1189,7 +1195,7 @@ pub fn own_menu(state: &State) -> Menu {
         Entry::new(words::read_screen(), None, Command::ReadScreen),
         Entry::new(words::recent_deeds(), None, Command::ShowMoment(crate::moments::Moment::Deeds)),
         Entry::new(words::tidy(), Some(Icon::Desktops), Command::Open(Screen::Tidy, Part::Usual)).apart(),
-    ];
+    ]);
     if state.trellis.is_some() {
         items.push(Entry::new(words::open_trellis(), Some(Icon::FolderLine), Command::OpenTrellis));
     }
@@ -1261,6 +1267,23 @@ mod tests {
     fn laid_out(state: &State, width: f32, slim: bool, canvas: &mut Canvas) -> (Vec<Spot>, Vec<String>) {
         let shown = shown(state, width, slim, canvas);
         Bar::new(slim).lay_out(canvas, &shown.view(state))
+    }
+
+    #[test]
+    fn the_windows_switch_sits_beside_the_theme_choices() {
+        let _turn = crate::words::speak(Language::Korean);
+        let mut state = demo::state(false);
+        for on in [false, true] {
+            let menu = own_menu(&state);
+            let index = menu.items.iter().position(|item| item.text == words::windows_colours()).unwrap();
+            assert_eq!(menu.items[index - 1].text, words::dark());
+            let item = &menu.items[index];
+            assert_eq!(item.ticked, on);
+            assert!(matches!(item.command, Some(Command::WindowsColours(next)) if next != on));
+            state.apply(item.command.as_ref().unwrap());
+        }
+        state.starts = None;
+        assert!(!own_menu(&state).items.iter().any(|item| item.text == words::windows_colours()));
     }
 
     #[test]

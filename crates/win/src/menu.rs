@@ -49,8 +49,6 @@ const ROW: f32 = 30.0;
 const APART: f32 = 9.0;
 const EDGE: f32 = 6.0;
 const SIGN: f32 = 16.0;
-/// Rows of a long menu that are seen at once.
-const MOST: f32 = 590.0;
 
 #[derive(Default)]
 pub struct Popup {
@@ -58,30 +56,49 @@ pub struct Popup {
     /// The row under the pointer or chosen with the keys.
     at: Option<usize>,
     pressed: bool,
-    scroll: f32,
-    whole: f32,
+    first: usize,
+    wheel: f32,
     pane: Rect,
 }
 
 impl Popup {
     /// The rows in the window.
-    fn rows(&self, area: Rect) -> Vec<Rect> {
+    fn rows(&self, area: Rect) -> impl Iterator<Item = (usize, Rect)> {
         let pane = parts::inner(area);
-        let mut y = pane.y + EDGE - self.scroll;
-        let row = |item: &Item| {
-            y += if item.apart { APART } else { 0.0 };
+        let mut y = pane.y + EDGE;
+        self.items.iter().enumerate().skip(self.first).map_while(move |(index, item)| {
+            if index != self.first && item.apart {
+                y += APART;
+            }
             let row = Rect::new(pane.x + EDGE, y, pane.w - EDGE * 2.0, ROW);
             y += ROW;
-            row
-        };
-        self.items.iter().map(row).collect()
+            (y <= pane.bottom() - EDGE + 0.1).then_some((index, row))
+        })
+    }
+
+    /// The first row of a page that ends with this one.
+    fn above(&self, last: usize, height: f32) -> usize {
+        let mut left = height - EDGE * 2.0 - ROW;
+        let mut first = last;
+        while first > 0 {
+            left -= ROW + if self.items[first].apart { APART } else { 0.0 };
+            if left < -0.1 {
+                break;
+            }
+            first -= 1;
+        }
+        first
+    }
+
+    fn last_page(&self) -> usize {
+        self.above(self.items.len().saturating_sub(1), self.pane.h)
     }
 
     fn row_at(&self, at: Point, area: Rect) -> Option<usize> {
         if !parts::inner(area).inset(0.0, 1.0).contains(at) {
             return None;
         }
-        let row = self.rows(area).iter().position(|row| row.contains(at))?;
+        let (row, _) = self.rows(area).find(|(_, row)| row.contains(at))?;
         self.items[row].command.is_some().then_some(row)
     }
 
@@ -105,18 +122,20 @@ impl Popup {
         let start = self.at.unwrap_or(if down { count.wrapping_sub(1) } else { 0 });
         let step = |by: usize| if down { (start + by) % count } else { (start + count * 2 - by) % count };
         let row = (1..=count).map(step).find(|row| self.items[*row].command.is_some());
-        if let Some(row) = row.map(|row| self.rows(cx.area)[row]) {
-            let pane = parts::inner(cx.area);
-            self.scroll_by((row.bottom() + EDGE - pane.bottom()).max(0.0) - (pane.y + EDGE - row.y).max(0.0), cx);
+        if let Some(index) = row {
+            self.first = self.first.clamp(self.above(index, self.pane.h), index);
         }
         self.point_to(row, cx);
     }
 
-    fn scroll_by(&mut self, by: f32, cx: &mut Cx) {
-        let most = (self.whole - parts::inner(cx.area).h).max(0.0);
-        let scroll = (self.scroll + by).clamp(0.0, most);
-        if scroll != self.scroll {
-            self.scroll = scroll;
+    fn scroll_by(&mut self, notches: f32, at: Point, cx: &mut Cx) {
+        self.wheel -= notches * 2.0;
+        let rows = self.wheel.round() as isize;
+        self.wheel -= rows as f32;
+        let first = self.first.saturating_add_signed(rows).min(self.last_page());
+        if first != self.first {
+            self.first = first;
+            self.at = self.row_at(at, cx.area);
             cx.orders.repaint();
         }
     }
@@ -129,8 +148,8 @@ impl Panel for Popup {
         let texts = self.items.iter().map(|item| canvas.width(&item.text, if item.ticked { strong() } else { body(state.dark) }));
         let width = texts.fold(0.0, f32::max).clamp(110.0, 320.0) + if icons { 56.0 } else { 32.0 } + EDGE * 2.0;
         let lines = self.items.iter().filter(|item| item.apart).count() as f32;
-        self.whole = self.items.len() as f32 * ROW + lines * APART + EDGE * 2.0;
-        let height = self.whole.min(MOST).min(room.free().h - 16.0);
+        let whole = self.items.len() as f32 * ROW + lines * APART + EDGE * 2.0;
+        let height = whole.min(room.free().h - 16.0);
         let bar = room.bar.inset(-1.0, -1.0);
         let area = match room.anchor.filter(|anchor| !bar.contains(anchor.center())) {
             // Below what was pressed in a screen, or above it when there is no room.
@@ -145,6 +164,7 @@ impl Panel for Popup {
         };
         let window = parts::around(area);
         self.pane = area.moved(-window.x, -window.y);
+        self.first = self.first.min(self.last_page());
         window
     }
 
@@ -157,7 +177,7 @@ impl Panel for Popup {
     }
 
     fn opened(&mut self, cx: &mut Cx) {
-        (self.at, self.scroll, self.pressed) = (None, 0.0, false);
+        (self.at, self.first, self.pressed, self.wheel) = (None, 0, false, 0.0);
         let rise = if cx.room.at_bottom { 6.0 } else { -6.0 };
         cx.stage.all.move_to(Point { x: 0.0, y: rise }, Motion::AT_ONCE);
         cx.stage.all.fade_to(0.0, Motion::AT_ONCE);
@@ -176,10 +196,17 @@ impl Panel for Popup {
         let desk = view.desk;
         let pane = parts::inner(view.area);
         let icons = self.items.iter().any(|item| item.icon.is_some() || item.ticked);
-        let rows = self.rows(view.area);
         canvas.clipped(pane.inset(1.0, 1.0), |canvas| {
-            for (index, (item, row)) in self.items.iter().zip(rows).enumerate() {
-                if item.apart {
+            let last = self.last_page();
+            if last > 0 {
+                let track = pane.inset(0.0, EDGE);
+                let height = (track.h * (self.items.len() - last) as f32 / self.items.len() as f32).max(10.0);
+                let y = track.y + (track.h - height) * self.first as f32 / last as f32;
+                canvas.round(Rect::new(pane.right() - 5.0, y, 2.5, height), 1.25, desk.ink_faint.fade(0.65));
+            }
+            for (index, row) in self.rows(view.area) {
+                let item = &self.items[index];
+                if index != self.first && item.apart {
                     canvas.fill(Rect::new(row.x + 6.0, row.y - APART / 2.0 - 0.5, row.w - 12.0, 1.0), desk.line);
                 }
                 let hovered = self.at == Some(index);
@@ -215,7 +242,7 @@ impl Panel for Popup {
                 self.pressed = false;
                 self.choose(cx);
             }
-            Pointer::Wheel(_, notches) => self.scroll_by(-notches * ROW * 2.0, cx),
+            Pointer::Wheel(at, notches) => self.scroll_by(notches, at, cx),
             Pointer::Leave => self.point_to(None, cx),
             _ => {}
         }
@@ -237,13 +264,16 @@ impl Panel for Popup {
     }
 
     fn names(&self, view: &View) -> Vec<Named> {
-        let rows = self.items.iter().zip(self.rows(view.area));
-        rows.map(|(item, area)| Named {
-            area,
-            name: item.text.clone(),
-            role: if item.command.is_some() { Role::Entry(item.ticked) } else { Role::Text },
-        })
-        .collect()
+        self.rows(view.area)
+            .map(|(index, area)| {
+                let item = &self.items[index];
+                Named {
+                    area,
+                    name: item.text.clone(),
+                    role: if item.command.is_some() { Role::Entry(item.ticked) } else { Role::Text },
+                }
+            })
+            .collect()
     }
 }
 
@@ -264,4 +294,33 @@ fn the_shadow_of_a_menu_passes_clicks_to_either_bar() {
         assert!(!menu.holds(Point { x: at.x - window.x, y: at.y - window.y }));
         assert!(menu.holds(menu.pane.center()));
     }
+}
+#[test]
+fn a_long_menu_shows_whole_rows_all_the_way_to_quit() {
+    let _turn = crate::words::speak(trellis_words::Language::Korean);
+    let mut state = crate::demo::state(false);
+    state.menu = crate::bar::own_menu(&state);
+    let mut canvas = Canvas::new(tsuta_ui::graphics::Device::quick().unwrap()).unwrap();
+    let screen = Rect::new(0.0, 0.0, 1280.0, 720.0);
+    let bar = Rect { h: tsuta_ui::desk::BAR_HEIGHT, ..screen };
+    let room = Room { screen, work: screen, bar, ..Room::default() };
+    let mut menu = Popup::default();
+    let window = menu.place(&room, &state, &mut canvas);
+    assert_eq!(menu.rows(window).count(), menu.items.len());
+    for _ in 0..12 {
+        state.menu.items.insert(0, Item::new("Menu", None, Command::Quit).apart());
+    }
+    let window = menu.place(&room, &state, &mut canvas);
+    let pane = parts::inner(window);
+    assert!(menu.last_page() > 0);
+    for first in 0..=menu.last_page() {
+        menu.first = first;
+        for (index, row) in menu.rows(window) {
+            assert!(row.y >= pane.y + EDGE && row.bottom() <= pane.bottom() - EDGE);
+            if menu.items[index].command.is_some() {
+                assert_eq!(menu.row_at(row.center(), window), Some(index));
+            }
+        }
+    }
+    assert_eq!(menu.rows(window).last().unwrap().0, menu.items.len() - 1);
 }

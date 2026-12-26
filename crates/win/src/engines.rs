@@ -2,6 +2,8 @@
 //! the state. Nothing in this file waits for a disk, a network or another program.
 
 mod alerts;
+mod colours;
+mod personal;
 mod tasks;
 mod wallpaper;
 use crate::engine::{Attention, Engine, Reply};
@@ -11,6 +13,7 @@ use crate::state::*;
 use crate::weather::{self, Forecast};
 use crate::when;
 use crate::{deeds, words};
+pub use colours::{forget_colours, show_colours, try_colours};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -80,6 +83,7 @@ enum News {
     Index(tsuta_index::Event),
     Scenery(tsuta_audio::Event),
     Wallpaper(usize, Result<bool, ()>),
+    ColoursFailed(usize),
     Files(FilesEvent),
     Weather(Option<Forecast>),
     AlertIcon(u64, String, Option<Arc<Picture>>),
@@ -168,6 +172,7 @@ pub struct Engines {
     wallpaper: Arc<std::sync::atomic::AtomicUsize>,
     wall_busy: bool,
     wall_pending: bool,
+    colours: colours::Colours,
     finder: Option<Finder>,
     files: Option<Files>,
     preview: Option<PreviewId>,
@@ -224,6 +229,7 @@ impl Engines {
             mode => state.settings.instead = mode == Mode::Instead,
         }
         state.moments.folders = kept.download_folders();
+        let colours = colours::Colours::new(home, keeps_room);
         let pins = Pins::open(home);
         let (errands, waiting) = channel::<Errand>();
         std::thread::Builder::new().name("errands".to_owned()).stack_size(512 * 1024).spawn(move || {
@@ -261,7 +267,8 @@ impl Engines {
             player: None,
             wallpaper: Arc::default(),
             wall_busy: false,
-            wall_pending: wallpaper::allowed(keeps_room) && wallpaper::pending(home),
+            wall_pending: personal::allowed(keeps_room) && wallpaper::pending(home),
+            colours,
             finder: None,
             files: None,
             preview: None,
@@ -503,7 +510,7 @@ impl Engines {
 
     fn wall(&mut self, state: &State) {
         use std::sync::atomic::Ordering;
-        if !wallpaper::allowed(self.keeps_room) {
+        if !personal::allowed(self.keeps_room) {
             return;
         }
         let scene = state.settings.wallpaper.then_some(state.scenery.scene);
@@ -834,6 +841,14 @@ impl Engines {
                 (state.find.known, state.find.reading) = (index.entries, index.reading);
                 reply.change(What::Find);
             }
+            News::ColoursFailed(number) => {
+                if self.failed_colours(number) {
+                    reply.say(words::colours_failed());
+                    if state.settings.windows_colours {
+                        reply.commands.push(Command::WindowsColours(false));
+                    }
+                }
+            }
             News::Wallpaper(number, result) => {
                 if number == self.wallpaper.load(std::sync::atomic::Ordering::Relaxed) {
                     self.wall_busy = false;
@@ -1046,6 +1061,7 @@ impl Engine for Engines {
         if self.keeps_room && self.keys {
             self.shell.start(Service::Keys);
         }
+        self.start_colours(state);
         if let Some(windows) = self.shell.windows() {
             windows.follow_titles(false);
             if self.no_pins_yet {
@@ -1063,7 +1079,11 @@ impl Engine for Engines {
     }
     fn carry_out(&mut self, state: &mut State, command: Command) -> Reply {
         let mut reply = Reply::default();
-        if matches!(command, Command::Wallpaper(_)) && !wallpaper::allowed(self.keeps_room) {
+        if matches!(command, Command::WindowsColours(_)) && !personal::allowed(self.keeps_room) {
+            reply.say(words::colours_trial());
+            return reply;
+        }
+        if matches!(command, Command::Wallpaper(_)) && !personal::allowed(self.keeps_room) {
             reply.say(words::wallpaper_trial());
             return reply;
         }
@@ -1316,7 +1336,7 @@ impl Engine for Engines {
                     self.shell.use_start(mode);
                 }
             }
-            Command::Welcomed { starts, instead, wallpaper, folders } => {
+            Command::Welcomed { starts, instead, wallpaper, windows_colours, folders } => {
                 state.settings.welcomed = true;
                 reply.change(What::Settings);
                 if state.starts.is_some_and(|now| now != starts) {
@@ -1327,6 +1347,9 @@ impl Engine for Engines {
                 }
                 if state.settings.wallpaper != wallpaper {
                     reply.commands.push(Command::Wallpaper(wallpaper));
+                }
+                if state.settings.windows_colours != windows_colours {
+                    reply.commands.push(Command::WindowsColours(windows_colours));
                 }
                 if let Some(program) =
                     state.trellis.clone().filter(|_| folders && self.keeps_room && std::env::var_os("TSUTA_HOME").is_none())
@@ -1376,6 +1399,10 @@ impl Engine for Engines {
             self.hear(state);
         }
         reply
+    }
+
+    fn windows_colours(&mut self, state: &State) {
+        self.follow_colours(state);
     }
 
     fn desktop_changed(&mut self, state: &State) {
@@ -1480,7 +1507,8 @@ impl Engine for Engines {
 
     fn finish(&mut self, _: &State) {
         self.kept.finish();
-        if self.wall_busy {
+        self.end_colours();
+        if self.wall_busy || self.colours.busy() {
             let (done, wait) = channel();
             self.run(move || {
                 let _ = done.send(());
@@ -1816,6 +1844,18 @@ mod tests {
         assert!(state.moments.works.is_empty() && state.moments.deeds.is_empty());
         assert_eq!(crate::drawer::sources(&state.drawer).unwrap(), std::slice::from_ref(&original));
         assert_eq!(std::fs::read_to_string(original).unwrap(), "harvest");
+        drop(engines);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_trial_does_not_change_windows_colours() {
+        let _turn = crate::words::speak(trellis_words::Language::Korean);
+        let (mut engines, mut state, home) = quiet();
+        let reply = engines.carry_out(&mut state, Command::WindowsColours(true));
+        assert!(matches!(&reply.commands[..], [Command::Say(_)]));
+        assert!(!state.settings.windows_colours);
+        assert!(!engines.colours.busy());
         drop(engines);
         std::fs::remove_dir_all(home).unwrap();
     }

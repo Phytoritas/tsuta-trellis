@@ -2,15 +2,13 @@
 
 mod desktop;
 
+use super::personal::{self, Result, allowed, save};
 use crate::scenery::Scene;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use windows::Win32::UI::Shell::DWPOS_FILL;
-
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Clone, Debug)]
 struct Monitor {
@@ -93,16 +91,6 @@ struct Record {
     restoring: bool,
     changed: bool,
     applying: bool,
-}
-
-fn save(file: &Path, value: &impl Serialize) -> Result<()> {
-    let fresh = file.with_extension("new");
-    let mut out = fs::File::create(&fresh)?;
-    out.write_all(&serde_json::to_vec_pretty(value)?)?;
-    out.sync_all()?;
-    drop(out);
-    fs::rename(fresh, file)?;
-    Ok(())
 }
 
 fn same(a: &Path, b: &Path) -> bool {
@@ -281,10 +269,6 @@ pub(super) fn pending(home: &Path) -> bool {
     home.join(RECORD).exists()
 }
 
-pub(super) fn allowed(real: bool) -> bool {
-    real && std::env::var_os("TSUTA_HOME").is_none()
-}
-
 fn change(desk: &mut impl Desktop, home: &Path, scene: Option<Scene>) -> Result<bool> {
     let file = home.join(RECORD);
     let folder = home.join("wallpaper");
@@ -321,15 +305,7 @@ pub(super) fn sync(home: &Path, scene: Option<Scene>) -> Result<bool> {
 }
 
 fn switch_off(home: &Path) -> Result<()> {
-    let file = home.join(crate::settings::SETTINGS);
-    if file.try_exists()? {
-        let mut settings: serde_json::Value = serde_json::from_slice(&fs::read(&file)?)?;
-        if settings["wallpaper"] == true {
-            settings["wallpaper"] = false.into();
-            save(&file, &settings)?;
-        }
-    }
-    Ok(())
+    personal::switch_off(home, "wallpaper")
 }
 
 pub fn forget_wallpaper(home: &Path, trial: bool) -> bool {

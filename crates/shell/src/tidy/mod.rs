@@ -4,9 +4,9 @@ mod layout;
 mod place;
 
 pub use layout::{Layout, Smallest, WIDE_SHARE, frames, frames_with};
-pub(crate) use place::put;
 pub(crate) use place::whole as whole_window;
 pub use place::{is_held, smallest};
+pub(crate) use place::{put, strength};
 
 use crate::errands::Errands;
 use crate::pump::lock;

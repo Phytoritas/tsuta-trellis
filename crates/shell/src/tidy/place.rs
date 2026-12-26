@@ -243,7 +243,7 @@ pub fn is_held(window: WindowId) -> bool {
 }
 
 /// The integrity level of a process.
-unsafe fn strength(process: HANDLE) -> Result<u32> {
+pub(crate) unsafe fn strength(process: HANDLE) -> Result<u32> {
     unsafe {
         let mut token = HANDLE::default();
         OpenProcessToken(process, TOKEN_QUERY, &mut token)?;

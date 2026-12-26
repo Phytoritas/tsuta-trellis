@@ -2,6 +2,7 @@
 
 mod act;
 mod borrowed;
+pub mod colours;
 mod helper;
 mod list;
 mod looks;
@@ -76,6 +77,11 @@ impl Windows {
     /// Titles change many times a minute, which only matters while somebody can read them. On at the start.
     pub fn follow_titles(&self, on: bool) {
         self.tracker.run(move |tracker| tracker.follow_titles(on));
+    }
+
+    /// Also follows owned dialogs, which have no place in the list of programs.
+    pub fn watch_frames(&self, tell: Option<Box<dyn Fn(WindowId) + Send>>) {
+        self.tracker.run(move |tracker| tracker.watch_frames(tell));
     }
 
     /// Brings the window to the front, also out of the taskbar.

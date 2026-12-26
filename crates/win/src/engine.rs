@@ -49,6 +49,9 @@ pub trait Engine {
     /// Takes over what was reported since the last time.
     fn take(&mut self, state: &mut State) -> Reply;
 
+    /// The bar has resolved its theme, including changes made in Windows itself.
+    fn windows_colours(&mut self, _state: &State) {}
+
     /// Windows reports a change of wallpaper.
     fn desktop_changed(&mut self, _state: &State) {}
 

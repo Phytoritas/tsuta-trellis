@@ -37,6 +37,8 @@ const CALM_AFTER: u32 = 1_500;
 const HSHELL_MONITORCHANGED: u32 = 16;
 const HIGH: u32 = 0x8000;
 
+type Frames = (Watch, Box<dyn Fn(WindowId) + Send>);
+
 pub(crate) type Tell = Box<dyn Fn(WindowChange) + Send>;
 
 pub(crate) struct Tracker {
@@ -51,6 +53,7 @@ pub(crate) struct Tracker {
     /// Somebody reads the titles now.
     titles: bool,
     calming: Vec<WindowId>,
+    frames: Option<Frames>,
     _watch: Watch,
 }
 
@@ -88,6 +91,7 @@ impl Tracker {
             late: HashSet::new(),
             titles: true,
             calming: Vec::new(),
+            frames: None,
             _watch: watch,
         };
         for window in top_windows() {
@@ -254,8 +258,22 @@ impl Tracker {
         }
     }
 
+    pub fn watch_frames(&mut self, tell: Option<Box<dyn Fn(WindowId) + Send>>) {
+        self.frames = tell.map(|tell| {
+            let shown = (EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW);
+            (Watch::new(self.window, 0, &[shown]), tell)
+        });
+    }
+
     fn seen(&mut self, event: u32, window: HWND) {
+        if let Some((_, tell)) = &self.frames
+            && !matches!(event, EVENT_OBJECT_CLOAKED | EVENT_SYSTEM_MINIMIZESTART)
+            && unsafe { GetAncestor(window, GA_ROOT) } == window
+        {
+            tell(window.into());
+        }
         match event {
+            EVENT_OBJECT_SHOW => {}
             EVENT_SYSTEM_FOREGROUND => self.follow_active(),
             EVENT_OBJECT_CLOAKED | EVENT_OBJECT_UNCLOAKED => self.refresh(window, false),
             _ if lock(&self.list).get(window.into()).is_some() => self.refresh(window, false),

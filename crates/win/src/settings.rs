@@ -23,6 +23,7 @@ pub enum ThemeChoice {
 #[serde(default)]
 pub struct Settings {
     pub theme: ThemeChoice,
+    pub windows_colours: bool,
     /// None for the language of Windows.
     pub language: Option<String>,
     /// The weather is asked for only after a city was chosen.
@@ -47,6 +48,7 @@ impl Default for Settings {
     fn default() -> Settings {
         Settings {
             theme: ThemeChoice::Follow,
+            windows_colours: false,
             language: None,
             city: None,
             gauges: true,
@@ -125,6 +127,7 @@ mod tests {
         assert_eq!((settings.clone(), notes.todos.len()), (Settings::default(), 0));
         settings.gauges = false;
         settings.wallpaper = true;
+        settings.windows_colours = true;
         settings.city = Some(crate::weather::CITIES[0].city());
         notes.add_todo("종이 두께 묻기", 42);
         files.keep_settings(&settings);
@@ -137,6 +140,7 @@ mod tests {
         drop(files);
         let short: Settings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
         assert!(!short.wallpaper);
+        assert!(!short.windows_colours);
         assert_eq!((short.theme, short.gauges), (ThemeChoice::Dark, true));
         std::fs::remove_dir_all(&home).unwrap();
     }
