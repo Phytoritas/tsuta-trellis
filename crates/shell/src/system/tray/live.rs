@@ -63,11 +63,37 @@ impl Book {
     fn state(&mut self) -> TrayState {
         self.clients.retain(|c| c.recipient.exists());
         let mut state = self.fallback.clone();
-        state.attention = self.clients.iter().any(|c| c.activity.marked);
+        state.attention = self
+            .clients
+            .iter()
+            .any(|c| c.activity.marked && !of_the_bar(&c.key));
         merge(&mut state.icons, self.clients.clone(), &self.pins);
+        state.icons.retain(|icon| !of_the_bar(&icon.key));
+        for icon in &mut state.icons {
+            icon.promoted |= icon.key.as_deref() == Some(REMOVAL);
+        }
         state
     }
 }
+
+/// Explorer registers its own signs like those of programs. The bar has a button for each of these.
+const OF_THE_BAR: [&str; 5] = [
+    // Sound, network, battery, notifications and Bluetooth.
+    "guid:7820AE73-23E3-4229-82C1-E41CB67D5B9C",
+    "guid:7820AE74-23E3-4229-82C1-E41CB67D5B9C",
+    "guid:7820AE75-23E3-4229-82C1-E41CB67D5B9C",
+    "guid:7820AE76-23E3-4229-82C1-E41CB67D5B9C",
+    "guid:6DA68F06-00F1-4E6E-8158-7F1FFD4F9DB9",
+];
+
+fn of_the_bar(key: &Option<String>) -> bool {
+    // Trellis is the file manager of the bar and has its button there.
+    key.as_deref()
+        .is_some_and(|key| OF_THE_BAR.contains(&key) || key.ends_with(r"\tsuta-trellis.exe"))
+}
+
+/// Safely remove hardware. It is only there while a drive is plugged in, so it is shown at once.
+const REMOVAL: &str = "guid:7820AE78-23E3-4229-82C1-E41CB67D5B9C";
 
 #[derive(Clone)]
 struct Client {
@@ -575,6 +601,36 @@ mod tests {
         assert!(!link.merge(&mut icons));
         assert!(icons.is_empty());
         unsafe { DestroyWindow(window) }.unwrap();
+    }
+
+    #[test]
+    fn signs_the_bar_has_itself_stay_out_of_the_list() {
+        let icon = |data1: u32, name: &str| TrayIcon {
+            id: name.into(),
+            key: Some(format!(
+                "guid:{:?}",
+                windows::core::GUID::from_values(
+                    data1,
+                    0x23e3,
+                    0x4229,
+                    [0x82, 0xc1, 0xe4, 0x1c, 0xb6, 0x7d, 0x5b, 0x9c],
+                )
+            )),
+            promoted: false,
+            name: name.into(),
+            picture: None,
+            plain: true,
+            process: None,
+        };
+        let link = Link::default();
+        link.fallback(
+            vec![icon(0x7820ae73, "Sound"), icon(0x7820ae78, "Drive")],
+            false,
+        );
+        let mut icons = Vec::new();
+        link.merge(&mut icons);
+        assert_eq!(icons.len(), 1);
+        assert!(icons[0].name == "Drive" && icons[0].promoted);
     }
 
     #[test]
