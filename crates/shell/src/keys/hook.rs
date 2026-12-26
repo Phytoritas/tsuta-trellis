@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::RemoteDesktop::*;
+use windows::Win32::System::Threading::{
+    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -29,6 +32,8 @@ const UNUSED: VIRTUAL_KEY = VIRTUAL_KEY(0xe8);
 pub(crate) const OWN: usize = 0x7473_7574;
 const ACTIVATE: i32 = 1;
 const RELEASE: usize = 2;
+/// Windows opens its Start menu within this time after the key.
+const HEARD: Duration = Duration::from_millis(1500);
 
 #[derive(Clone, Copy)]
 struct State {
@@ -41,14 +46,15 @@ thread_local! {
     /// Windows already saw a chord during this press, so its own Start stays closed.
     static MASKED: Cell<bool> = const { Cell::new(false) };
     static CHECKED: Cell<Option<HWND>> = const { Cell::new(None) };
+    /// When the Win key was heard for the last time.
+    static LAST: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 /// Ask Windows between Win down and the letter, outside the low-level callback.
 fn check_front() {
     let front = unsafe { GetForegroundWindow() };
-    let allowed = !front.is_invalid()
-        && unsafe { SHQueryUserNotificationState() }
-            .is_ok_and(|state| state != QUNS_RUNNING_D3D_FULL_SCREEN)
+    let allowed = unsafe { SHQueryUserNotificationState() }
+        .is_ok_and(|state| state != QUNS_RUNNING_D3D_FULL_SCREEN)
         && !crate::tidy::is_held(front.into());
     CHECKED.set(allowed.then_some(front));
 }
@@ -57,8 +63,17 @@ fn same_front() -> bool {
     CHECKED.get() == Some(unsafe { GetForegroundWindow() })
 }
 
+/// Another window can come to the front between Win and the letter, for one when a panel opens or closes. The chord
+/// would go to Windows then, so it is asked once more. The answer takes less than a millisecond.
+fn ready_front() -> bool {
+    same_front() || {
+        check_front();
+        same_front()
+    }
+}
+
 fn ask_bar(window: HWND, shortcut: Shortcut) -> bool {
-    same_front()
+    ready_front()
         && alt::bar_ready(Some(shortcut.action))
         && unsafe {
             PostMessageW(
@@ -101,6 +116,10 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         // Other tools use the same unused key to keep Start closed.
         if event.dwExtraInfo != OWN && key != UNUSED {
             let down = !event.flags.contains(LLKHF_UP);
+            crate::system::input::hear(key, down, event.flags.contains(LLKHF_EXTENDED));
+            if matches!(key, VK_LWIN | VK_RWIN) {
+                LAST.set(Some(Instant::now()));
+            }
             let alone = state.press.alone().is_some();
             let act = state
                 .press
@@ -130,12 +149,12 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 }
                 Act::Trellis if post(TRELLIS) => return LRESULT(1),
                 Act::Notifications
-                    if same_front() && alt::bar_ready(None) && post(NOTIFICATIONS) =>
+                    if ready_front() && alt::bar_ready(None) && post(NOTIFICATIONS) =>
                 {
                     return LRESULT(1);
                 }
                 Act::QuickSettings
-                    if same_front() && alt::bar_ready(None) && post(QUICK_SETTINGS) =>
+                    if ready_front() && alt::bar_ready(None) && post(QUICK_SETTINGS) =>
                 {
                     return LRESULT(1);
                 }
@@ -155,6 +174,9 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     state.press.pass(key);
                     STATE.set(Some(state));
                     post(INTERRUPTED);
+                }
+                Act::Cover => {
+                    mask();
                 }
                 Act::Eat => return LRESULT(1),
                 Act::Pass if alone && state.press.alone().is_none() => {
@@ -239,6 +261,9 @@ impl Hook {
         let told = sink.clone();
         let make = move |window| {
             let change = EVENT_SYSTEM_DESKTOPSWITCH;
+            let front = EVENT_SYSTEM_FOREGROUND;
+            // Every key of the PC waits for this thread, however busy the PC is.
+            let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
             let mut hook = Hook {
                 window,
                 target,
@@ -250,7 +275,7 @@ impl Hook {
                 switches,
                 alt: alt::Watch::default(),
                 sink,
-                _desktop: Watch::new(window, 0, &[(change, change)]),
+                _desktop: Watch::new(window, 0, &[(change, change), (front, front)]),
             };
             let _ = unsafe { WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) };
             hook.renew(take);
@@ -332,6 +357,7 @@ impl Hook {
         if self.take.start {
             alt::install(self.window, self.switches.clone());
         }
+        crate::system::input::hooked(true);
         Ok(())
     }
 
@@ -339,10 +365,21 @@ impl Hook {
         self.take = take;
         if let Err(error) = self.listen() {
             self.stop();
+            crate::system::input::hooked(false);
             (self.sink)(Event::Refused {
                 service: crate::Service::Keys,
                 error,
             });
+        }
+    }
+
+    /// Windows keeps keys from this hook while a stronger program is in front, and may take away a hook that was once
+    /// too slow. Then its own Start menu opens, and ours takes over from there.
+    fn front_changed(&mut self, window: HWND) {
+        let heard = LAST.get().is_some_and(|last| last.elapsed() < HEARD);
+        if self.take.start && !heard && crate::windows::is_start(window) {
+            self.renew(self.take);
+            self.activate(START, None);
         }
     }
 
@@ -480,6 +517,9 @@ impl Listener for Hook {
                 }
             }
             WM_HOTKEY | WM_TIMER if w.0 == ACTIVATE as usize => self.deliver(),
+            WM_SEEN if w.0 as u32 == EVENT_SYSTEM_FOREGROUND => {
+                self.front_changed(HWND(l.0 as *mut _));
+            }
             // Also replace a hook Windows silently removed after a timeout.
             WM_WTSSESSION_CHANGE | WM_SEEN => self.renew(self.take),
             WM_POWERBROADCAST
@@ -496,6 +536,7 @@ impl Listener for Hook {
 impl Drop for Hook {
     fn drop(&mut self) {
         self.stop();
+        crate::system::input::hooked(false);
         let _ = unsafe { WTSUnRegisterSessionNotification(self.window) };
     }
 }

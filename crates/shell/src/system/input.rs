@@ -1,9 +1,11 @@
 //! The input language of the window in front, and whether the Korean input method writes 한 or 영.
 
 use crate::counts::{Woke, woke};
-use crate::pump::{Ear, Listener, Pump, WM_SEEN, Watch};
+use crate::pump::{Ear, Listener, Pump, WM_OWN, WM_SEEN, Watch};
 use crate::{Event, Sink, Trouble};
+use std::cell::Cell;
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::SeqCst};
 use std::time::Duration;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WAIT_TIMEOUT, WPARAM};
 use windows::Win32::Globalization::{LCIDToLocaleName, MAX_LOCALE_NAME};
@@ -23,6 +25,47 @@ const PAUSE: Duration = Duration::from_millis(300);
 const WM_IME_CONTROL: u32 = 0x283;
 const IMC_GETCONVERSIONMODE: usize = 1;
 const KOREAN: u16 = 0x12;
+/// The keyboard hook came or went.
+const LISTEN: u32 = WM_OWN;
+/// The keyboard hook heard a key that can switch the input.
+const SWITCHED: u32 = WM_OWN + 1;
+
+/// The window that waits for keys, 0 for none.
+static EAR: AtomicIsize = AtomicIsize::new(0);
+static HOOKED: AtomicBool = AtomicBool::new(false);
+
+/// While a window of this process is in front, Windows leaves out the keyboard hook of a process that also listens to
+/// raw keys. So only one of the two is in use, and the hook passes on what matters here.
+pub(crate) fn hooked(on: bool) {
+    HOOKED.store(on, SeqCst);
+    tell(LISTEN);
+}
+
+fn tell(message: u32) {
+    let ear = EAR.load(SeqCst);
+    if ear != 0 {
+        let ear = Some(HWND(ear as *mut _));
+        let _ = unsafe { PostMessageW(ear, message, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// What the keyboard hook heard, on its thread.
+pub(crate) fn hear(code: VIRTUAL_KEY, down: bool, extended: bool) {
+    thread_local! {
+        static HELD: Cell<Held> = const { Cell::new(Held { shift: false, alt: false, ctrl: false }) };
+    }
+    let (code, right) = match code {
+        VK_LSHIFT | VK_RSHIFT => (VK_SHIFT, false),
+        VK_LCONTROL | VK_RCONTROL => (VK_CONTROL, extended),
+        VK_LMENU | VK_RMENU => (VK_MENU, extended),
+        code => (code, extended),
+    };
+    let mut held = HELD.get();
+    if held.switches(code, down, right) {
+        tell(SWITCHED);
+    }
+    HELD.set(held);
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InputState {
@@ -58,7 +101,8 @@ struct Keys {
 
 impl Keys {
     fn new(window: HWND, sink: Sink) -> Result<Keys> {
-        listen(window, RIDEV_INPUTSINK)?;
+        EAR.store(window.0 as isize, SeqCst);
+        listen_unless_hooked(window)?;
         let front = (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND);
         let _watch = Watch::new(window, 0, &[front]);
         let keys = Keys {
@@ -88,7 +132,11 @@ impl Keys {
     /// wait indefinitely for real input instead of waking once more on a timeout.
     fn key(&mut self, key: &RAWKEYBOARD) -> bool {
         woke(Woke::Key);
-        if self.held.switches(key) {
+        let is_right = u32::from(key.Flags) & RI_KEY_E0 != 0;
+        if self
+            .held
+            .switches(VIRTUAL_KEY(key.VKey), is_down(key), is_right)
+        {
             self.ask_soon();
         }
         gather_after(key)
@@ -132,6 +180,14 @@ impl Listener for Keys {
                 woke(Woke::Window);
                 self.ask_soon();
             }
+            SWITCHED => {
+                woke(Woke::Key);
+                self.ask_soon();
+            }
+            LISTEN => {
+                self.held = Held::default();
+                let _ = listen_unless_hooked(window);
+            }
             WM_TIMER => {
                 woke(Woke::Timer);
                 let _ = unsafe { KillTimer(Some(window), wparam.0) };
@@ -145,8 +201,18 @@ impl Listener for Keys {
 
 impl Drop for Keys {
     fn drop(&mut self) {
+        EAR.store(0, SeqCst);
         let _ = listen(HWND::default(), RIDEV_REMOVE);
     }
+}
+
+fn listen_unless_hooked(window: HWND) -> Result<()> {
+    if HOOKED.load(SeqCst) {
+        // Windows answers with an error when nobody listened before.
+        let _ = listen(HWND::default(), RIDEV_REMOVE);
+        return Ok(());
+    }
+    listen(window, RIDEV_INPUTSINK)
 }
 
 /// Windows has no event for 한 and 영. This hears the keys after the program in front got them, so it cannot
@@ -218,7 +284,7 @@ fn begins(key: &RAWKEYBOARD) -> bool {
 }
 
 /// The keys that are down and matter here.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Held {
     shift: bool,
     alt: bool,
@@ -229,17 +295,16 @@ impl Held {
     /// The key for 한/영, the right Alt key that stands in for it, Shift with the space bar, and the keys that
     /// go to another language. Those are Windows with the space bar, and Shift with Alt or Ctrl. Counted when the
     /// key comes up again.
-    fn switches(&mut self, key: &RAWKEYBOARD) -> bool {
-        let (down, is_right) = (is_down(key), u32::from(key.Flags) & RI_KEY_E0 != 0);
+    fn switches(&mut self, key: VIRTUAL_KEY, down: bool, is_right: bool) -> bool {
         let before = (self.shift, self.alt || self.ctrl);
-        match VIRTUAL_KEY(key.VKey) {
+        match key {
             VK_SHIFT => self.shift = down,
             VK_MENU => self.alt = down,
             VK_CONTROL => self.ctrl = down,
             _ => {}
         }
         !down
-            && match VIRTUAL_KEY(key.VKey) {
+            && match key {
                 VK_HANGUL | VK_LWIN | VK_RWIN => true,
                 VK_MENU => is_right || before.0,
                 VK_CONTROL => before.0,
@@ -310,8 +375,9 @@ mod tests {
     fn only_the_switching_keys_matter() {
         let last = |keys: &[(VIRTUAL_KEY, u32)]| {
             let mut held = Held::default();
-            keys.iter()
-                .fold(false, |_, (code, flags)| held.switches(&key(*code, *flags)))
+            keys.iter().fold(false, |_, (code, flags)| {
+                held.switches(*code, flags & RI_KEY_BREAK == 0, flags & RI_KEY_E0 != 0)
+            })
         };
         assert!(last(&[(VK_HANGUL, 0), (VK_HANGUL, RI_KEY_BREAK)]));
         assert!(!last(&[(VK_HANGUL, 0)]));

@@ -613,7 +613,8 @@ impl Frames for Glass {
         }
         unsafe {
             let front = GetForegroundWindow();
-            if !is_ours(front) {
+            // Going back to the Start menu of Windows would open it.
+            if !is_ours(front) && !tsuta_shell::windows::is_start(front) {
                 self.before = Destination::remember(front);
             }
             let _ = SetForegroundWindow(frame.window);

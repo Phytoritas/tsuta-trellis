@@ -95,6 +95,8 @@ pub(super) enum Act {
     Shortcut(WinKey),
     Trellis,
     Explorer,
+    /// Win comes up and Windows saw no other key, so its own Start menu would open.
+    Cover,
     Eat,
 }
 
@@ -102,6 +104,8 @@ pub(super) enum Act {
 pub(super) struct Press {
     win: Option<VIRTUAL_KEY>,
     alone: bool,
+    /// Another key went down during this press.
+    chord: bool,
     /// Releases and repeats can interleave, even after Win comes up.
     swallowed: [Option<Taken>; LETTERS.len()],
 }
@@ -171,6 +175,7 @@ impl Press {
                 }
                 let other = if key == VK_LWIN { VK_RWIN } else { VK_LWIN };
                 self.win = Some(key);
+                self.chord = false;
                 self.alone = take.start
                     && !held(other)
                     && !modified()
@@ -181,11 +186,17 @@ impl Press {
                 return if self.alone { Mask } else { Pass };
             }
             let start = self.win == Some(key) && self.alone && !modified();
+            let chord = std::mem::take(&mut self.chord);
             self.win = None;
             self.interrupt();
-            return if start && take.start { Start } else { Pass };
+            return match (take.start, start, chord) {
+                (true, true, _) => Start,
+                (true, false, false) => Cover,
+                _ => Pass,
+            };
         }
         self.interrupt();
+        self.chord |= down;
         let Some(i) = LETTERS.iter().position(|&letter| letter == key) else {
             return Pass;
         };
@@ -255,7 +266,7 @@ mod tests {
             press.key(BOTH, win, true, 5, |_| false);
             press.interrupt();
             assert_eq!(press.alone(), None);
-            assert_eq!(press.key(BOTH, win, false, 6, held), Pass);
+            assert_eq!(press.key(BOTH, win, false, 6, held), Cover);
             let take = Take {
                 start: false,
                 ..BOTH
@@ -287,10 +298,11 @@ mod tests {
             assert_eq!(press.key(BOTH, win, true, 0, |_| false), Mask);
             assert_eq!(press.key(BOTH, win, true, 1, |k| k == win), Pass);
             assert_eq!(press.key(BOTH, win, false, 2, |k| k == win), Start);
-            assert_eq!(press.key(BOTH, win, false, 3, |_| false), Pass);
+            // A press this hook never heard would open the Start menu of Windows.
+            assert_eq!(press.key(BOTH, win, false, 3, |_| false), Cover);
             for modifier in [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LBUTTON, VK_RBUTTON, VK_E] {
                 assert_eq!(press.key(BOTH, win, true, 4, |k| k == modifier), Pass);
-                assert_eq!(press.key(BOTH, win, false, 5, |k| k == win), Pass);
+                assert_eq!(press.key(BOTH, win, false, 5, |k| k == win), Cover);
             }
             for key in [VK_L, VK_D, VK_LEFT, VK_I, VK_P, VK_TAB, VK_X, VK_SHIFT] {
                 press.key(BOTH, win, true, 0, |_| false);
@@ -301,7 +313,7 @@ mod tests {
             }
             press.key(BOTH, win, true, 0, |_| false);
             press.interrupt();
-            assert_eq!(press.key(BOTH, win, false, 2, |k| k == win), Pass);
+            assert_eq!(press.key(BOTH, win, false, 2, |k| k == win), Cover);
         }
     }
 

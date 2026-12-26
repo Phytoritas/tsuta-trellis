@@ -162,6 +162,15 @@ pub(super) fn check() {
     CHECKED.set(allowed.then_some(front));
 }
 
+/// A window that came to the front after Alt went down is asked about at once.
+fn allowed() -> bool {
+    let same = || CHECKED.get() == Some(unsafe { GetForegroundWindow() });
+    same() || {
+        check();
+        same()
+    }
+}
+
 pub(super) fn install(window: HWND, keys: Option<SwitchKeys>) {
     if let Some(before) = LINK.replace(keys.clone()) {
         before.0.hook.store(0, Relaxed);
@@ -206,11 +215,7 @@ pub(super) fn key(window: HWND, key: VIRTUAL_KEY, down: bool, event: &KBDLLHOOKS
                 Modifiers::default()
             };
             let begin = || {
-                if ready && CHECKED.get() == Some(unsafe { GetForegroundWindow() }) {
-                    link.begin()
-                } else {
-                    0
-                }
+                if ready && allowed() { link.begin() } else { 0 }
             };
             press.key(key, down, held, begin, |notice| {
                 let id = notice.session;
