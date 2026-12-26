@@ -132,7 +132,7 @@ impl App {
         let Some(choosing) = &self.choosing else { return true };
         match command {
             GiveFolder | Open | NewFolder | Undo | CopyPath | Refresh | ShowHidden | Back | Forward | Parent | Find
-            | EditPath | Quit => true,
+            | EditPath | Quit | Visit(_) => true,
             Rename => self.chosen_folder().is_some_and(|folder| choosing.made.contains(&folder)),
             _ => false,
         }

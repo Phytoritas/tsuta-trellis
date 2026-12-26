@@ -15,6 +15,7 @@ pub mod format;
 pub mod goal;
 pub mod held;
 pub mod input;
+pub mod integrations;
 pub mod lines;
 pub mod model;
 pub mod names;

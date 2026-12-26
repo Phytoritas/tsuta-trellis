@@ -6,6 +6,7 @@ use crate::engine::Event;
 use crate::format;
 use crate::goal::{self, Goal, LookedUp};
 use crate::icons::Icon;
+use crate::integrations::Reply;
 use crate::model::{Column, Pane, Reveal, Selection, Tab, same_path};
 use crate::settings::{Beginning, Group, Order, RECYCLE_BIN};
 use crate::system;
@@ -106,7 +107,8 @@ impl App {
         };
         let chosen = &from.selection.chosen;
         let only = chosen.first().copied().filter(|_| chosen.len() == 1);
-        let folder = only.filter(|row| from.entry(*row).is_some_and(|entry| entry.folder));
+        // Selecting a placeholder must not open it. Enter still navigates explicitly.
+        let folder = only.filter(|row| from.entry(*row).is_some_and(|entry| entry.folder && !entry.online_only));
         match folder {
             Some(row) => self.open_row(pane, column, row),
             None => {
@@ -888,6 +890,10 @@ impl App {
             self.open_view_menu(at, context);
             return;
         }
+        if command == Command::FolderColour {
+            self.colour_menu(at, context);
+            return;
+        }
         let Context { pane, folder, parent, items } = context;
         match command {
             Command::GiveFolder => self.decide(),
@@ -914,6 +920,18 @@ impl App {
                 }
             }
             Command::OpenTerminal => open_terminal(first.filter(|_| one_folder).unwrap_or(folder)),
+            Command::AdminTerminal => {
+                let folder = first.filter(|_| one_folder).unwrap_or(folder);
+                self.launch(Reply::LaunchFailed, move || system::launch::administrator(&folder));
+            }
+            Command::OpenCode => {
+                if let Some(code) = self.integrations.places.as_ref().and_then(|p| p.code.clone()) {
+                    let paths = if paths.is_empty() { vec![folder] } else { paths };
+                    self.launch(Reply::LaunchFailed, move || system::launch::editor(code, paths));
+                }
+            }
+            Command::Visit(item) => self.visit(item),
+            Command::Colour(tone) => self.change_colours(if paths.is_empty() { vec![folder] } else { paths }, tone),
             Command::SpaceMap => {
                 self.tab_mut().active = pane;
                 self.show_map(&first.filter(|_| one_folder).unwrap_or(folder));
@@ -1008,6 +1026,8 @@ impl App {
                 self.settings_changed();
             }
             Command::Refresh => {
+                self.reset_colours();
+                self.read_places();
                 for column in &self.tab().panes[pane].columns {
                     self.engine.files.refresh_folder(column.id);
                 }
@@ -1402,6 +1422,7 @@ impl App {
         }
         entries.push(line(self.entry(Properties, words().properties, Icon::Info, "Alt+Enter")));
         entries.push(self.entry(WindowsMenu, words().windows_menu, Icon::Windows, "Shift+F10"));
+        self.add_programs(&mut entries, &context);
         self.show_menu(at, entries, Some(context));
     }
 
@@ -1467,19 +1488,20 @@ impl App {
         entries
             .push(MenuEntry { line_before: true, ..self.entry(RemoveFavorite(index), words().remove_favorite, Icon::Close, "") });
         let context = self.settings.favorites.get(index).and_then(|favorite| self.place_context(Path::new(&favorite.path)));
-        if context.is_some() {
+        if let Some(context) = &context {
             entries.insert(0, self.entry(OpenTab, words().open_tab, Icon::Tab, ""));
             entries.insert(1, self.entry(OpenBelow, words().open_below, Icon::Split, ""));
             entries.insert(2, self.entry(OpenTerminal, words().terminal, Icon::Terminal, ""));
             entries.insert(3, self.entry(SpaceMap, words().space_map, Icon::Map, ""));
             entries[4].line_before = true;
+            self.add_programs(&mut entries, context);
         }
         self.show_menu(at, entries, context);
     }
 
     pub fn open_place_menu(&mut self, at: crate::geometry::Point, folder: &Path) {
         use Command::*;
-        let entries = vec![
+        let mut entries = vec![
             self.entry(OpenTab, words().open_tab, Icon::Tab, ""),
             self.entry(OpenBelow, words().open_below, Icon::Split, ""),
             self.entry(OpenTerminal, words().terminal, Icon::Terminal, ""),
@@ -1489,6 +1511,9 @@ impl App {
             MenuEntry { line_before: true, ..self.entry(Properties, words().properties, Icon::Info, "") },
         ];
         let context = self.place_context(folder);
+        if let Some(context) = &context {
+            self.add_programs(&mut entries, context);
+        }
         self.show_menu(at, entries, context);
     }
 
@@ -1522,7 +1547,7 @@ impl App {
             None => self.dirty = true,
         }
         // These open another list in place of the menu.
-        if !matches!(command, Command::Tags | Command::ViewMenu) {
+        if !matches!(command, Command::Tags | Command::ViewMenu | Command::FolderColour) {
             self.menu = None;
         }
     }

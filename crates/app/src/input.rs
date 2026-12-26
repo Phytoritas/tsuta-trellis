@@ -95,6 +95,17 @@ impl App {
         {
             if let Some(file) = first.file.as_ref().filter(|_| clicks == 2 && button == Button::Left) {
                 self.open_file(file);
+            } else if clicks == 2
+                && button == Button::Left
+                && first.target == target
+                && let Target::Row { pane, column, row } = target
+                && self.tab().panes[pane]
+                    .columns
+                    .get(column)
+                    .and_then(|c| c.entry(row))
+                    .is_some_and(|e| e.folder && e.online_only)
+            {
+                self.open_row(pane, column, row);
             }
             self.first_click = Some(FirstClick { target: first.target, file: None });
             return;
@@ -205,7 +216,9 @@ impl App {
             (Button::Left, target) => self.click(target),
             (Button::Right, target) => self.right_click(target, point),
             (Button::Middle, Target::Tab(tab)) => self.close_tab(tab),
-            (Button::Middle, Target::Favorite(_) | Target::Drive(_) | Target::Crumb { .. }) if self.choosing.is_none() => {
+            (Button::Middle, Target::Favorite(_) | Target::Drive(_) | Target::Place(_) | Target::Crumb { .. })
+                if self.choosing.is_none() =>
+            {
                 if let Some(folder) = self.folder_of(press.target) {
                     let root = self.root_for(&folder, self.tab().active);
                     self.add_tab(&root, &folder);
@@ -374,6 +387,7 @@ impl App {
                     self.go_to_path(&folder);
                 }
             }
+            Target::Place(place) => self.visit(place),
             Target::Favorite(_) | Target::Drive(_) => {
                 let pane = self.tab().active;
                 match self.folder_of(target) {
@@ -485,7 +499,7 @@ impl App {
                     self.open_known_tag_menu(point, id);
                 }
             }
-            Target::Drive(_) | Target::Crumb { .. } => {
+            Target::Drive(_) | Target::Place(_) | Target::Crumb { .. } => {
                 if let Some(folder) = self.folder_of(target) {
                     self.open_place_menu(point, &folder);
                 }
@@ -509,6 +523,7 @@ impl App {
                 (path != RECYCLE_BIN).then(|| PathBuf::from(path))
             }
             Target::Drive(index) => Some(self.drives.get(index)?.root.clone()),
+            Target::Place(place) => self.integrations.folder(place),
             Target::Crumb { pane, column } => Some(self.tab().panes[pane].columns.get(column)?.path.clone()),
             _ => None,
         }
@@ -905,11 +920,29 @@ impl App {
             return false;
         };
         let count = menu.entries.len();
+        let palette = menu.entries.first().is_some_and(|entry| matches!(entry.command, Command::Colour(_)));
+        if palette && matches!(key, VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN) {
+            let current = menu.lead;
+            menu.lead = Some(match (key, current) {
+                (VK_LEFT | VK_UP, None) => count - 1,
+                (_, None) => 0,
+                (VK_LEFT, Some(i)) => (i + count - 1) % count,
+                (VK_RIGHT, Some(i)) => (i + 1) % count,
+                (VK_UP, Some(i)) => i.checked_sub(4).unwrap_or(count - 1),
+                (_, Some(i)) if i == count - 1 => 0,
+                (_, Some(i)) => (i + 4).min(count - 1),
+            });
+            return true;
+        }
         let next = |from: usize, back: bool| {
             if back { (from + count - 1) % count } else { (from + 1) % count }
         };
         match key {
             VK_ESCAPE | VK_LEFT | VK_MENU => self.menu = None,
+            VK_RIGHT if menu.lead.is_some_and(|i| menu.entries[i].command == Command::FolderColour) => {
+                let index = menu.lead.unwrap();
+                self.use_menu(index);
+            }
             VK_RETURN | VK_SPACE => {
                 if let Some(lead) = menu.lead {
                     self.use_menu(lead);
@@ -988,6 +1021,7 @@ impl App {
 
     fn shortcut(&mut self, key: VIRTUAL_KEY, mods: Mods) -> bool {
         let command = match (key, mods.ctrl, mods.shift, mods.alt) {
+            (VK_F6, false, false, false) => return self.places_menu(),
             (VK_F, true, false, false) | (VK_F3, false, false, false) => Command::Find,
             (VK_F, true, true, false) => Command::FindInside,
             (VK_L, true, false, false) | (VK_D, false, false, true) | (VK_F4, false, false, false) => Command::EditPath,
@@ -1072,6 +1106,12 @@ impl App {
                 let next = self.pane().focus + 1;
                 if next < self.pane().columns.len() {
                     self.enter_column(pane, next);
+                } else if let Some(column) = self.pane().column()
+                    && column.selection.chosen.len() == 1
+                    && let Some(&row) = column.selection.chosen.first()
+                    && column.entry(row).is_some_and(|e| e.folder && e.online_only)
+                {
+                    self.open_row(pane, next - 1, row);
                 }
             }
             VK_LEFT if !searching => {
@@ -1403,7 +1443,7 @@ impl App {
                 Some(folder) => Some((Some(folder), target)),
                 None => self.settings.favorites.get(index).map(|_| (None, target)),
             },
-            Target::Drive(_) | Target::Crumb { .. } => Some((Some(self.folder_of(target)?), target)),
+            Target::Drive(_) | Target::Place(_) | Target::Crumb { .. } => Some((Some(self.folder_of(target)?), target)),
             _ => None,
         }
     }

@@ -111,7 +111,7 @@ impl App {
         if entry.online_only {
             rows.push((words().storage, words().online_only.to_owned()));
         }
-        if entry.folder {
+        if entry.folder && !entry.online_only {
             y = self.paint_total(canvas, Rect::new(area.x, y, area.w, 29.0));
         }
         for (index, (label, value)) in rows.iter().filter(|(_, value)| !value.is_empty()).enumerate() {
@@ -221,7 +221,14 @@ impl App {
             if entry.folder {
                 let ground = if theme.dark { theme.ground } else { Color::rgb(0xFFFFFF) };
                 let color = theme.folder.mix(ground, 0.34 * behind);
-                self.paint_folder_icon(canvas, place.moved(0.0, -4.0 * behind).inset(size * 0.1, size * 0.1), color, 1.0);
+                self.paint_folder(
+                    canvas,
+                    path,
+                    Some(entry),
+                    place.moved(0.0, -4.0 * behind).inset(size * 0.1, size * 0.1),
+                    color,
+                    1.0,
+                );
             } else {
                 self.paint_file_icon(canvas, entry, path, place);
             }
@@ -253,7 +260,7 @@ impl App {
         let listing = column.listing.clone();
         let sheet = Rect { h: (area.w * 0.62).min(area.h * 0.5), ..area };
         canvas.round(sheet, 12.0, theme.sheet);
-        self.paint_folder_icon(canvas, sheet.centered(96.0, 96.0), theme.folder, 1.0);
+        self.paint_folder(canvas, &column.path.clone(), None, sheet.centered(96.0, 96.0), theme.folder, 1.0);
         if self.found().is_none() {
             self.react(sheet, Target::PreviewPicture);
             self.hint(sheet, words().map_hint);

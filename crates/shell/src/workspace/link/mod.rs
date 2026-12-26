@@ -37,7 +37,12 @@ pub enum TrellisChange {
 
 /// The name of the pipe. Every user has one.
 pub fn usual_name() -> Result<String> {
-    Identity::own().map(|own| format!("Tsuta Win {}", own.user))
+    user_sid().map(|user| format!("Tsuta Win {user}"))
+}
+
+/// The same user's SID as used by Windows for per-user registrations.
+pub fn user_sid() -> Result<String> {
+    Identity::own().map(|own| own.user)
 }
 
 /// The message that all windows get when Tsuta Win starts to wait for Trellis.

@@ -257,8 +257,8 @@ impl App {
         for (index, label) in labels.iter().enumerate() {
             let last = index + 1 == count;
             if left_out.contains(&index) {
-                // At the chooser's minimum width the ellipsis itself can crowd out the folder name.
-                if index == left_out.start && (self.choosing.is_none() || total(&left_out) <= room.w) {
+                // At minimum width the ellipsis itself can crowd out the folder name.
+                if index == left_out.start && (total(&left_out) <= room.w || self.choosing.is_none() && room.w >= 100.0) {
                     let names = labels[left_out.clone()].join(" › ");
                     let dots = Rect::new(x, room.y, 20.0, room.h);
                     canvas.text("…", dots, CRUMB.aligned(Align::Center), theme.ink_soft);

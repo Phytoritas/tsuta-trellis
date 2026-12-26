@@ -295,6 +295,12 @@ impl Session {
     }
 
     fn run(mut self, rx: Receiver<Command>, gate: Arc<Gate>, wake: Arc<Wake>) {
+        if scan::is_wsl(&self.path)
+            || (!is_network(&self.path)
+                && scan::named(&self.path).is_some_and(|entry| entry.online_only))
+        {
+            return self.on_demand(rx, gate, wake);
+        }
         while !self.closed() {
             if gate.resting() {
                 unsafe {
@@ -320,6 +326,39 @@ impl Session {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // Never leave a handle or a retry timer on a WSL share. Even a dormant tab
+    // would otherwise keep Linux running. F5 explicitly asks for a fresh listing.
+    fn on_demand(&mut self, rx: Receiver<Command>, gate: Arc<Gate>, wake: Arc<Wake>) {
+        let mut rows = None;
+        let mut refresh = true;
+        while !self.closed() {
+            let old = self.view;
+            for cmd in rx.try_iter() {
+                match cmd {
+                    Command::View(view) => self.view = view,
+                    Command::Refresh => refresh = true,
+                }
+            }
+            let mut due = None;
+            if refresh && !gate.resting() {
+                match gate.enter(&self.path, Some(wake.clone())) {
+                    Ok(lease) => {
+                        rows = self.read(&lease);
+                        refresh = lease.cancelled();
+                    }
+                    Err(end) => due = Some(end),
+                }
+            } else if self.view != old
+                && let Some(rows) = &mut rows
+            {
+                self.publish(rows, true);
+            }
+            unsafe {
+                WaitForMultipleObjects(&[wake.handle()], false, timeout(due));
             }
         }
     }

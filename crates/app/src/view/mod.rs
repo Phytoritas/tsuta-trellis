@@ -100,6 +100,7 @@ impl App {
         self.paint_tip(canvas);
 
         self.keep_thumbnails();
+        self.ask_colours();
         self.tell_title();
         self.dirty = false;
         self.moving

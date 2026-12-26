@@ -28,6 +28,7 @@ impl std::fmt::Debug for Waiting {
 #[allow(clippy::large_enum_variant)] // Never many at the same time, and the app takes them by value.
 pub enum Event {
     Files(FilesEvent),
+    Windows(crate::integrations::Reply),
     Actions(ActionEvent),
     Names {
         field: u64,

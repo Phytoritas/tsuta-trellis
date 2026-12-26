@@ -21,7 +21,9 @@ pub fn run(folder: PathBuf, ticket: Ticket, sink: Sink, gate: Arc<Gate>) {
         complete: true,
         ..Default::default()
     };
-    if let Ok(lease) = gate.enter(&folder, None) {
+    if let Ok(lease) = gate.enter(&folder, None)
+        && scan::attributes(&folder).is_some_and(|attr| !scan::offline(attr))
+    {
         let _ = scan::visit(&folder, |entry, _| {
             if !ticket.current() || lease.cancelled() {
                 return false;

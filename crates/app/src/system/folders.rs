@@ -126,7 +126,7 @@ struct Windows {
 impl Windows {
     fn here() -> Result<Self> {
         // Neither a trial nor a capture may touch the Windows settings of the person running it.
-        if cfg!(test) || std::env::var_os("TRELLIS_HOME").is_some() || std::env::var_os("TRELLIS_TEST_PIPE").is_some() {
+        if super::trial() {
             return Err(E_ACCESSDENIED.into());
         }
         let program = std::env::current_exe().ok().and_then(|p| p.into_os_string().into_string().ok()).ok_or(E_INVALIDARG)?;
@@ -261,7 +261,9 @@ pub fn set(setting: Setting, on: bool) -> Result<()> {
 }
 
 pub fn forget() -> Result<()> {
-    Windows::here()?.change(Change::Forget)
+    let settings = Windows::here()?.change(Change::Forget);
+    let colours = super::colours::forget();
+    settings.and(colours)
 }
 
 pub fn starts_with_windows() -> bool {
