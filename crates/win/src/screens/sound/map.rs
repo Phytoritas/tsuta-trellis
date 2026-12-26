@@ -119,14 +119,23 @@ impl Map {
     /// Left end of the title and lower end of the line below it, and the width it can have.
     pub fn title(&self, places: &[Place]) -> (Point, f32) {
         let at = Point { x: LEFT * self.size.min(1.0), y: self.free.bottom() - BELOW * self.size.min(1.0) };
-        let height = 120.0 * self.size;
+        (at, (self.end_beside(places, at, 120.0 * self.size) - BESIDE - at.x).max(160.0))
+    }
+
+    /// The width for a line of this height below the title.
+    pub fn line_width(&self, places: &[Place], height: f32) -> f32 {
+        let (at, _) = self.title(places);
+        (self.end_beside(places, at, height) - 24.0 - at.x).max(160.0)
+    }
+
+    /// Where the first ring begins to the right of this place, or the pane.
+    fn end_beside(&self, places: &[Place], at: Point, height: f32) -> f32 {
         let sounds = places.iter().zip(&self.spots).filter_map(|(place, spot)| {
             let most = self.most(place);
             let beside = spot.y + most + NAME / 2.0 > at.y - height && spot.x > at.x + most;
             beside.then_some(spot.x - most)
         });
-        let end = sounds.fold(self.pane.x, f32::min);
-        (at, (end - BESIDE - at.x).max(160.0))
+        sounds.fold(self.pane.x, f32::min)
     }
 }
 

@@ -2,9 +2,23 @@
 
 ## 0.2.1
 
-- Turn on **Use as wallpaper** to show the selected scene on every monitor. Turn it off to restore your previous wallpaper.
-- Click the bell to read notifications by app, open the app or clear notifications. Screen sharing hides the messages.
+### New
+
+- The leaf, Alt+Space and the Windows key open At a glance right below the bar. Start typing and the results of the search appear in the same place. The clock opens the calendar.
+- While Tsuta Win replaces the taskbar, the Windows key opens At a glance. Other shortcuts with the Windows key work as before.
 - Click the network or Bluetooth icon on the bar to join Wi-Fi, pair devices and connect headphones.
+- Click the bell to read notifications by app, open the app or clear notifications. Screen sharing hides the messages.
+- Click the arrow beside the tray icons to see all of them, and pin the ones you want on the bar.
+- Tidy the windows of one monitor or of all monitors in one step. Drag a window to another monitor in the same pane.
+- Turn on **Use as wallpaper** to show the selected scene on every monitor. Turn it off to restore your previous wallpaper.
+- Turn on **Use this theme in Windows** to give Explorer, Settings and title bars the colors of Tsuta Win. Turn it off to restore your previous colors.
+- The bar is lower and clearer, has round corners and leaves more space between icons.
+
+### Fixed
+
+- The bar stands at the upper edge when the taskbar of Windows is there too.
+- Tray icons show their pictures on Windows 11 26H2.
+- Win+E and new folder windows open in Trellis on Windows 11 26H2.
 
 ## 0.2.0
 

@@ -60,6 +60,12 @@ pub trait Frames {
         Default::default()
     }
     fn ime(&self, _frame: &Self::Frame, _caret: Rect, _scale: f32) {}
+    /// Calls off what the input method is writing.
+    fn stop_ime(&self, _frame: &Self::Frame) {}
+    /// The monitor under the pointer.
+    fn pointed(&self) -> Option<isize> {
+        None
+    }
     /// Does something slow and gives the result to [Program::done].
     fn work(&mut self, pane: u64, job: Job);
     /// Reads the text of the clipboard and gives it to [Program::pasted].
@@ -383,14 +389,6 @@ impl<F: Frames> Program<F> {
             }
         };
         let manners = self.panes[index].manners;
-        if manners.alone {
-            for other in 0..self.panes.len() {
-                let pane = &self.panes[other];
-                if other != index && pane.is_open() && (pane.manners.leaves || pane.manners.alone) {
-                    self.leave(other, false);
-                }
-            }
-        }
         let was_seen = self.panes[index].is_seen();
         let pane = &mut self.panes[index];
         pane.phase = Phase::Open;
@@ -413,6 +411,15 @@ impl<F: Frames> Program<F> {
             if let Some(caret) = self.panes[index].shown.caret() {
                 let pane = &self.panes[index];
                 self.frames.ime(&pane.frame, caret, pane.shown.scale);
+            }
+        }
+        // The others go last. The keyboard then never passes through the program below.
+        if manners.alone {
+            for other in 0..index {
+                let pane = &self.panes[other];
+                if pane.is_open() && (pane.manners.leaves || pane.manners.alone) {
+                    self.leave(other, false);
+                }
             }
         }
         self.note_open();
@@ -469,11 +476,17 @@ impl<F: Frames> Program<F> {
         self.frames.hide(&mut self.panes[index].frame);
     }
 
-    fn drop_pane(&mut self, mut pane: Pane<F::Frame>) {
-        if pane.is_open() && pane.shown.screen == Some(Screen::Connections) {
-            // Removing a monitor bypasses the usual closing animation.
-            self.queue.push_back((Command::Link(tsuta_shell::system::links::Wish::Open(false)), None));
+    /// For an open screen that goes without its movement. A note that somebody is writing still wants to be kept.
+    fn last_words(&mut self, pane: &mut Pane<F::Frame>) {
+        if pane.is_open() {
+            pane.shown.ask(&self.state, &mut self.canvas, |panel, cx| panel.closing(cx));
+            let orders = std::mem::take(&mut pane.shown.orders);
+            self.queue.extend(orders.commands.into_iter().map(|command| (command, None)));
         }
+    }
+
+    fn drop_pane(&mut self, mut pane: Pane<F::Frame>) {
+        self.last_words(&mut pane);
         self.frames.hide(&mut pane.frame);
         self.warm = Cooldown::new(SHARED_RESTS);
         self.warm.rest(layers::now());
@@ -572,24 +585,26 @@ impl<F: Frames> Program<F> {
             command = Command::Tray(TrayWish::HiddenAt { arrow: site.pixels(anchor), at_bottom: site.room.at_bottom });
         }
         if matches!(command, Command::Alerts) {
-            let other_bar = origin.and_then(|o| self.sites.get(o.site)).is_some_and(|site| {
-                self.screen(Screen::Alerts).is_some_and(|pane| pane.is_open() && pane.shown.room.monitor != site.room.monitor)
-            });
-            command =
-                if other_bar { Command::Open(Screen::Alerts, Part::Usual) } else { Command::Toggle(Screen::Alerts, Part::Usual) };
+            command = Command::Toggle(Screen::Alerts, Part::Usual);
         }
         match command {
             Command::Open(screen, part) => self.open(screen, part, origin),
             Command::Toggle(screen, part) => {
+                // The keys for the start screen name no monitor.
+                if screen == Screen::Sheet
+                    && origin.is_none()
+                    && let Some(monitor) = self.frames.pointed()
+                    && let Some(place) = self.sites.iter().position(|site| site.room.monitor == monitor)
+                {
+                    self.home = place;
+                }
+                // Asked for on another monitor, a screen comes over instead of closing.
+                let place = origin.map(|origin| origin.site).or((screen == Screen::Sheet).then_some(self.home));
+                let here = place.and_then(|place| self.sites.get(place)).map(|site| site.room.monitor);
                 let shown = self
                     .screen(screen)
                     .filter(|pane| pane.is_open())
-                    .filter(|pane| {
-                        screen != Screen::Connections
-                            || origin
-                                .and_then(|o| self.sites.get(o.site))
-                                .is_none_or(|site| site.room.monitor == pane.shown.room.monitor)
-                    })
+                    .filter(|pane| here.is_none_or(|here| here == pane.shown.room.monitor))
                     .map(|pane| pane.shown.part);
                 if shown == Some(part) { self.close(screen) } else { self.open(screen, part, origin) }
             }
@@ -751,14 +766,13 @@ impl<F: Frames> Program<F> {
 
     /// Goes on with another device after the old one was lost.
     pub fn change_device(&mut self, device: Device) -> Result<()> {
+        // Layers cannot change their device, so the windows are made again. Open screens close.
+        for mut pane in std::mem::take(&mut self.panes) {
+            self.last_words(&mut pane);
+        }
         layers::forget_device();
         self.canvas = assets::canvas(device)?;
         self.trouble = false;
-        // Layers cannot change their device, so the windows are made again. Open screens close.
-        if self.state.is_open(Screen::Connections) {
-            self.queue.push_back((Command::Link(tsuta_shell::system::links::Wish::Open(false)), None));
-        }
-        self.panes.clear();
         let sites = std::mem::take(&mut self.sites);
         self.set_sites(sites);
         Ok(())
@@ -826,7 +840,7 @@ impl<F: Frames> Program<F> {
     }
 
     pub fn pasted(&mut self, number: u64, text: &str) {
-        self.write(number, |shown, state, canvas| shown.letters(state, canvas, text));
+        self.write(number, |shown, state, canvas| shown.paste(state, canvas, text));
     }
 
     /// The result of [Orders::work].
@@ -853,6 +867,11 @@ impl<F: Frames> Program<F> {
             }
             let Some((command, origin)) = self.queue.pop_front() else { break };
             self.run(command, origin);
+        }
+        for pane in self.panes.iter_mut().filter(|pane| pane.is_seen()) {
+            if pane.shown.stops_ime() {
+                self.frames.stop_ime(&pane.frame);
+            }
         }
         self.attend();
     }

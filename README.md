@@ -45,7 +45,9 @@ Install both programs for your account without administrator rights. Windows Exp
 | Scenery sounds | Click the speaker and mix birds, waves and a passing tram on the hill. Turn on **Use as wallpaper** to show the selected scene on every monitor. Turn it off to restore your previous wallpaper. [Listen to all five places](https://phytoritas.github.io/tsuta-win/#listen) |
 | Find in one line | Press <kbd>Alt</kbd>+<kbd>Space</kbd> to search for a file, launch an app, calculate a result or add an appointment. |
 | Pick up work | Save the current desk with a note and reopen its folders and windows later. An optional record helps you retrace the day. |
-| Tidy windows | Right-click the leaf to place windows in halves or columns. Change the width of your main window or undo the layout. |
+| Tidy windows | Right-click the leaf to place windows in halves or columns, on one monitor or on all of them. Change the width of your main window or undo the layout. |
+| Connections and alerts | Click the network or Bluetooth icon to join Wi-Fi and connect devices. Click the bell to read your notifications by app. |
+| Tray icons | Click the arrow to see the hidden icons and pin the ones you want on the bar. |
 | Drawer | Gather files, links, pictures and text. Collect them in a folder or create a ZIP. |
 | Moments | Choose where to put a download, pause a transfer, read text in a region of the screen or undo one recent action. |
 | Tsuta Trellis | Follow a branch through folders, preview documents, rename a selection and see which app has a file open. |
@@ -188,11 +190,12 @@ To upgrade an installed Tsuta Trellis 0.1.x, finish file operations and run the 
 
 ## First start and Windows settings
 
-Start `tsuta-win.exe` with `tsuta-trellis.exe` beside it. The welcome screen lets you start Tsuta Win with Windows, replace the taskbar, or open folders and <kbd>Win</kbd>+<kbd>E</kbd> in Trellis. Leave all three off to try the bar alongside Windows. You can run Trellis on its own.
+Start `tsuta-win.exe` with `tsuta-trellis.exe` beside it. The welcome screen lets you start Tsuta Win with Windows, replace the taskbar, use a scene as wallpaper, give Windows the same theme, or open folders and <kbd>Win</kbd>+<kbd>E</kbd> in Trellis. Leave them all off to try the bar alongside Windows. You can run Trellis on its own.
 
-- **Taskbar.** Right-click the leaf. Turn off **Replace the Windows taskbar** to bring it back, or choose **Quit Tsuta Win**. The taskbar returns when Tsuta Win exits. Windows Explorer continues to draw the desktop. **Start with Windows** is in the same menu.
+- **Taskbar.** Right-click the leaf. Turn off **Replace the Windows taskbar** to bring it back, or choose **Quit Tsuta Win**. The taskbar returns when Tsuta Win exits. Windows Explorer continues to draw the desktop. **Start with Windows** is in the same menu. While the taskbar is replaced, the <kbd>Win</kbd> key opens At a glance.
+- **Theme.** **Use this theme in Windows** in the same menu gives Explorer, Settings and title bars the colors of Tsuta Win. Apps that draw their own title bar keep their look. Your previous colors return when you turn it off or quit Tsuta Win.
 - **Folders.** In Trellis, press <kbd>Ctrl</kbd>+<kbd>,</kbd> and go to **Startup and exit**. Turn off **Open folders in Trellis** and **Open Trellis with Win+E** separately. Trellis restores the previous settings for entries that still point to it.
-- **Limits.** The folder setting covers individual folders and drives. This PC, Recycle Bin, Network, Desktop and compressed folders stay with Windows Explorer. Apps that request Explorer directly can still open it. Some versions of Windows 11 send <kbd>Win</kbd>+<kbd>E</kbd> to Explorer regardless. Use <kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>E</kbd> while Trellis is running if that shortcut is enabled and available.
+- **Limits.** The folder setting covers individual folders and drives. This PC, Recycle Bin, Network, Desktop and compressed folders stay with Windows Explorer. Some versions of Windows 11 open folders and <kbd>Win</kbd>+<kbd>E</kbd> in Explorer regardless. While Tsuta Win is running it passes them on to Trellis, so an Explorer window can appear for a moment. Without Tsuta Win, use <kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>E</kbd> while Trellis is running if that shortcut is enabled and available.
 - **Removing a portable copy.** Turn the switches off before deleting either program. If you already deleted them, press <kbd>Win</kbd>+<kbd>R</kbd> and run `explorer.exe` to open Explorer directly. Extract the ZIP to the original location, switch the options off and wait for file operations to finish. Then quit both programs. To clear their startup and program path entries too, run the following from that folder. The commands leave your saved data in place.
 
 ```powershell

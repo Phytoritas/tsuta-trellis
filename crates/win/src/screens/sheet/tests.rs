@@ -543,6 +543,12 @@ fn memos_have_a_title_and_text_and_never_tick_a_task() {
         assert_eq!(table.state.notes.memos.len(), count);
         assert!(table.state.notes.memos.iter().all(|m| m.id != id));
         assert_eq!(table.state.notes.todos, tasks);
+        // Closing the sheet keeps what was written so far.
+        table.press_name("새 메모 쓰기");
+        table.write("덩굴");
+        table.shown.ask(&table.state, &mut table.canvas, |panel, cx| panel.closing(cx));
+        table.settle();
+        assert_eq!(table.state.notes.memos[0].title, "덩굴");
     }
 }
 

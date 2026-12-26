@@ -319,6 +319,28 @@ begin
   Abort;
 end;
 
+{ When the file of the former wallpaper is gone, Windows shows our copy of it. --forget has removed the other copies. }
+procedure RemoveWinData(Folder: String);
+var
+  Found: TFindRec;
+  Kept: Boolean;
+begin
+  Kept := FindFirst(Folder + '\wallpaper\previous-*', Found);
+  if Kept then
+    FindClose(Found);
+  if not Kept then
+    DelTree(Folder, True, True, True)
+  else if FindFirst(Folder + '\*', Found) then
+  try
+    repeat
+      if (Found.Name <> '.') and (Found.Name <> '..') and (CompareText(Found.Name, 'wallpaper') <> 0) then
+        DelTree(Folder + '\' + Found.Name, True, True, True);
+    until not FindNext(Found);
+  finally
+    FindClose(Found);
+  end;
+end;
+
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 var
   WinData, TrellisData: String;
@@ -350,7 +372,7 @@ begin
     if (DirExists(WinData) or DirExists(TrellisData)) and
        (MsgBox(CustomMessage('RemoveSettings'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES) then
     begin
-      DelTree(WinData, True, True, True);
+      RemoveWinData(WinData);
       DelTree(TrellisData, True, True, True);
     end;
   end;

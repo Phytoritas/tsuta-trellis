@@ -7,6 +7,8 @@ use super::{Engines, News};
 use crate::settings::ThemeChoice;
 use crate::state::State;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use tsuta_shell::WindowId;
 use tsuta_shell::windows::colours::{Frame, Frames, Scheme};
@@ -117,17 +119,16 @@ pub(super) struct Colours {
     recover: bool,
     theme: Option<Theme>,
     number: usize,
+    /// What still waits behind other work is not done any more after a newer wish.
+    latest: Arc<AtomicUsize>,
     frames: Arc<Mutex<Option<Frames>>>,
+    pub(super) stay: bool,
 }
 
 impl Colours {
     pub(super) fn new(home: &Path, real: bool) -> Self {
         let recover = personal::allowed(real) && (home.join(registry::FILE).exists() || Frames::pending(home));
         Self { recover, ..Default::default() }
-    }
-
-    pub(super) fn busy(&self) -> bool {
-        self.number != 0
     }
 }
 
@@ -146,9 +147,26 @@ impl Engines {
         self.set_colours(theme);
     }
 
-    pub(super) fn end_colours(&mut self) {
+    /// Gives the colours back at the end. Other work can wait for a slow drive, so this does not queue behind it.
+    pub(super) fn end_colours(&mut self) -> Option<Receiver<()>> {
         self.colours.ready = false;
-        self.set_colours(None);
+        if self.colours.stay || self.colours.theme.take().is_none() && !self.colours.recover {
+            return None;
+        }
+        self.colours.latest.fetch_add(1, Ordering::Relaxed);
+        if let Some(windows) = self.shell.windows() {
+            windows.watch_frames(None);
+        }
+        let (done, wait) = channel();
+        let (frames, home) = (self.colours.frames.clone(), self.home.clone());
+        let give_back = move || {
+            let mut current = frames.lock().unwrap_or_else(PoisonError::into_inner);
+            *current = None;
+            let _ = change(&home, None);
+            let _ = done.send(());
+        };
+        std::thread::Builder::new().name("colours".to_owned()).spawn(give_back).ok()?;
+        Some(wait)
     }
 
     pub(super) fn failed_colours(&self, number: usize) -> bool {
@@ -162,6 +180,8 @@ impl Engines {
         }
         self.colours.number += 1;
         let number = self.colours.number;
+        let latest = self.colours.latest.clone();
+        latest.store(number, Ordering::Relaxed);
         let frames = self.colours.frames.clone();
         let post = self.post.clone();
         let home = self.home.clone();
@@ -184,6 +204,9 @@ impl Engines {
         }
         self.run(move || {
             let mut current = frames.lock().unwrap_or_else(PoisonError::into_inner);
+            if latest.load(Ordering::Relaxed) != number {
+                return;
+            }
             *current = None;
             match change(&home, theme) {
                 Ok(next) => *current = next,

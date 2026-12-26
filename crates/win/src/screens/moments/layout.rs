@@ -20,7 +20,8 @@ pub(super) fn dock(room: &Room, state: &State, w: f32, h: f32) -> (Rect, f32) {
     let mut bottom = free.bottom() - 16.;
     // A bottom bar also puts the sheet and tidy at the bottom. Use the other end then.
     if open(Screen::Sheet) || open(Screen::Tidy) {
-        let occupied = if open(Screen::Sheet) { crate::screens::sheet::PANE.1 } else { 156. } + 16.;
+        let tidy = || crate::screens::tidy::pane(room, &state.tidying.monitors).h;
+        let occupied = if open(Screen::Sheet) { crate::screens::sheet::PANE.1 } else { tidy() } + 16.;
         if room.at_bottom {
             bottom = free.bottom() - occupied;
         } else {

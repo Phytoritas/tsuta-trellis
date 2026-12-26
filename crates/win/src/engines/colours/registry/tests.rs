@@ -136,6 +136,28 @@ fn a_crash_between_two_writes_and_a_failed_restore_can_both_be_retried() {
 }
 
 #[test]
+fn a_quit_that_ran_out_of_time_does_not_look_like_a_choice_of_the_user() {
+    let place = Place::new("late");
+    let file = place.file();
+    let mut fake = Fake::default();
+    fake.values.insert(AppsUseLightTheme, Value::Number(0));
+    fake.values.insert(AccentColorMenu, Value::Number(0xff2311e8));
+    let before = fake.values.clone();
+    change(&mut fake, &file, Some(LIGHT)).unwrap();
+    let ours = fake.values.clone();
+    fake.fail = Some(AccentPalette);
+    assert!(change(&mut fake, &file, None).is_err());
+    assert_eq!(fake.values[&AppsUseLightTheme], Value::Number(0));
+    assert!(file.exists());
+    fake.fail = None;
+    change(&mut fake, &file, Some(LIGHT)).unwrap();
+    assert_eq!(fake.values, ours);
+    change(&mut fake, &file, None).unwrap();
+    assert_eq!(fake.values, before);
+    assert!(!file.exists());
+}
+
+#[test]
 fn a_damaged_record_never_becomes_a_new_original() {
     let place = Place::new("broken");
     let file = place.file();

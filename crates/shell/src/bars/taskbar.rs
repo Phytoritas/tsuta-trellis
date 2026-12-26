@@ -209,6 +209,28 @@ pub fn recover(home: &Path) {
     }
 }
 
+/// The same before the program is removed. Nobody could do it afterwards, so this waits and tells whether it is done.
+pub fn give_back(home: &Path) -> bool {
+    let file = note_file(home);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while file.exists() {
+        let Some(note) = store::load::<Note>(&file) else {
+            return false;
+        };
+        let started = Process::open(note.process).and_then(|process| process.started());
+        if started != Some(note.started)
+            && finish(home, (note.process, note.started), show_and_read)
+        {
+            continue;
+        }
+        if Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    true
+}
+
 fn bring_back_after_panic(home: &Path) {
     static HOOKED: Once = Once::new();
     let home = home.to_owned();

@@ -40,9 +40,8 @@ unsafe extern "system" fn heard(raw: *mut L2_NOTIFICATION_DATA, context: *mut c_
     };
     let code = n.NotificationCode as i32;
     let change = if n.NotificationSource == WLAN_NOTIFICATION_SOURCE_ACM {
-        if code == wlan_notification_acm_connection_complete.0
-            || code == wlan_notification_acm_connection_attempt_fail.0
-        {
+        // Windows may try several access points of one network. Only this one is the end, for good or bad.
+        if code == wlan_notification_acm_connection_complete.0 {
             if n.dwDataSize
                 < std::mem::offset_of!(WLAN_CONNECTION_NOTIFICATION_DATA, strProfileXml) as u32
                 || n.pData.is_null()

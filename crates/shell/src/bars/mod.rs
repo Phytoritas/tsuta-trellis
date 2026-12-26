@@ -5,7 +5,9 @@ mod space;
 mod taskbar;
 
 pub use space::strip;
-pub use taskbar::{recover as recover_taskbar, watch_taskbar_if_asked};
+pub use taskbar::{
+    give_back as give_back_taskbar, recover as recover_taskbar, watch_taskbar_if_asked,
+};
 
 use crate::monitors::monitor_of;
 use crate::pump::{Ear, Listener, Pump, WM_OWN, WM_SEEN, Watch};

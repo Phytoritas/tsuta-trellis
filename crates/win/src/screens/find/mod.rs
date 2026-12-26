@@ -986,6 +986,8 @@ impl Find {
             Key::End if mods.ctrl => self.list.last().into_iter().for_each(|index| self.choose(index, cx)),
             Key::Tab => self.go_round(mods.shift, cx),
             Key::Escape if !self.field.text().is_empty() => self.write("", cx),
+            // The list of recent things came up below an empty line.
+            Key::Escape if self.showing => self.clear(cx),
             _ => return false,
         }
         true

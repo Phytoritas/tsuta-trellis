@@ -230,7 +230,7 @@ impl Sheet {
         if self.branch[index] == branch && self.has_branch(&cx.view) || branch >= self.branches.len() {
             return;
         }
-        self.keep_todo(cx);
+        self.keep_note(cx);
         match self.section {
             // The scene comes back as a change of the state, and the outline follows it then.
             Section::Scenery => return cx.send(Command::Scene(Scene::ALL[branch])),

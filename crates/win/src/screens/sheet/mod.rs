@@ -349,7 +349,7 @@ impl Sheet {
         if section == self.section {
             return;
         }
-        self.keep_todo(cx);
+        self.keep_note(cx);
         let foot_marked = self.is_hot(Zone::Foot);
         let before = std::mem::replace(&mut self.section, section);
         self.drop_lines();
@@ -553,7 +553,7 @@ impl Panel for Sheet {
 
     fn closing(&mut self, cx: &mut Cx) -> Duration {
         self.find.closing();
-        self.keep_todo(cx);
+        self.keep_note(cx);
         self.next_column = None;
         self.grab = None;
         parts::vanish(cx.stage)

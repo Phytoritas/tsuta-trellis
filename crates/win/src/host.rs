@@ -381,10 +381,12 @@ impl Host {
             Heard::Commit(letters) => {
                 program.write(number, |shown, state, canvas| shown.commit(state, canvas, &letters));
             }
-            Heard::Left => {
+            // A screen that another one has just replaced says this late. It has no word in what is open now.
+            Heard::Left if program.pane(number).is_some_and(|pane| pane.is_open()) => {
                 program.leave_all();
                 program.settle();
             }
+            Heard::Left => {}
             Heard::Close => program.close_pane(number),
             Heard::Monitors => {
                 // A window of ours that comes to another monitor says the same as Windows does.
@@ -433,10 +435,7 @@ impl Host {
                     }
                 }
             }
-            Heard::Hotkey(FIND_KEY) => {
-                self.choose_home();
-                self.program.borrow_mut().command(crate::bar::start());
-            }
+            Heard::Hotkey(FIND_KEY) => self.program.borrow_mut().command(crate::bar::start()),
             Heard::Monitors => self.monitors_at = Some(Instant::now() + CALM),
             Heard::Wallpaper => {
                 let program = &mut *self.program.borrow_mut();
@@ -445,6 +444,10 @@ impl Host {
             Heard::Look => self.look(),
             Heard::Locked(locked) => self.program.borrow_mut().lock(locked),
             Heard::End => {
+                {
+                    let program = &mut *self.program.borrow_mut();
+                    program.engine.session_ends(&program.state);
+                }
                 self.end();
                 self.program.borrow_mut().ended = true;
             }
@@ -613,19 +616,6 @@ impl Host {
     }
 
     /// Screens opened with a key appear where the pointer is, when a bar is there.
-    fn choose_home(&mut self) {
-        let mut at = POINT::default();
-        let _ = unsafe { GetCursorPos(&mut at) };
-        let all = monitors();
-        let inside = |area: &Pixels| (area.left..area.right).contains(&at.x) && (area.top..area.bottom).contains(&at.y);
-        let mut program = self.program.borrow_mut();
-        if let Some(monitor) = all.iter().find(|monitor| inside(&monitor.area))
-            && let Some(place) = program.sites.iter().position(|site| site.room.monitor == monitor.handle)
-        {
-            program.home = place;
-        }
-    }
-
     /// Something was refused while drawing. Mostly the device is gone, and everything is made again.
     fn mend(&self, program: &mut Program<Glass>) {
         program.trouble = false;
@@ -790,7 +780,7 @@ impl Only {
             let told = SetEvent(quit).is_ok();
             let _ = CloseHandle(quit);
             let Ok(mutex) = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &mutex) else { return true };
-            let ended = told && matches!(WaitForSingleObject(mutex, 5_000), WAIT_OBJECT_0 | WAIT_ABANDONED);
+            let ended = told && matches!(WaitForSingleObject(mutex, 15_000), WAIT_OBJECT_0 | WAIT_ABANDONED);
             if ended {
                 let _ = ReleaseMutex(mutex);
             }

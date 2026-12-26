@@ -97,10 +97,23 @@ impl Welcome {
         }
     }
 
-    /// Whatever the user does with the card, it does not come again.
-    fn end(&mut self, [starts, instead, wallpaper, windows_colours, folders]: [bool; 5], cx: &mut Cx) {
+    /// Whatever the user does with the card, it does not come again. What was not touched here can have changed
+    /// elsewhere meanwhile, and stays as it is now.
+    fn end(&mut self, wanted: [bool; 5], cx: &mut Cx) {
+        let mut choice = Self::settings(cx.state);
+        for ((choice, wanted), before) in choice.iter_mut().zip(wanted).zip(self.before) {
+            if wanted != before {
+                *choice = wanted;
+            }
+        }
+        let [starts, instead, wallpaper, windows_colours, folders] = choice;
         cx.send(Command::Welcomed { starts, instead, wallpaper, windows_colours, folders });
         cx.orders.close();
+    }
+
+    fn settings(state: &State) -> [bool; 5] {
+        let settings = &state.settings;
+        [state.starts == Some(true), settings.instead, settings.wallpaper, settings.windows_colours, false]
     }
 
     fn step(&mut self, back: bool, cx: &mut Cx) {
@@ -135,13 +148,7 @@ impl Panel for Welcome {
         self.arrange(parts::inner(Rect { x: 0.0, y: 0.0, ..area }), story, rows);
         if !self.placed {
             // The installer may have asked already.
-            self.before = [
-                state.starts == Some(true),
-                state.settings.instead,
-                state.settings.wallpaper,
-                state.settings.windows_colours,
-                false,
-            ];
+            self.before = Self::settings(state);
             (self.on, self.placed) = (self.before, true);
         }
         area

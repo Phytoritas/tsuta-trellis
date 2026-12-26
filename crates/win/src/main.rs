@@ -30,7 +30,8 @@ fn main() -> ExitCode {
         let Ok(Some(_only)) = Only::claim(&home) else { return ExitCode::from(2) };
         let wall = forget_wallpaper(&home, has("--trial"));
         let colours = forget_colours(&home, has("--trial"));
-        let forgotten = Startup::of_this(PROGRAM).is_none_or(|startup| startup.forget().is_ok()) && wall && colours;
+        let taskbar = has("--trial") || tsuta_shell::bars::give_back_taskbar(&home);
+        let forgotten = Startup::of_this(PROGRAM).is_none_or(|startup| startup.forget().is_ok()) && wall && colours && taskbar;
         return if forgotten { ExitCode::SUCCESS } else { ExitCode::from(1) };
     }
     if has("--quit") {

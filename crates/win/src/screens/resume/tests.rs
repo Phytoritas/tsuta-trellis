@@ -235,6 +235,40 @@ fn work(lane: usize, from: f32, to: f32, name: &str) -> Work {
 }
 
 #[test]
+fn a_screen_comes_over_to_another_monitor_with_what_was_written() {
+    let mut walk = Walk::usual(Part::Desks);
+    let first = walk.program.sites[0];
+    let second = Site { room: Room { monitor: 2, ..first.room }, ..first };
+    walk.program.set_sites(vec![first, second]);
+    walk.program.command(Command::Open(Screen::Sheet, Part::Notes));
+    walk.wait(400);
+    let sheet = |walk: &Walk| {
+        let pane = walk.program.screen(Screen::Sheet).filter(|pane| pane.is_open())?;
+        Some((pane.number, pane.shown.room.monitor))
+    };
+    let (number, monitor) = sheet(&walk).unwrap();
+    assert_eq!(monitor, 1);
+    let edit = {
+        let shown = &walk.program.screen(Screen::Sheet).unwrap().shown;
+        let names = shown.panel.names(&shown.view(&walk.program.state));
+        names.iter().find(|named| named.name == "고치기").unwrap().area.center()
+    };
+    walk.program.pointer(number, Pointer::Down(edit, Button::Left, 1), PLAIN);
+    walk.program.pointer(number, Pointer::Up(edit, Button::Left), PLAIN);
+    assert!(walk.program.write(number, |shown, state, canvas| shown.letters(state, canvas, "덩굴")));
+    walk.asked.borrow_mut().clear();
+
+    walk.program.home = 1;
+    walk.program.command(crate::bar::start());
+    walk.settle();
+    assert_eq!(sheet(&walk).unwrap().1, 2);
+    let kept = |command: &Command| matches!(command, Command::ChangeTask { text, .. } if text.contains("덩굴"));
+    assert_eq!(walk.asked().iter().filter(|command| kept(command)).count(), 1);
+    walk.program.command(crate::bar::start());
+    assert!(sheet(&walk).is_none());
+}
+
+#[test]
 fn only_ticked_windows_are_laid_out() {
     let mut walk = Walk::usual(Part::Desks);
     let desk = walk.program.state.desks[0].clone();

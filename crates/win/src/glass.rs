@@ -17,7 +17,7 @@ use tsuta_ui::layers::Stage;
 use tsuta_ui::outline::Corner;
 use tsuta_ui::theme::Desk;
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint, ScreenToClient};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification};
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MK_MBUTTON, MK_RBUTTON};
@@ -680,12 +680,27 @@ impl Frames for Glass {
         }
     }
 
+    fn stop_ime(&self, frame: &Frame) {
+        unsafe {
+            let input = ImmGetContext(frame.window);
+            let _ = ImmNotifyIME(input, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+            let _ = ImmReleaseContext(frame.window, input);
+        }
+    }
+
+    fn pointed(&self) -> Option<isize> {
+        let mut at = POINT::default();
+        unsafe { GetCursorPos(&mut at) }.ok()?;
+        Some(unsafe { MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST) }.0 as isize)
+    }
+
     fn work(&mut self, pane: u64, job: Job) {
         self.send(move || Some(Made::Done(pane, job())));
     }
 
     fn paste(&mut self, pane: u64) {
-        self.send(move || clipboard_text().ok().flatten().map(|text| Made::Pasted(pane, text)));
+        // Without a text there is an answer, too. The panel counts them.
+        self.send(move || Some(Made::Pasted(pane, clipboard_text().ok().flatten().unwrap_or_default())));
     }
 }
 

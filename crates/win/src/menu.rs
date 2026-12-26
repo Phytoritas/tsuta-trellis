@@ -72,7 +72,8 @@ impl Popup {
             }
             let row = Rect::new(pane.x + EDGE, y, pane.w - EDGE * 2.0, ROW);
             y += ROW;
-            (y <= pane.bottom() - EDGE + 0.1).then_some((index, row))
+            // The window ends on a whole pixel, up to half a pixel before the last row.
+            (y <= pane.bottom() - EDGE + 0.6).then_some((index, row))
         })
     }
 

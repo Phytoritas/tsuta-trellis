@@ -86,4 +86,6 @@ pub trait Engine {
 
     /// The last moment before the end. Writes what has to be kept.
     fn finish(&mut self, _state: &State) {}
+    /// The user signs out or Windows shuts down, and finish comes next.
+    fn session_ends(&mut self, _state: &State) {}
 }

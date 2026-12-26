@@ -205,7 +205,7 @@ fn change(registry: &mut impl Registry, file: &Path, theme: Option<Theme>) -> Re
     let mut record: Record = if file.try_exists()? { serde_json::from_slice(&fs::read(file)?)? } else { Record::new() };
     let Some(theme) = theme else {
         if !record.is_empty() {
-            restore(registry, file, &record)?;
+            restore(registry, file, &mut record)?;
         }
         return Ok(());
     };
@@ -257,10 +257,21 @@ fn change(registry: &mut impl Registry, file: &Path, theme: Option<Theme>) -> Re
     Ok(())
 }
 
-fn restore(registry: &mut impl Registry, file: &Path, record: &Record) -> Result<()> {
+fn restore(registry: &mut impl Registry, file: &Path, record: &mut Record) -> Result<()> {
     let mut failed = None;
     let mut changed = false;
-    for (&field, entry) in record {
+    // The program can end between two writes here. The next start then finds either value and knows both as its own.
+    for (&field, entry) in &mut *record {
+        if let Ok(current) = registry.read(field)
+            && entry.ours(&current)
+        {
+            entry.previous = current;
+            entry.last = entry.original.clone();
+            entry.changing = true;
+        }
+    }
+    save(file, record)?;
+    for (&field, entry) in &*record {
         let result = registry.read(field).and_then(|current| {
             if entry.ours(&current) && current != entry.original {
                 registry.write(field, &entry.original)?;
@@ -272,14 +283,15 @@ fn restore(registry: &mut impl Registry, file: &Path, record: &Record) -> Result
             failed = Some(error);
         }
     }
+    // Windows may need seconds to tell everybody. The record has to be gone before that.
+    let done = match failed {
+        Some(error) => Err(error),
+        None => fs::remove_file(file).map_err(Into::into),
+    };
     if changed {
         registry.announce();
     }
-    if let Some(error) = failed {
-        return Err(error);
-    }
-    fs::remove_file(file)?;
-    Ok(())
+    done
 }
 
 pub(super) fn sync(home: &Path, theme: Option<Theme>) -> Result<()> {

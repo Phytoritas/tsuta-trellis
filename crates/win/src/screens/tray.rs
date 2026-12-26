@@ -287,10 +287,13 @@ impl Panel for Tray {
             Key::Right => spot.pin = true,
             Key::Left => spot.pin = false,
             Key::Tab => {
-                if self.hot.is_some() && spot.pin != mods.shift {
+                // A row without a pin is one stop.
+                let last = if mods.shift { !spot.pin } else { spot.pin || self.rows[spot.row].pin().is_none() };
+                let moves = self.hot.is_some() && last;
+                if moves {
                     spot.row = if mods.shift { (spot.row + count - 1) % count } else { (spot.row + 1) % count };
                 }
-                spot.pin = self.hot.is_some() && !spot.pin;
+                spot.pin = if moves { mods.shift } else { self.hot.is_some() && !spot.pin };
             }
             Key::Enter | Key::Space => self.choose(spot, Button::Left, cx),
             _ => return false,

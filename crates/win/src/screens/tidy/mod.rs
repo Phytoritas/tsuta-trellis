@@ -13,6 +13,7 @@ mod small;
 mod switch;
 
 pub use landing::Landing;
+pub use plan::pane;
 
 use crate::panel::*;
 use crate::parts;

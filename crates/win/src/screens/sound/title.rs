@@ -50,7 +50,7 @@ impl Title {
         };
         put(&title, at.x - ROOM, at.y - LINE - GAP - high - ROOM);
         let words = line(cx.state, begun);
-        let long = whole((map.pane.x - at.x - 24.0).max(200.0), scale);
+        let long = whole(map.line_width(&scene.places(), LINE), scale);
         let line = stage.painted(cx.canvas, long, whole(LINE, scale), |canvas| write(canvas, &words, long));
         put(&line, at.x, at.y - LINE);
         let end = at.x + cx.canvas.width(scene.title(), letters(size)).min(width);

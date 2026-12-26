@@ -101,25 +101,26 @@ fn match_buttons(buttons: &mut [(&mut TrayIcon, Rect)], mut entries: Vec<Saved>)
     }
     // Explorer can put a returning program in a different place. Pick out the
     // unique names first. Status text may have been appended to the tooltip.
-    for i in (0..entries.len()).rev() {
-        let saved = &entries[i];
-        if saved.tip.is_empty()
-            || !entries
-                .iter()
-                .enumerate()
-                .all(|(other, s)| other == i || s.tip != saved.tip)
-        {
-            continue;
-        }
-        let mut matching = buttons.iter_mut().filter(|(icon, _)| {
-            icon.key.is_none()
-                && icon.promoted == saved.promoted
-                && icon.name.starts_with(&saved.tip)
-        });
-        if let Some((icon, _)) = matching.next()
-            && matching.next().is_none()
-        {
-            entries.remove(i).give(icon);
+    // The whole name counts before a beginning, or "App" would take the button of "App Beta".
+    for whole in [true, false] {
+        for i in (0..entries.len()).rev() {
+            let fits = |saved: &Saved, icon: &TrayIcon| {
+                icon.key.is_none()
+                    && icon.promoted == saved.promoted
+                    && !saved.tip.is_empty()
+                    && if whole {
+                        icon.name == saved.tip
+                    } else {
+                        icon.name.starts_with(&saved.tip)
+                    }
+            };
+            let mut matching = (0..buttons.len()).filter(|at| fits(&entries[i], buttons[*at].0));
+            if let Some(at) = matching.next()
+                && matching.next().is_none()
+                && entries.iter().filter(|s| fits(s, buttons[at].0)).count() == 1
+            {
+                entries.remove(i).give(buttons[at].0);
+            }
         }
     }
     // The folded island and UIOrderList use the same order. A partial
@@ -308,6 +309,14 @@ mod tests {
 
     #[test]
     fn a_partial_provider_does_not_shift_the_remaining_pins() {
+        let mut beta = [button("App Beta")];
+        let mut one: Vec<_> = beta
+            .iter_mut()
+            .map(|icon| (icon, Rect::default()))
+            .collect();
+        match_buttons(&mut one, vec![folded(1, "App Beta"), folded(2, "App")]);
+        assert_eq!(beta[0].key.as_deref(), Some("1"));
+
         let mut icons = [button("A"), button("B")];
         let mut buttons: Vec<_> = icons
             .iter_mut()

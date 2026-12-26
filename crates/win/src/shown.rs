@@ -4,11 +4,12 @@
 use crate::panel::*;
 use crate::screens::Screen;
 use crate::state::{Part, State};
+use std::collections::VecDeque;
 use tsuta_shell::WindowId;
 use tsuta_ui::canvas::Canvas;
 use tsuta_ui::geometry::{Point, Rect};
 use tsuta_ui::layers::{self, Stage};
-use tsuta_ui::text_field::Step;
+use tsuta_ui::text_field::{Step, TextField};
 
 pub struct Shown {
     /// None for a bar.
@@ -29,7 +30,16 @@ pub struct Shown {
     pub dark: bool,
     /// The pointer went down in the text field and selects.
     selecting: bool,
+    /// The field the input method writes in.
+    composing: Option<Place>,
+    /// It was told to stop there.
+    stopping: bool,
+    /// The fields that asked for the text of the clipboard, in their order.
+    pasting: VecDeque<Place>,
 }
+
+/// Tells the fields of one panel apart. Never read through.
+type Place = *const TextField;
 
 /// What a key means beyond the panel.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,7 +57,38 @@ impl Shown {
     pub fn new(screen: Option<Screen>, panel: Box<dyn Panel>, stage: Stage, room: Room, scale: f32, part: Part) -> Shown {
         stage.set_scale(scale);
         let (area, window, orders) = (Rect::default(), WindowId::default(), Orders::default());
-        Shown { screen, panel, stage, room, area, scale, part, window, orders, cursor: None, dark: false, selecting: false }
+        Shown {
+            screen,
+            panel,
+            stage,
+            room,
+            area,
+            scale,
+            part,
+            window,
+            orders,
+            cursor: None,
+            dark: false,
+            selecting: false,
+            composing: None,
+            stopping: false,
+            pasting: VecDeque::new(),
+        }
+    }
+
+    fn writes_in(&mut self) -> Option<Place> {
+        self.panel.field().map(|field| std::ptr::from_ref(field))
+    }
+
+    /// Whether the panel went on to another field or changed the text in the middle of a syllable.
+    fn is_late(&mut self) -> bool {
+        let Some(place) = self.composing else { return false };
+        self.panel.field().is_none_or(|field| !std::ptr::eq(place, field) || field.composing().is_none())
+    }
+
+    /// True once when the input method has to stop.
+    pub fn stops_ime(&mut self) -> bool {
+        self.is_late() && !std::mem::replace(&mut self.stopping, true)
     }
 
     /// The window, beginning at 0, 0.
@@ -155,7 +196,10 @@ impl Shown {
             Key::Letter(letter) if mods.ctrl && !mods.alt => match letter {
                 'A' => field.select_all(),
                 'Z' => field.undo(),
-                'V' => return Pressed::Paste,
+                'V' => {
+                    self.pasting.push_back(std::ptr::from_ref(field));
+                    return Pressed::Paste;
+                }
                 'C' | 'X' => {
                     if field.selected().is_empty() {
                         return Pressed::Done;
@@ -180,15 +224,50 @@ impl Shown {
         self.write(state, canvas, |field| field.insert(&clean), !clean.is_empty())
     }
 
+    /// The text of the clipboard, for the field that asked for it.
+    pub fn paste(&mut self, state: &State, canvas: &mut Canvas, letters: &str) -> bool {
+        let asked = self.pasting.pop_front();
+        asked.is_some() && asked == self.writes_in() && self.letters(state, canvas, letters)
+    }
+
     /// The syllable the input method is working on. Empty when it was called off.
     pub fn compose(&mut self, state: &State, canvas: &mut Canvas, letters: &str) -> bool {
+        let (late, new) = (self.is_late(), self.composing.is_none());
+        if letters.is_empty() {
+            (self.composing, self.stopping) = (None, false);
+        }
+        if late {
+            return false;
+        }
+        if !letters.is_empty() {
+            self.composing = self.writes_in();
+        }
         let known = self.panel.field().is_some_and(|field| field.composing().is_some());
-        self.write(state, canvas, |field| field.compose(letters), known || !letters.is_empty())
+        let compose = |field: &mut TextField| {
+            if new {
+                // An earlier syllable was left here unfinished.
+                field.settle();
+            }
+            field.compose(letters);
+        };
+        self.write(state, canvas, compose, known || !letters.is_empty())
     }
 
     /// The input method finished these.
     pub fn commit(&mut self, state: &State, canvas: &mut Canvas, letters: &str) -> bool {
-        self.write(state, canvas, |field| field.commit(letters), true)
+        let (late, new) = (self.is_late(), self.composing.is_none());
+        // The next syllable can begin with the same message.
+        (self.composing, self.stopping) = (None, false);
+        if late {
+            return false;
+        }
+        let commit = |field: &mut TextField| {
+            if new {
+                field.settle();
+            }
+            field.commit(letters);
+        };
+        self.write(state, canvas, commit, true)
     }
 
     fn write(
@@ -222,7 +301,6 @@ mod tests {
     use super::*;
     use crate::state::Command;
     use tsuta_ui::graphics::Device;
-    use tsuta_ui::text_field::TextField;
 
     struct Line(TextField);
 
@@ -267,5 +345,72 @@ mod tests {
         assert_eq!(shown.key(&state, &mut canvas, Key::Enter, plain), Pressed::Done);
         assert_eq!(shown.orders.commands.len(), 1);
         assert_eq!(shown.key(&state, &mut canvas, Key::Escape, plain), Pressed::Leave);
+    }
+
+    struct Two([TextField; 2], usize);
+
+    impl Panel for Two {
+        fn place(&mut self, _: &Room, _: &State, _: &mut Canvas) -> Rect {
+            Rect::new(0.0, 0.0, 200.0, 40.0)
+        }
+
+        fn paint(&mut self, _: &mut Canvas, _: Rect, _: &View) {}
+
+        fn key(&mut self, key: Key, _: Mods, _: &mut Cx) -> bool {
+            match key {
+                Key::Tab => self.1 = 1 - self.1,
+                Key::Escape => self.0[self.1] = TextField::default(),
+                _ => return false,
+            }
+            true
+        }
+
+        fn field(&mut self) -> Option<&mut TextField> {
+            Some(&mut self.0[self.1])
+        }
+    }
+
+    #[test]
+    fn a_late_syllable_and_a_late_paste_stay_out_of_the_next_field() {
+        let state = crate::demo::state(false);
+        let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
+        let stage = Stage::without_window(&canvas.device, 1.0);
+        let panel = Box::new(Two(Default::default(), 0));
+        let mut shown = Shown::new(None, panel, stage, Room::default(), 1.0, Part::Usual);
+        let (plain, ctrl) = (Mods::default(), Mods { ctrl: true, ..Mods::default() });
+        let text = |shown: &mut Shown| shown.panel.field().unwrap().text().to_owned();
+
+        shown.compose(&state, &mut canvas, "시");
+        assert!(!shown.stops_ime());
+        shown.key(&state, &mut canvas, Key::Tab, plain);
+        assert!(shown.stops_ime() && !shown.stops_ime());
+        assert!(!shown.commit(&state, &mut canvas, "시"));
+        assert!(!shown.compose(&state, &mut canvas, ""));
+        assert_eq!(text(&mut shown), "");
+        // What comes next belongs here, also when both parts come at once.
+        shown.compose(&state, &mut canvas, "가");
+        shown.commit(&state, &mut canvas, "가");
+        shown.compose(&state, &mut canvas, "나");
+        shown.commit(&state, &mut canvas, "나");
+        assert_eq!(text(&mut shown), "가나");
+        // The first field kept its syllable, and the next one goes behind it.
+        shown.key(&state, &mut canvas, Key::Tab, plain);
+        shown.compose(&state, &mut canvas, "금");
+        shown.commit(&state, &mut canvas, "금");
+        assert_eq!(text(&mut shown), "시금");
+
+        shown.compose(&state, &mut canvas, "치");
+        shown.key(&state, &mut canvas, Key::Escape, plain);
+        assert!(shown.stops_ime());
+        shown.commit(&state, &mut canvas, "치");
+        assert_eq!(text(&mut shown), "");
+
+        assert_eq!(shown.key(&state, &mut canvas, Key::Letter('V'), ctrl), Pressed::Paste);
+        shown.key(&state, &mut canvas, Key::Tab, plain);
+        assert_eq!(shown.key(&state, &mut canvas, Key::Letter('V'), ctrl), Pressed::Paste);
+        assert!(!shown.paste(&state, &mut canvas, "잎"));
+        assert!(shown.paste(&state, &mut canvas, "잎"));
+        assert!(!shown.paste(&state, &mut canvas, "잎"));
+        assert_eq!(text(&mut shown), "가나잎");
     }
 }

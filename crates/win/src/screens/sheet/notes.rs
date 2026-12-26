@@ -156,6 +156,32 @@ impl Sheet {
         self.drop_lines();
     }
 
+    /// Before what is being written makes place for something else.
+    pub(super) fn keep_note(&mut self, cx: &mut Cx) {
+        if self.editing && self.section == Section::Notes && self.memos() {
+            self.keep_memo(cx);
+            self.drop_lines();
+        }
+        self.keep_todo(cx);
+    }
+
+    /// Returns false when nothing was written.
+    fn keep_memo(&mut self, cx: &mut Cx) -> bool {
+        let title = self.title.text().trim().to_owned();
+        let text = self.memo.text().to_owned();
+        if title.is_empty() && text.trim().is_empty() {
+            return false;
+        }
+        if self.creating_memo {
+            cx.send(Command::AddMemo { title, text });
+        } else if let Some(id) = self.loaded
+            && cx.view.state.notes.memos.iter().any(|memo| memo.id == id && (&memo.title, &memo.text) != (&title, &text))
+        {
+            cx.send(Command::ChangeMemo { id, title, text });
+        }
+        true
+    }
+
     fn change_task(&self, cx: &mut Cx, date: Option<Date>, minute: Option<u16>) {
         let Some(id) = self.loaded else { return };
         let text = self.todo.text().trim();
@@ -183,17 +209,12 @@ impl Sheet {
 
     pub(super) fn save_note(&mut self, cx: &mut Cx) {
         if self.memos() {
-            let title = self.title.text().trim().to_owned();
-            let text = self.memo.text().to_owned();
-            if title.is_empty() && text.trim().is_empty() {
-                self.misread = true;
-                return self.write_in(Line::Title, cx);
-            }
             if self.creating_memo {
                 self.want_new(&cx.view);
-                cx.send(Command::AddMemo { title, text });
-            } else if let Some(id) = self.loaded {
-                cx.send(Command::ChangeMemo { id, title, text });
+            }
+            if !self.keep_memo(cx) {
+                self.misread = true;
+                return self.write_in(Line::Title, cx);
             }
         } else {
             let time = if self.todo.text().trim().is_empty() { Err(Line::Todo) } else { self.task_time() };

@@ -110,14 +110,14 @@ impl Before {
         let now = monitors();
         let changed = self.monitor.as_ref().and_then(|saved| {
             let target = crate::monitors::same_monitor(&now, saved)?;
-            (target.work != saved.work).then_some((saved.work, target.work))
+            (target.work != saved.work).then_some((saved, target))
         });
         let state = SHOW_WINDOW_CMD(self.placement.showCmd as _);
         if state != SW_SHOWNORMAL {
             let mut placement = self.placement;
             if let Some((from, to)) = changed {
-                let normal = Rect::from(placement.rcNormalPosition);
-                placement.rcNormalPosition = normal.carried(&from, &to).into();
+                placement.rcNormalPosition =
+                    carried_normal(placement.rcNormalPosition.into(), from, to).into();
             }
             placement.flags |= WPF_ASYNCWINDOWPLACEMENT;
             if state == SW_SHOWMINIMIZED {
@@ -125,13 +125,30 @@ impl Before {
             }
             return unsafe { SetWindowPlacement(window, &placement) };
         }
-        let wanted = changed.map_or(self.whole, |(from, to)| self.whole.carried(&from, &to));
+        let wanted = changed.map_or(self.whole, |(from, to)| {
+            self.whole.carried(&from.work, &to.work)
+        });
         unsafe { move_to(window, wanted)? };
         settle(window, |now| {
             (now != self.dpi || whole(window) != Some(wanted)).then_some(wanted)
         });
         Ok(())
     }
+}
+
+/// Windows counts the normal place of a window from the corner of the free area.
+fn carried_normal(normal: Rect, from: &Monitor, to: &Monitor) -> Rect {
+    let edge = |monitor: &Monitor| {
+        (
+            monitor.work.left - monitor.area.left,
+            monitor.work.top - monitor.area.top,
+        )
+    };
+    let (before, after) = (edge(from), edge(to));
+    normal
+        .moved(before.0, before.1)
+        .carried(&from.work, &to.work)
+        .moved(-after.0, -after.1)
 }
 
 /// Puts the visible frame of a window exactly here. A window that cannot change its size stands in the middle

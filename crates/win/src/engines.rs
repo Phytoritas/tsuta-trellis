@@ -1505,15 +1505,24 @@ impl Engine for Engines {
         std::mem::take(&mut self.bars)
     }
 
+    fn session_ends(&mut self, state: &State) {
+        // The next session begins with the bar again. Giving the colours back in between would only flash.
+        self.colours.stay = state.starts == Some(true);
+    }
+
     fn finish(&mut self, _: &State) {
         self.kept.finish();
-        self.end_colours();
-        if self.wall_busy || self.colours.busy() {
+        let colours = self.end_colours();
+        if self.wall_busy {
             let (done, wait) = channel();
             self.run(move || {
                 let _ = done.send(());
             });
             let _ = wait.recv_timeout(Duration::from_secs(3));
+        }
+        // Every open window hears about its new colours, and some take their time.
+        if let Some(colours) = colours {
+            let _ = colours.recv_timeout(Duration::from_secs(8));
         }
     }
 }
@@ -1855,7 +1864,7 @@ mod tests {
         let reply = engines.carry_out(&mut state, Command::WindowsColours(true));
         assert!(matches!(&reply.commands[..], [Command::Say(_)]));
         assert!(!state.settings.windows_colours);
-        assert!(!engines.colours.busy());
+        assert!(engines.end_colours().is_none());
         drop(engines);
         std::fs::remove_dir_all(home).unwrap();
     }
