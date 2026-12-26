@@ -33,6 +33,7 @@ pub struct Pane {
     message: Option<(Service, &'static str)>,
     confirm: Option<Act>,
     focus: Option<Act>,
+    by_keys: bool,
     hover: Option<Act>,
     down: Option<Act>,
     scroll: f32,
@@ -268,6 +269,7 @@ impl Panel for Pane {
             Pointer::Down(_, Button::Left, _) => {
                 self.down = hit.clone();
                 self.focus = hit;
+                self.by_keys = false;
                 cx.orders.repaint();
             }
             Pointer::Up(_, Button::Left) => {
@@ -309,6 +311,7 @@ impl Panel for Pane {
                 _ => return false,
             }
         }
+        self.by_keys = true;
         let mut order: Vec<_> = self.layout.rows.iter().filter_map(|r| r.act.clone()).collect();
         order.push(Act::Close);
         let index = order.iter().position(|a| Some(a) == self.focus.as_ref());

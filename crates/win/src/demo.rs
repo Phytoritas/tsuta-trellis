@@ -178,7 +178,7 @@ fn alerts(state: &mut State) {
 /// The state of the picture that shows this screen. The dark ones are in the evening.
 pub fn state_of(screen: Option<Screen>, part: Part, dark: bool) -> State {
     let mut state = state(dark);
-    if screen == Some(Screen::Connections) {
+    if matches!(screen, Some(Screen::Connections | Screen::Alerts)) {
         connections(&mut state, "usual");
     }
     match (screen, part) {

@@ -32,6 +32,8 @@ pub struct Connections {
     layout: Layout,
     expanded: Option<Target>,
     focus: Option<Act>,
+    /// The outline helps those who use the keys and is in the way of others.
+    by_keys: bool,
     pressed: Option<Act>,
     monitors: bool,
     profiles: bool,
@@ -373,6 +375,7 @@ impl Panel for Connections {
         self.reveal_for = None;
         self.bluetooth = cx.part == Part::Bluetooth;
         self.focus = self.bluetooth.then_some(Act::Bluetooth);
+        self.by_keys = false;
         if !self.begun || cx.stage.all.opacity(cx.now) < 0.001 {
             cx.stage.all.move_to(self.offset(cx), Motion::AT_ONCE);
             cx.stage.all.fade_to(0., Motion::AT_ONCE);
@@ -467,6 +470,7 @@ impl Panel for Connections {
                 self.dragged = None;
                 self.pressed = hit.clone();
                 self.focus = hit;
+                self.by_keys = false;
                 self.drag(at, cx);
                 cx.orders.repaint();
             }
@@ -487,6 +491,7 @@ impl Panel for Connections {
     }
     fn key(&mut self, key: Key, m: Mods, cx: &mut Cx) -> bool {
         if self.adjust(key, cx) {
+            self.by_keys = true;
             return true;
         }
         if self.focus == Some(Act::Field) {
@@ -503,6 +508,7 @@ impl Panel for Connections {
                 _ => return false,
             }
         }
+        self.by_keys = true;
         let mut order: Vec<_> = self.layout.items.iter().filter_map(|i| i.a.clone()).collect();
         order.extend(self.foot().map(|(act, _, _, _)| act));
         order.push(Act::Close);

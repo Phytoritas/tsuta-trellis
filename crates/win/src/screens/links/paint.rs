@@ -194,7 +194,7 @@ impl Connections {
                         parts::sign(c, Icon::Eye, r.centered(18., 18.), d.ink);
                     }
                 }
-                if focus {
+                if focus && (self.by_keys || matches!(item.face, Face::Field)) {
                     c.outline(r.inset(1., 2.), BUTTON_RADIUS, 1.4, d.accent);
                 }
             }
@@ -208,7 +208,7 @@ impl Connections {
     fn touch(&self, c: &Canvas, v: &View, a: &Act, r: Rect) {
         let over = self.hover.as_ref() == Some(a);
         parts::touch(c, r, 7., over, over && self.pressed.as_ref() == Some(a), v);
-        if self.focus.as_ref() == Some(a) {
+        if self.by_keys && self.focus.as_ref() == Some(a) {
             c.outline(r, 7., 1.4, v.desk.accent);
         }
     }

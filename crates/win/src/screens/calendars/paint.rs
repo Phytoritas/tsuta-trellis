@@ -12,7 +12,7 @@ impl Pane {
         let close = self.close_button();
         parts::touch(canvas, close, 7., self.hover == Some(Act::Close), self.down == Some(Act::Close), view);
         parts::sign(canvas, Icon::Close, close.centered(14., 14.), d.ink_soft);
-        if self.focus == Some(Act::Close) {
+        if self.by_keys && self.focus == Some(Act::Close) {
             canvas.outline(close, 7., 1.4, d.accent);
         }
         canvas.fill(Rect::new(head.x, body.y - 1., head.w, 1.), d.line);
@@ -114,7 +114,7 @@ impl Pane {
                         }
                     }
                 }
-                if focus {
+                if focus && (self.by_keys || matches!(row.act, Some(Act::Field(..)))) {
                     c.outline(r.inset(0.5, 1.), BUTTON_RADIUS, 1.4, d.accent);
                 }
             }

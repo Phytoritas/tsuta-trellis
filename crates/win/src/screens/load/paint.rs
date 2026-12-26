@@ -15,7 +15,7 @@ impl Pane {
     fn touch(&self, c: &Canvas, v: &View, a: &Act, r: Rect) {
         let over = self.hover.as_ref() == Some(a);
         parts::touch(c, r, ROW_RADIUS, over, over && self.pressed.as_ref() == Some(a), v);
-        if self.focus.as_ref() == Some(a) {
+        if self.by_keys && self.focus.as_ref() == Some(a) {
             c.outline(r.inset(0.8, 0.8), ROW_RADIUS, 1.2, v.desk.accent);
         }
     }

@@ -34,6 +34,7 @@ pub struct Pane {
     expanded: Option<Expanded>,
     confirm: Option<Vec<Id>>,
     focus: Option<Act>,
+    by_keys: bool,
     hover: Option<Act>,
     pressed: Option<Act>,
     scroll: f32,
@@ -368,6 +369,7 @@ impl Panel for Pane {
             Pointer::Down(_, Button::Left, count) => {
                 self.pressed = hit.clone().filter(|a| count == 1 || !matches!(a, Act::Confirm(_)));
                 self.focus = hit;
+                self.by_keys = false;
                 cx.orders.repaint();
             }
             Pointer::Up(_, Button::Left) => {
@@ -386,6 +388,7 @@ impl Panel for Pane {
             self.activate(Act::Cancel, cx);
             return true;
         }
+        self.by_keys = true;
         let mut order = vec![Act::Tab(Page::Running), Act::Tab(Page::Startup)];
         if self.page == Page::Running {
             order.extend(Metric::ALL.map(Act::Column));
