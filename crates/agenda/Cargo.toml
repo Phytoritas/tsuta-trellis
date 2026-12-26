@@ -1,0 +1,22 @@
+[package]
+name = "tsuta-agenda"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Calendars of Google and KakaoTalk for Tsuta Win"
+
+[dependencies]
+tsuta-index = { path = "../index" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinHttp",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Time",
+    "Win32_System_WindowsProgramming",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

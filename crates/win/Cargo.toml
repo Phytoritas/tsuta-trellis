@@ -13,6 +13,7 @@ name = "tsuta_win"
 trellis-words = { path = "../words" }
 trellis-files = { path = "../files", default-features = false }
 trellis-actions = { path = "../actions" }
+tsuta-agenda = { path = "../agenda" }
 tsuta-audio = { path = "../audio" }
 tsuta-index = { path = "../index" }
 tsuta-shell = { path = "../shell" }
