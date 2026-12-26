@@ -1,6 +1,6 @@
 //! The picture of plain folders. Windows reads it only from a key of the administrators, for every program and every
-//! user. With one consent the key gets paths to three files, and from then on a colour or the original picture is only a
-//! new content of these files.
+//! user. With one consent the key gets the path of a file, and from then on a colour or the original picture is only a
+//! new content of this file.
 
 use super::super::personal::Result;
 use serde::{Deserialize, Serialize};
@@ -21,10 +21,10 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::{RT_GROUP_ICON, RT_ICON, SW_HIDE};
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
-/// The numbers of the stock icons of the shell for a folder, an open one and the two halves around previews.
-const NAMES: [(&str, usize); 4] = [("3", 0), ("4", 0), ("75", 1), ("76", 2)];
-/// The files and where Windows itself has these pictures in imageres.dll.
-const FILES: [(&str, u16); 3] = [("folder.ico", 3), ("folder-back.ico", 5), ("folder-front.ico", 6)];
+/// The numbers of the stock icons of the shell for a folder and an open one.
+const NAMES: [&str; 2] = ["3", "4"];
+/// Where Windows itself has the picture in imageres.dll.
+const ORIGINAL: u16 = 3;
 /// What the program is called with when Windows has asked an administrator.
 pub const SET_UP: &str = "--folder-icons";
 pub const REMOVE: &str = "--forget-folder-icons";
@@ -36,11 +36,11 @@ pub(super) struct Common {
     /// 32-bit programs have a key of their own.
     views: &'static [REG_SAM_FLAGS],
     folder: PathBuf,
-    /// Who makes and removes the files, as in the rights of Windows.
+    /// Who makes and removes the file, as in the rights of Windows.
     masters: String,
 }
 
-/// What was there before, for each view and value, and who may change the files.
+/// What was there before, for each view and value, and who may change the file.
 #[derive(Default, Serialize, Deserialize)]
 struct Record {
     before: Vec<Before>,
@@ -71,26 +71,28 @@ impl Common {
         })
     }
 
-    fn file(&self, index: usize) -> PathBuf {
-        self.folder.join(FILES[index].0)
+    fn file(&self) -> PathBuf {
+        self.folder.join("folder.ico")
     }
 
-    fn wanted(&self, index: usize) -> (u32, Vec<u8>) {
-        let text = format!("{},0", self.file(index).display());
-        (REG_SZ.0, text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect())
+    /// The picture as Windows notes it.
+    pub fn icon(&self) -> String {
+        format!("{},0", self.file().display())
     }
 
-    /// Windows looks at our files, and we may change them.
+    fn wanted(&self) -> (u32, Vec<u8>) {
+        (REG_SZ.0, text(&self.icon()))
+    }
+
+    /// Windows looks at our file, and we may change it.
     pub fn ready(&self) -> bool {
-        self.installed() && (0..FILES.len()).all(|index| fs::OpenOptions::new().write(true).open(self.file(index)).is_ok())
+        self.installed() && fs::OpenOptions::new().write(true).open(self.file()).is_ok()
     }
 
     pub fn installed(&self) -> bool {
         self.views.iter().all(|&view| {
             Key::open(self.root, &self.icons, KEY_READ | view).is_ok_and(|key| {
-                key.is_some_and(|key| {
-                    NAMES.iter().all(|&(name, index)| key.read(name).is_ok_and(|value| value == Some(self.wanted(index))))
-                })
+                key.is_some_and(|key| NAMES.iter().all(|name| key.read(name).is_ok_and(|value| value == Some(self.wanted()))))
             })
         })
     }
@@ -101,7 +103,7 @@ impl Common {
         Ok(serde_json::from_slice(&bytes)?)
     }
 
-    /// Runs as administrator. The files show the pictures of Windows until the user chooses a colour.
+    /// Runs as administrator. The file shows the picture of Windows until the user chooses a colour.
     pub fn set_up(&self, user: &str) -> Result<()> {
         let mut record = self.record()?;
         if !record.users.iter().any(|known| known == user) {
@@ -109,10 +111,8 @@ impl Common {
         }
         fs::create_dir_all(&self.folder)?;
         protect(&self.folder, &self.masters, &record.users)?;
-        for (index, (_, id)) in FILES.into_iter().enumerate() {
-            if !self.file(index).try_exists()? {
-                fs::write(self.file(index), original(id)?)?;
-            }
+        if !self.file().try_exists()? {
+            fs::write(self.file(), original(ORIGINAL)?)?;
         }
         let known = record.before.len() == self.views.len();
         let keys = self.views.iter().map(|&view| Key::create(self.root, &self.icons, KEY_READ | KEY_WRITE | view));
@@ -120,15 +120,15 @@ impl Common {
         if !known {
             record.before.clear();
             for (key, made) in &keys {
-                let values = NAMES.iter().map(|&(name, _)| Ok((name.to_owned(), key.read(name)?)));
+                let values = NAMES.iter().map(|&name| Ok((name.to_owned(), key.read(name)?)));
                 record.before.push(Before { made: *made, values: values.collect::<Result<_>>()? });
             }
         }
         let own = Key::create(self.root, &self.own, KEY_READ | KEY_WRITE | self.views[0])?.0;
         own.write("before", &(REG_BINARY.0, serde_json::to_vec(&record)?))?;
         for (key, _) in &keys {
-            for (name, index) in NAMES {
-                key.write(name, &self.wanted(index))?;
+            for name in NAMES {
+                key.write(name, &self.wanted())?;
             }
         }
         Ok(())
@@ -139,9 +139,10 @@ impl Common {
         let record = self.record()?;
         for (&view, before) in self.views.iter().zip(&record.before) {
             let Some(key) = Key::open(self.root, &self.icons, KEY_READ | KEY_WRITE | view)? else { continue };
-            for (name, index) in NAMES {
-                if key.read(name)? == Some(self.wanted(index)) {
-                    match before.values.get(name).and_then(Option::as_ref) {
+            let ours = text(&format!("{}\\", self.folder.display()));
+            for (name, value) in &before.values {
+                if key.read(name)?.is_some_and(|(_, now)| now.starts_with(&ours[..ours.len() - 2])) {
+                    match value {
                         Some(value) => key.write(name, value)?,
                         None => key.remove(name)?,
                     }
@@ -153,9 +154,9 @@ impl Common {
                 unsafe { RegDeleteKeyExW(self.root, &HSTRING::from(&self.icons), view.0, None) }.ok()?;
             }
         }
-        for index in 0..FILES.len() {
-            if self.file(index).try_exists()? {
-                fs::remove_file(self.file(index))?;
+        for file in fs::read_dir(&self.folder).into_iter().flatten().flatten() {
+            if file.path().extension().is_some_and(|kind| kind == "ico") {
+                fs::remove_file(file.path())?;
             }
         }
         // Only when they are empty.
@@ -169,24 +170,22 @@ impl Common {
         Ok(())
     }
 
-    /// Fills the files with a colour, or with the pictures of Windows. Tells whether anything changed.
+    /// Fills the file with a colour, or with the picture of Windows. Tells whether anything changed.
     pub fn paint(&self, tone: Option<Tone>) -> Result<bool> {
-        let mut changed = false;
-        for (index, (_, id)) in FILES.into_iter().enumerate() {
-            let picture = match tone {
-                Some(tone) => {
-                    let part = [Emblem::Folder, Emblem::FolderBack, Emblem::FolderFront][index];
-                    ico::folder(part(tone), None)?
-                }
-                None => original(id)?,
-            };
-            changed |= replace(&self.file(index), &picture)?;
-        }
-        Ok(changed)
+        let picture = match tone {
+            Some(tone) => ico::folder(Emblem::Folder(tone), None)?,
+            None => original(ORIGINAL)?,
+        };
+        replace(&self.file(), &picture)
     }
 }
 
-/// The user may write into the files but not make new ones beside them.
+/// As the registry keeps it.
+pub(super) fn text(text: &str) -> Vec<u8> {
+    text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect()
+}
+
+/// The user may write into the file but not make new ones beside it.
 fn replace(path: &Path, content: &[u8]) -> Result<bool> {
     let mut file = fs::OpenOptions::new().read(true).write(true).open(path)?;
     let mut before = Vec::new();
@@ -200,7 +199,7 @@ fn replace(path: &Path, content: &[u8]) -> Result<bool> {
     Ok(true)
 }
 
-/// Everybody reads, also packaged programs. The users who asked for it change the files and nothing else.
+/// Everybody reads, also packaged programs. The users who asked for it change the file and nothing else.
 fn protect(folder: &Path, masters: &str, users: &[String]) -> Result<()> {
     let mut rules = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{masters})(A;OICI;0x1200a9;;;BU)(A;OICI;0x1200a9;;;AC)");
     for user in users {
@@ -262,7 +261,7 @@ fn original(id: u16) -> Result<Vec<u8>> {
     Ok(file)
 }
 
-struct Key(HKEY);
+pub(super) struct Key(HKEY);
 
 impl Drop for Key {
     fn drop(&mut self) {
@@ -271,7 +270,7 @@ impl Drop for Key {
 }
 
 impl Key {
-    fn open(root: HKEY, path: &str, rights: REG_SAM_FLAGS) -> Result<Option<Key>> {
+    pub fn open(root: HKEY, path: &str, rights: REG_SAM_FLAGS) -> Result<Option<Key>> {
         let mut key = HKEY::default();
         match unsafe { RegOpenKeyExW(root, &HSTRING::from(path), None, rights, &mut key) } {
             ERROR_FILE_NOT_FOUND => Ok(None),
@@ -280,14 +279,14 @@ impl Key {
     }
 
     /// Tells as well whether it is new.
-    fn create(root: HKEY, path: &str, rights: REG_SAM_FLAGS) -> Result<(Key, bool)> {
+    pub fn create(root: HKEY, path: &str, rights: REG_SAM_FLAGS) -> Result<(Key, bool)> {
         let (mut key, mut how) = (HKEY::default(), REG_CREATE_KEY_DISPOSITION::default());
         let (path, usual) = (HSTRING::from(path), REG_OPTION_NON_VOLATILE);
         unsafe { RegCreateKeyExW(root, &path, None, None, usual, rights, None, &mut key, Some(&mut how)) }.ok()?;
         Ok((Key(key), how == REG_CREATED_NEW_KEY))
     }
 
-    fn read(&self, name: &str) -> Result<Option<(u32, Vec<u8>)>> {
+    pub fn read(&self, name: &str) -> Result<Option<(u32, Vec<u8>)>> {
         let (name, mut kind, mut size) = (HSTRING::from(name), REG_VALUE_TYPE::default(), 0);
         unsafe {
             match RegQueryValueExW(self.0, &name, None, Some(&mut kind), None, Some(&mut size)) {
@@ -301,7 +300,7 @@ impl Key {
         }
     }
 
-    fn write(&self, name: &str, (kind, bytes): &(u32, Vec<u8>)) -> Result<()> {
+    pub fn write(&self, name: &str, (kind, bytes): &(u32, Vec<u8>)) -> Result<()> {
         Ok(unsafe { RegSetValueExW(self.0, &HSTRING::from(name), None, REG_VALUE_TYPE(*kind), Some(bytes)) }.ok()?)
     }
 
@@ -309,7 +308,7 @@ impl Key {
         Ok(unsafe { RegDeleteValueW(self.0, &HSTRING::from(name)) }.ok()?)
     }
 
-    fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         let (mut keys, mut values) = (0, 0);
         let read = unsafe {
             RegQueryInfoKeyW(self.0, None, None, None, Some(&mut keys), None, None, Some(&mut values), None, None, None, None)
@@ -401,11 +400,11 @@ mod tests {
         assert!(!common.ready());
         common.set_up(&user().unwrap()).unwrap();
         assert!(common.ready());
-        assert_eq!(fs::read(common.file(0)).unwrap(), original(3).unwrap());
+        assert_eq!(fs::read(common.file()).unwrap(), original(ORIGINAL).unwrap());
         // A second consent neither loses the record nor the colour.
-        fs::write(common.file(0), b"colour").unwrap();
+        fs::write(common.file(), b"colour").unwrap();
         common.set_up(&user().unwrap()).unwrap();
-        assert_eq!(fs::read(common.file(0)).unwrap(), b"colour");
+        assert_eq!(fs::read(common.file()).unwrap(), b"colour");
         assert_eq!(common.record().unwrap().users.len(), 1);
         common.remove().unwrap();
         assert!(!common.installed() && !common.folder.exists());
@@ -438,10 +437,10 @@ mod tests {
         key.write("3", &theirs).unwrap();
         key.write("29", &theirs).unwrap();
         common.set_up(&user().unwrap()).unwrap();
-        assert_eq!(key.read("3").unwrap(), Some(common.wanted(0)));
+        assert_eq!(key.read("3").unwrap(), Some(common.wanted()));
         key.write("4", &theirs).unwrap();
         common.remove().unwrap();
-        for (name, value) in [("3", Some(&theirs)), ("4", Some(&theirs)), ("29", Some(&theirs)), ("75", None)] {
+        for (name, value) in [("3", Some(&theirs)), ("4", Some(&theirs)), ("29", Some(&theirs))] {
             assert_eq!(key.read(name).unwrap().as_ref(), value, "{name}");
         }
     }
@@ -454,7 +453,7 @@ mod tests {
         assert!(common.paint(Some(Tone::Plum)).unwrap());
         assert!(!common.paint(Some(Tone::Plum)).unwrap());
         assert!(common.paint(None).unwrap());
-        assert_eq!(fs::read(common.file(2)).unwrap(), original(6).unwrap());
+        assert_eq!(fs::read(common.file()).unwrap(), original(ORIGINAL).unwrap());
         assert!(common.ready());
     }
 }

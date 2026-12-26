@@ -2,15 +2,17 @@
 //! folders of the user each their own. They stay while this program is closed.
 
 mod common;
+mod desktop;
 mod known;
 
 use super::personal::{self, Result};
 use super::{Engines, News};
 use common::Common;
 pub use common::{REMOVE as REMOVE_FOLDER_ICONS, SET_UP as SET_UP_FOLDER_ICONS};
+pub(super) use desktop::Watch;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use tsuta_ui::emblems::Tone;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNE_UPDATEITEM, SHCNF_IDLIST, SHCNF_PATHW, SHChangeNotify};
@@ -39,22 +41,39 @@ fn sync(home: &Path, wanted: Option<Tone>) -> Result<bool> {
         }
     }
     let painted = if common.installed() { common.paint(wanted)? } else { false };
-    let folders = if wanted.is_some() { known::apply(home)? } else { known::restore(home)? };
+    let icon = common.icon();
+    let folders = if wanted.is_some() {
+        let mut folders = known::apply(home)?;
+        if let Some(desktop) = desktop::place() {
+            folders.extend(desktop::apply(home, &desktop, &icon)?);
+        }
+        folders
+    } else {
+        [known::restore(home)?, desktop::restore(home, &icon)?].concat()
+    };
     if painted || !folders.is_empty() {
         renew(&folders);
     }
     Ok(true)
 }
 
+fn tell(folders: &[PathBuf]) {
+    for folder in folders {
+        let path = HSTRING::from(folder.as_path());
+        unsafe { SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, Some(path.as_ptr().cast()), None) };
+    }
+}
+
+/// Only one thread at a time changes the icons.
+fn turn() -> MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Windows forgets the pictures it kept, and every open folder and the desktop ask for them again.
 fn renew(folders: &[PathBuf]) {
-    unsafe {
-        for folder in folders {
-            let path = HSTRING::from(folder.as_path());
-            SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, Some(path.as_ptr().cast()), None);
-        }
-        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
-    }
+    tell(folders);
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
     let _ = std::process::Command::new("ie4uinit.exe").arg("-show").status();
     refresh_views();
 }
@@ -98,12 +117,12 @@ pub fn forget_folder_icons(home: &Path, trial: bool) -> bool {
 impl Engines {
     /// Windows may ask the user in between, so this has a thread of its own.
     pub(super) fn dress_folders(&mut self, wanted: Option<Tone>) {
-        static TURN: Mutex<()> = Mutex::new(());
+        self.desktop_folders = None;
         let (post, home, latest) = (self.post.clone(), self.home.clone(), self.folder_icons.clone());
         let number = latest.fetch_add(1, Ordering::Relaxed) + 1;
         let work = move || {
             use windows::Win32::System::Com::*;
-            let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+            let _turn = turn();
             if latest.load(Ordering::Relaxed) != number {
                 return;
             }
@@ -116,5 +135,9 @@ impl Engines {
         if std::thread::Builder::new().name("folder icons".to_owned()).spawn(work).is_err() {
             self.post.put(News::FolderIcons(number, Err(())));
         }
+    }
+
+    pub(super) fn follow_desktop(&mut self) {
+        self.desktop_folders = Watch::start(self.home.clone());
     }
 }

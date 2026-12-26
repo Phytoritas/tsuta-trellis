@@ -56,9 +56,6 @@ struct Shades {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Emblem {
     Folder(Tone),
-    /// The parts of a folder behind and before the previews Windows puts into it.
-    FolderBack(Tone),
-    FolderFront(Tone),
     /// The ivy leaf around its berries, for light glass.
     Mark,
     /// The same for dark glass.
@@ -125,16 +122,11 @@ impl Emblem {
     pub fn layers(self) -> Vec<Layer> {
         match self {
             Emblem::Folder(tone) => folder(tone.shades()),
-            Emblem::FolderBack(tone) => folder(tone.shades()).drain(..FRONT).collect(),
-            Emblem::FolderFront(tone) => folder(tone.shades()).split_off(FRONT),
             Emblem::Mark => mark(&IVY),
             Emblem::MarkDusk => mark(&IVY_DUSK),
         }
     }
 }
-
-/// The first layer of the pocket.
-const FRONT: usize = 3;
 
 fn folder(Shades { hex: [deep, dark, middle, fresh, bright, pale, mist], fold, paper }: Shades) -> Vec<Layer> {
     let rim = [(0.0, 0.0), (0.036, 0.75), (0.29, 1.0), (0.79, 0.93), (0.97, 0.8), (1.0, 0.0)];

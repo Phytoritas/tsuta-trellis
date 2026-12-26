@@ -190,6 +190,7 @@ pub struct Engines {
     wall_busy: bool,
     wall_pending: bool,
     folder_icons: Arc<std::sync::atomic::AtomicUsize>,
+    desktop_folders: Option<folders::Watch>,
     colours: colours::Colours,
     agenda: Option<tsuta_agenda::Agenda>,
     key_clips: calendars::KeyClips,
@@ -298,6 +299,7 @@ impl Engines {
             wall_busy: false,
             wall_pending: personal::allowed(keeps_room) && wallpaper::pending(home),
             folder_icons: Arc::default(),
+            desktop_folders: None,
             colours,
             agenda: None,
             key_clips: calendars::KeyClips::default(),
@@ -329,6 +331,9 @@ impl Engines {
         state.day.recording = state.settings.record_day;
         if real {
             engines.system(crate::session::Action::ReadPower, &state);
+        }
+        if real && state.settings.folder_icons.is_some() {
+            engines.follow_desktop();
         }
         if home.join("agenda.dat").is_file() {
             engines.start_agenda();
@@ -1013,7 +1018,12 @@ impl Engines {
                 }
             }
             News::FolderIcons(number, result) => {
-                if number == self.folder_icons.load(std::sync::atomic::Ordering::Relaxed) && result != Ok(true) {
+                if number != self.folder_icons.load(std::sync::atomic::Ordering::Relaxed) {
+                } else if result == Ok(true) {
+                    if state.settings.folder_icons.is_some() {
+                        self.follow_desktop();
+                    }
+                } else {
                     reply.say(if result.is_ok() { words::folders_refused() } else { words::folders_failed() });
                     if state.settings.folder_icons.is_some() {
                         reply.commands.push(Command::FolderIcons(None));
