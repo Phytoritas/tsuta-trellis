@@ -37,7 +37,7 @@ use tsuta_shell::workspace::day;
 use tsuta_shell::workspace::desks::{DeskChange, Outcome};
 use tsuta_shell::{Event, Mailbox, Options, Rect as Pixels, Service, Shell, WindowId};
 use tsuta_ui::icons::Icon;
-pub use wallpaper::forget_wallpaper;
+pub use wallpaper::{forget_wallpaper, former_wallpaper};
 use windows::Win32::Foundation::{FILETIME, HWND, LPARAM, WPARAM};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::GetSystemTimes;

@@ -3,12 +3,17 @@
 mod desktop;
 
 use super::personal::{self, Result, allowed, save};
+use crate::assets;
 use crate::scenery::Scene;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use windows::Win32::UI::Shell::DWPOS_FILL;
+
+/// Belongs to the names of the files. A higher number replaces the ones of an earlier version.
+const PICTURES: u32 = 2;
 
 #[derive(Clone, Debug)]
 struct Monitor {
@@ -136,7 +141,9 @@ impl Record {
         let mut wanted = Vec::new();
         let mut new = false;
         for monitor in monitors.iter().filter(|m| m.width > 0 && m.height > 0) {
-            let path = folder.join(format!("scene-{scene:?}-{}x{}.png", monitor.width, monitor.height));
+            let (width, height) = (monitor.width, monitor.height);
+            let kind = if assets::exact(scene, width, height).is_some() { "jpg" } else { "png" };
+            let path = folder.join(format!("scene-{scene:?}-{width}x{height}-{PICTURES}.{kind}"));
             if !path.try_exists()? {
                 preparing.0.push(path.with_extension("new"));
                 desktop::paint(&path, scene, monitor.width, monitor.height)?;
@@ -306,6 +313,21 @@ pub(super) fn sync(home: &Path, scene: Option<Scene>) -> Result<bool> {
 
 fn switch_off(home: &Path) -> Result<()> {
     personal::switch_off(home, "wallpaper")
+}
+
+/// The background from before the landscapes, in this size. None for a plain colour. Belongs on a worker.
+pub fn former_wallpaper(size: (u32, u32)) -> Option<Arc<trellis_files::api::Picture>> {
+    use windows::Win32::System::Com::*;
+    let kept = || -> Option<PathBuf> {
+        let record: Record = serde_json::from_slice(&fs::read(crate::settings::home().join(RECORD)).ok()?).ok()?;
+        record.before.values().next().map(|picture| picture.usable().to_owned())
+    };
+    let now = || -> Option<PathBuf> {
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        Some(desktop::open().ok()?.monitors().ok()?.first()?.path.clone())
+    };
+    let path = kept().or_else(now).filter(|path| !path.as_os_str().is_empty())?;
+    assets::decoded(&fs::read(path).ok()?, Some(size)).ok()
 }
 
 pub fn forget_wallpaper(home: &Path, trial: bool) -> bool {

@@ -52,6 +52,14 @@ pub fn wallpaper(scene: Scene, width: u32, height: u32) -> Result<Arc<Picture>> 
     decoded(file(scene, false), Some((width, height)))
 }
 
+/// The file itself for a monitor that has exactly its size. Nothing has to be painted then.
+pub fn exact(scene: Scene, width: u32, height: u32) -> Option<&'static [u8]> {
+    ((width, height) == DRAWN).then(|| file(scene, false))
+}
+
+/// The size of the pictures.
+const DRAWN: (u32, u32) = (3840, 2160);
+
 /// 480 by 270 pixels, ready in about a millisecond. For the choice of scenes, and for the first moment of a sheet.
 pub fn small(scene: Scene) -> Result<Arc<Picture>> {
     decoded(file(scene, true), None)
@@ -108,7 +116,10 @@ mod tests {
             let picture = wallpaper(scene, 640, 400).unwrap();
             assert_eq!((picture.width, picture.height, picture.pixels.len()), (640, 400, 640 * 400 * 4));
             assert_eq!(small(scene).unwrap().width, 480);
+            let whole = decoded(exact(scene, DRAWN.0, DRAWN.1).unwrap(), None).unwrap();
+            assert_eq!((whole.width, whole.height), DRAWN);
         }
+        assert!(exact(Scene::Hill, 2560, 1440).is_none());
         assert!(decoded(b"no picture", None).is_err());
     }
 

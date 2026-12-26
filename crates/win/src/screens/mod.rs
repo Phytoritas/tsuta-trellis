@@ -12,6 +12,7 @@ pub mod sheet;
 pub mod sound;
 pub mod tidy;
 mod tray;
+pub mod walls;
 mod welcome;
 
 use crate::panel::Panel;
@@ -42,12 +43,14 @@ pub enum Screen {
     Menu,
     Volume,
     Tray,
+    /// The background of the desktop.
+    Walls,
     /// A short message at the lower edge.
     Notice,
 }
 
 impl Screen {
-    pub const ALL: [Screen; 17] = [
+    pub const ALL: [Screen; 18] = [
         Screen::Sheet,
         Screen::Sound,
         Screen::Tidy,
@@ -64,6 +67,7 @@ impl Screen {
         Screen::Menu,
         Screen::Volume,
         Screen::Tray,
+        Screen::Walls,
         Screen::Notice,
     ];
 
@@ -85,6 +89,7 @@ impl Screen {
             Screen::Menu => Box::new(menu::Popup::default()),
             Screen::Volume => Box::new(volume::Display::default()),
             Screen::Tray => Box::new(tray::Tray::default()),
+            Screen::Walls => Box::new(walls::Walls::default()),
             Screen::Notice => Box::new(notice::Notice::default()),
         }
     }
@@ -108,6 +113,7 @@ impl Screen {
             Screen::Menu => "menu",
             Screen::Volume => "volume",
             Screen::Tray => "tray",
+            Screen::Walls => "walls",
             Screen::Notice => "notice",
         }
     }

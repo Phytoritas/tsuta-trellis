@@ -101,6 +101,11 @@ impl Desktop for IDesktopWallpaper {
 
 pub(super) fn paint(path: &Path, scene: Scene, width: u32, height: u32) -> Result<()> {
     let fresh = path.with_extension("new");
+    if let Some(bytes) = assets::exact(scene, width, height) {
+        std::fs::write(&fresh, bytes)?;
+        std::fs::rename(fresh, path)?;
+        return Ok(());
+    }
     let picture = assets::wallpaper(scene, width, height)?;
     unsafe {
         let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;

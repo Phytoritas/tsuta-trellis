@@ -4,7 +4,7 @@
 use crate::menu::{Item as Entry, Menu};
 use crate::panel::*;
 use crate::parts::plain;
-use crate::screens::Screen;
+use crate::screens::{Screen, walls};
 use crate::settings::ThemeChoice;
 use crate::state::{App, Command, Hint, Look, Part, State, TrayIcon, What};
 use crate::weather::CITIES;
@@ -36,6 +36,7 @@ pub enum Piece {
     Notes,
     Clips,
     Capture,
+    Wall,
     Start,
     /// By the key of the program.
     App(String),
@@ -400,6 +401,7 @@ impl Bar {
             Piece::Alerts => state.is_open(Screen::Alerts),
             Piece::Network | Piece::Bluetooth => state.is_open(Screen::Connections),
             Piece::Sound => state.is_open(Screen::Sound),
+            Piece::Wall => state.is_open(Screen::Walls),
             Piece::Start => state.is_open(Screen::Sheet),
             _ => false,
         }
@@ -595,6 +597,7 @@ impl Bar {
             (Piece::Notes, _) => sheet(Part::Notes),
             (Piece::Clips, _) => sheet(Part::Clips),
             (Piece::Capture, _) => Command::Capture,
+            (Piece::Wall, _) => Command::Toggle(Screen::Walls, Part::Usual),
             (Piece::Start, _) => start(),
             (Piece::Rest, _) => Command::Menu(self.rest_menu(cx.state)),
             (Piece::Sharing, _) => Command::Share(false),
@@ -652,6 +655,7 @@ impl Bar {
             Piece::Notes => words::notes(),
             Piece::Clips => words::clipboard(),
             Piece::Capture => words::capture(),
+            Piece::Wall => words::change_wallpaper(),
             Piece::Start => words::start(),
             Piece::Tray(id) => return tray(state, id).map_or(String::new(), |icon| icon.name.clone()),
             Piece::Rest => words::menu(),
@@ -725,6 +729,7 @@ impl Bar {
             Piece::Notes => sign(canvas, Icon::Edit, first, SIGN, desk.ink),
             Piece::Clips => sign(canvas, Icon::Clipboard, first, SIGN, desk.ink),
             Piece::Capture => sign(canvas, Icon::Capture, first, SIGN, desk.ink),
+            Piece::Wall => sign(canvas, Icon::Picture, first, SIGN, desk.ink),
             Piece::Start => canvas.emblem(if state.dark { Emblem::MarkDusk } else { Emblem::Mark }, body, 1.0),
             Piece::App(key) => {
                 let Some(app) = state.app(key) else { return };
@@ -962,6 +967,15 @@ impl Panel for Bar {
                     cx.send(Command::VolumeBy(steps * NOTCH));
                 }
             }
+            Pointer::Wheel(at, notches) if matches!(self.piece_at(at), Some(Piece::Wall)) => {
+                self.turned += notches;
+                if self.turned.abs() >= 1.0 {
+                    let forward = self.turned < 0.0;
+                    self.turned = 0.0;
+                    cx.send(Command::Hint(None));
+                    walls::next(cx.state, forward).into_iter().for_each(|command| cx.send(command));
+                }
+            }
             Pointer::Wheel(..) => {}
             Pointer::Leave => {
                 self.pressed = None;
@@ -1046,6 +1060,10 @@ fn left(canvas: &mut Canvas, state: &State, less: usize) -> Vec<(Piece, Rect)> {
         _ => (Piece::Resume, SIGN, sign),
     });
     sizes.extend([Piece::Notes, Piece::Clips, Piece::Capture].map(|piece| (piece, SIGN, sign)));
+    // A trial changes nothing of Windows.
+    if state.starts.is_some() {
+        sizes.push((Piece::Wall, SIGN, sign));
+    }
     let mut x = EDGE;
     let place = |(piece, width, behind): (Piece, f32, f32)| {
         let body = Rect::new(x, 0.0, width, BAR_HEIGHT);

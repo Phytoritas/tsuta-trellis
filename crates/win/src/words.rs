@@ -113,6 +113,8 @@ words! {
     colours_failed: "Windows 색을 바꾸지 못했어요", "Couldn’t change Windows colours";
     colours_trial: "시험 실행 중에는 Windows 색을 바꿀 수 없어요", "Windows colours are unavailable in a trial";
     wallpaper: "배경화면으로 쓰기", "Use as wallpaper";
+    change_wallpaper: "배경 바꾸기", "Change wallpaper";
+    former_wallpaper: "원래 배경", "Previous";
     wallpaper_failed: "배경화면을 바꾸지 못했어요", "Couldn’t change the wallpaper";
     wallpaper_trial: "시험 실행 중에는 배경화면을 바꿀 수 없어요", "Wallpaper is unavailable in a trial";
     instead: "Windows 작업 표시줄 대신 쓰기", "Replace the Windows taskbar";
