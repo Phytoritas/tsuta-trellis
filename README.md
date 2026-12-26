@@ -36,7 +36,7 @@ Install both programs for your account without administrator rights. Windows Exp
   <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="assets/win-sheet-dark-en.webp">
   <source media="(prefers-reduced-motion: reduce)" srcset="assets/win-sheet-light-en.webp">
   <source media="(prefers-color-scheme: dark)" srcset="assets/win-tour-dark-en.webp">
-  <img src="assets/win-tour-light-en.webp" alt="A tour of the bar, Full sheet, search, wallpapers, scenery sounds, Alt+Tab, saved desks and Drawer.">
+  <img src="assets/win-tour-light-en.webp" alt="A tour of the bar, Full sheet, search, wallpapers, quick settings, scenery sounds, Alt+Tab, saved desks and Drawer.">
 </picture>
 
 | Part | What to try |
@@ -62,7 +62,7 @@ Install both programs for your account without administrator rights. Windows Exp
 | Tsuta Trellis | Follow a branch through folders, preview documents, rename a selection and see which app has a file open. |
 
 <details>
-<summary>Look inside seven panels</summary>
+<summary>Look inside eight panels</summary>
 
 **Back to the line you copied**
 
@@ -83,6 +83,13 @@ Install both programs for your account without administrator rights. Windows Exp
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/win-walls-dark-en.webp">
   <img src="assets/win-walls-light-en.webp" alt="The wallpaper pane with five places and the choice between light and dark.">
+</picture>
+
+**Connections and alerts at the end of the bar**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/win-links-dark-en.webp">
+  <img src="assets/win-links-light-en.webp" alt="Quick settings with Wi-Fi, Bluetooth and VPN above the brightness and the volume.">
 </picture>
 
 **Rain on a glass roof**

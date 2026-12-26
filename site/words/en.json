@@ -104,12 +104,12 @@
         "text": "Right-click the leaf to hide the CPU, RAM and GPU readings or show them again."
       },
       {
-        "name": "Notifications and the month",
-        "text": "Click the bell to read them by app, with a calendar below. Clear one, all of an app or everything, and take back what you just cleared."
+        "name": "One alert or all of them",
+        "text": "Clear one notification, all of an app or everything, and take back what you just cleared."
       },
       {
-        "name": "Quick settings",
-        "text": "Click the network or Bluetooth icon to join Wi-Fi and connect headphones, a VPN or a hotspot. Set the brightness of each monitor and the volume."
+        "name": "Hotspot and night light",
+        "text": "Quick settings share the connection of your PC with a phone, and switch night light, battery saver and other displays."
       },
       {
         "name": "Tray icons you choose",
@@ -289,6 +289,12 @@
       "title": "A new view, with its sounds",
       "text": "Click the picture icon on the bar to put one of five places on every monitor, and its sounds begin to play. Turn the wheel over the icon to go to the next place. The same pane switches between light and dark, and Windows can wear the same colors.",
       "alt": "Choosing a place and a theme in the wallpaper pane changes the desktop and the bar together."
+    },
+    {
+      "clip": "win-links",
+      "title": "Connections and alerts at the end of the bar",
+      "text": "Click the network or Bluetooth icon for quick settings. Join Wi-Fi, connect headphones or a VPN, and set the brightness of each monitor and the volume. The bell opens your notifications by app, with a calendar of the month below. Choose a day to see its appointments.",
+      "alt": "The volume changes in quick settings, then a day is chosen in the calendar of the notifications."
     },
     {
       "clip": "win-sound",

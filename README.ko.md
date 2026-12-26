@@ -36,7 +36,7 @@ Direct2D와 Windows Composition으로 직접 그려 메모리를 적게 씁니�
   <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="assets/win-sheet-dark-ko.webp">
   <source media="(prefers-reduced-motion: reduce)" srcset="assets/win-sheet-light-ko.webp">
   <source media="(prefers-color-scheme: dark)" srcset="assets/win-tour-dark-ko.webp">
-  <img src="assets/win-tour-light-ko.webp" alt="상단 막대에서 가득 펼침, 한 줄 찾기, 배경 바꾸기, 풍경 소리, 창 전환, 작업 이어하기와 모음 서랍을 여는 모습.">
+  <img src="assets/win-tour-light-ko.webp" alt="상단 막대에서 가득 펼침, 한 줄 찾기, 배경 바꾸기, 빠른 설정, 풍경 소리, 창 전환, 작업 이어하기와 모음 서랍을 여는 모습.">
 </picture>
 
 | 도구 | 이렇게 써 보세요 |
@@ -62,7 +62,7 @@ Direct2D와 Windows Composition으로 직접 그려 메모리를 적게 씁니�
 | Tsuta Trellis | 가지를 따라 폴더를 열고 문서를 읽습니다. 여러 파일의 이름을 바꾸거나 파일을 쓰는 프로그램을 확인합니다. |
 
 <details>
-<summary>일곱 화면 살펴보기</summary>
+<summary>여덟 화면 살펴보기</summary>
 
 **아까 복사한 그 문장**
 
@@ -83,6 +83,13 @@ Direct2D와 Windows Composition으로 직접 그려 메모리를 적게 씁니�
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/win-walls-dark-ko.webp">
   <img src="assets/win-walls-light-ko.webp" alt="다섯 풍경과 밝고 어두운 테마를 고르는 배경 바꾸기 창.">
+</picture>
+
+**연결도 알림도 막대 끝에서**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/win-links-dark-ko.webp">
+  <img src="assets/win-links-light-ko.webp" alt="Wi-Fi와 Bluetooth, VPN을 켜고 밝기와 음량을 맞추는 빠른 설정.">
 </picture>
 
 **유리 지붕에 떨어지는 빗소리**
