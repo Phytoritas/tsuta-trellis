@@ -88,7 +88,7 @@ impl Keys {
     }
 
     pub fn set_panels(&self, panels: bool) {
-        self.0.run(move |keeper| {
+        self.pump.run(move |keeper| {
             keeper.panels = panels;
             keeper.read();
         });

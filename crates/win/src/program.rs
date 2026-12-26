@@ -590,17 +590,16 @@ impl<F: Frames> Program<F> {
         match command {
             Command::Open(screen, part) => self.open(screen, part, origin),
             Command::Toggle(screen, part) => {
-                // The keys for the start screen name no monitor.
-                if screen == Screen::Sheet
-                    && origin.is_none()
+                // A shortcut names no monitor. The pointer does.
+                if origin.is_none()
                     && let Some(monitor) = self.frames.pointed()
                     && let Some(place) = self.sites.iter().position(|site| site.room.monitor == monitor)
                 {
                     self.home = place;
                 }
                 // Asked for on another monitor, a screen comes over instead of closing.
-                let place = origin.map(|origin| origin.site).or((screen == Screen::Sheet).then_some(self.home));
-                let here = place.and_then(|place| self.sites.get(place)).map(|site| site.room.monitor);
+                let place = origin.map_or(self.home, |origin| origin.site);
+                let here = self.sites.get(place).map(|site| site.room.monitor);
                 let shown = self
                     .screen(screen)
                     .filter(|pane| pane.is_open())
