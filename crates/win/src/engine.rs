@@ -67,6 +67,9 @@ pub trait Engine {
         Reply::default()
     }
 
+    /// The set of open panels changed, even when the bar still has the same attention.
+    fn screens(&mut self, _state: &State) {}
+
     /// Called when the user begins or ceases to look.
     fn attend(&mut self, _attention: Attention) {}
 

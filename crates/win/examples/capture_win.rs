@@ -5,6 +5,8 @@
 //! With screen the state is that of the picture of this screen, and the screen is opened first. Steps are
 //!     click:100,20 right:100,20 middle:100,20 double:100,20 move:100,20 down:100,20 up:100,20 wheel:100,20,-1
 //!     key:ctrl+a type:text compose:text commit:text wait:300
+//!     screen=calendars [with=ready|asking|connected|trouble] [calendars:kakao]
+//!     screen=sheet part=calendar [with=busy-day|empty-day]
 //!     open:sheet,notes toggle:sheet close:sheet theme:dark time:864 run:word,excel say:text share:on
 //!     bar:hover:word sheet:step, for steps only this panel knows
 //!     shot:file.png film:folder,frames,milliseconds
@@ -134,6 +136,8 @@ fn main() -> Result<()> {
             }
         }
         Some("drawer") => demo::drawer(&mut state),
+        Some(which) if screen == Some(Screen::Calendars) => demo::calendars(&mut state, which),
+        Some(which @ ("busy-day" | "empty-day")) if screen == Some(Screen::Sheet) => demo::calendars(&mut state, which),
         Some(which @ ("two" | "three" | "mixed")) if screen == Some(Screen::Tidy) => {
             demo::tidy_monitors(&mut state, which, size, scale);
         }

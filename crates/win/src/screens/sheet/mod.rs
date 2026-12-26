@@ -84,6 +84,7 @@ pub struct Sheet {
 
     new_todo: TextField,
     new_plan: TextField,
+    original_event: Option<tsuta_agenda::Event>,
     todo: TextField,
     date: TextField,
     minute: TextField,
@@ -384,6 +385,7 @@ impl Sheet {
     /// Leaves the lines of the details. What stands in those for something new stays.
     fn drop_lines(&mut self) {
         self.creating_memo = false;
+        self.original_event = None;
         (self.editing, self.misread, self.loaded) = (false, false, None);
     }
 
@@ -457,6 +459,10 @@ impl Sheet {
                 self.fetch(cx);
                 self.ask_for_faces(cx);
                 self.keep_time(cx);
+                if cx.state.calendars.connected() {
+                    let month = self.shown_month.unwrap_or(cx.state.now.date);
+                    cx.send(Command::Calendar(crate::calendars::Action::Month(month)));
+                }
             }
         }
         result
@@ -600,6 +606,13 @@ impl Panel for Sheet {
                 self.fetch(cx);
             }
             What::Notes => {
+                if self.editing
+                    && self.section == Section::Plans
+                    && self.original_event.is_some()
+                    && self.loaded.is_some_and(|id| cx.state.calendars.event(id).is_none())
+                {
+                    cx.send(Command::Say(crate::words::calendar_trouble(tsuta_agenda::Trouble::Gone).into()));
+                }
                 if !self.editing {
                     self.loaded = None;
                 }

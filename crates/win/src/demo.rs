@@ -1,6 +1,7 @@
 //! The content of the approved pictures, for the examples and tests. Nothing here comes from this PC, and no command
 //! reaches it.
 
+mod calendars;
 mod links;
 use crate::engine::{Engine, Reply};
 use crate::notes::Notes;
@@ -11,6 +12,7 @@ use crate::state::*;
 use crate::weather::{CITIES, DayFacts, Hour, Sky, Weather};
 use crate::words::either;
 use crate::{assets, deeds, when};
+pub use calendars::calendars;
 use links::demo_link;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -1051,6 +1053,14 @@ fn art_of(path: &Path) -> Option<&'static str> {
 impl Engine for Demo {
     fn carry_out(&mut self, state: &mut State, command: Command) -> Reply {
         let mut reply = Reply::default();
+        if let Command::Calendar(action) = command {
+            calendars::action(state, action, &mut reply);
+            return reply;
+        }
+        if let Some(delivery) = state.delivery(&command, &mut reply) {
+            calendars::deliver(state, delivery, &mut reply);
+            return reply;
+        }
         if let Some(what) = state.apply(&command) {
             reply.change(what);
         }

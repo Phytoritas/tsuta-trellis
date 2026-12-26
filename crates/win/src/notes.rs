@@ -99,7 +99,12 @@ impl Notes {
         self.todos.iter().filter(|todo| !todo.done).count()
     }
 
-    fn number(&mut self) -> u64 {
+    /// Pending calendar writes and accepted ones keep this number too.
+    pub(crate) fn last_number(&self) -> u64 {
+        self.next
+    }
+
+    pub(crate) fn number(&mut self) -> u64 {
         self.next += 1;
         self.next
     }

@@ -1270,6 +1270,7 @@ pub fn own_menu(state: &State) -> Menu {
     if state.trellis.is_some() {
         items.push(Entry::new(words::open_trellis(), Some(Icon::FolderLine), Command::OpenTrellis));
     }
+    items.push(Entry::new(words::calendars(), Some(Icon::Calendar), Command::Open(Screen::Calendars, Part::Usual)));
     items.push(Entry::new(words::pick_city(), Some(Icon::Sunny), Command::Menu(city_menu(state))));
     if state.settings.city.is_some() {
         items.push(Entry::note(words::weather_source()));

@@ -16,6 +16,19 @@ use tsuta_ui::geometry::{Point, Rect};
 use tsuta_ui::icons::Icon;
 use tsuta_ui::text_field::TextField;
 
+pub(super) fn destinations(state: &State) -> crate::menu::Menu {
+    use crate::calendars::{Destination, caption};
+    use crate::menu::{Item, Menu};
+    let mut items =
+        vec![Item::new(words::this_pc(), Some(Icon::Home), Command::WriteTo(None)).ticked(state.destination().is_none())];
+    for (s, c) in state.calendars.choices() {
+        let target = Some(Destination::new(s, &c.id));
+        let ticked = state.settings.calendar == target;
+        items.push(Item::new(caption(s, c), Some(Icon::Calendar), Command::WriteTo(target)).ticked(ticked));
+    }
+    Menu { items }
+}
+
 /// An appointment without a length takes an hour.
 const USUAL: u16 = 60;
 /// The rows of the first column. The last one is there when another day was chosen in the month.
@@ -93,19 +106,24 @@ fn read_when(words: &str, now: Moment, shown: Date) -> Option<(Date, Option<u16>
     Some((written.date, written.begin))
 }
 
-pub(super) fn is_over(plan: &Plan, now: Moment) -> bool {
+pub(super) fn is_over(plan: &Plan, state: &State) -> bool {
+    let local_day = !state.calendars.connected() && state.now.date == plan.date;
+    started(plan, state.now) && (local_day || !state.calendars.in_progress(plan, state.now))
+}
+
+pub(super) fn started(plan: &Plan, now: Moment) -> bool {
     plan.date < now.date || plan.date == now.date && plan.begin.is_some_and(|begin| begin < now.minute)
 }
 
 /// The appointment that comes next, today or later.
 pub(super) fn next_plan(state: &State) -> Option<&Plan> {
-    state.notes.plans.iter().find(|plan| !is_over(plan, state.now))
+    state.plans().find(|plan| !started(plan, state.now))
 }
 
 /// So many appointments from today on. When there are more, those of this morning give way to the ones to come.
 pub(super) fn coming(state: &State, count: usize) -> Vec<&Plan> {
-    let plans: Vec<&Plan> = state.notes.plans.iter().filter(|plan| plan.date >= state.now.date).collect();
-    let next = plans.iter().position(|plan| !is_over(plan, state.now)).unwrap_or(plans.len());
+    let plans: Vec<&Plan> = state.plans().filter(|plan| state.calendars.last_day(plan) >= state.now.date).collect();
+    let next = plans.iter().position(|plan| !started(plan, state.now)).unwrap_or(plans.len());
     let first = next.saturating_sub(count.saturating_sub(plans.len() - next).max(1));
     plans.into_iter().skip(first).take(count).collect()
 }
@@ -113,6 +131,7 @@ pub(super) fn coming(state: &State, count: usize) -> Vec<&Plan> {
 /// 오후 3:00, 내일, or 28일 월.
 pub(super) fn when(plan: &Plan, today: Date) -> String {
     match plan.date.days() - today.days() {
+        days if days < 0 => either("진행 중", "Ongoing").into(),
         0 => plan.begin.map_or(words::all_day().to_owned(), words::clock),
         1 => either("내일", "Tomorrow").to_owned(),
         _ if plan.date.month != today.month => words::day(plan.date),
@@ -123,7 +142,11 @@ pub(super) fn when(plan: &Plan, today: Date) -> String {
 
 /// 다음 일정까지 36분 남았어요.
 pub(super) fn until_next(state: &State) -> String {
-    let next = state.notes.plans_of(state.now.date).filter_map(|plan| plan.begin).find(|begin| *begin > state.now.minute);
+    let next = state
+        .plans()
+        .filter(|plan| plan.date == state.now.date)
+        .filter_map(|plan| plan.begin)
+        .find(|begin| *begin > state.now.minute);
     match next {
         Some(begin) => {
             let time = words::length(u32::from(begin - state.now.minute));
@@ -138,10 +161,12 @@ pub(super) fn until_next(state: &State) -> String {
 }
 
 /// 36분 뒤, 4일 뒤.
-fn distance(plan: &Plan, now: Moment) -> String {
+fn distance(plan: &Plan, state: &State) -> String {
+    let now = state.now;
     let after = |time: String| if words::is_korean() { format!("{time} 뒤") } else { format!("in {time}") };
     match (plan.date.days() - now.date.days(), plan.begin) {
-        _ if is_over(plan, now) => either("지났어요", "Over").to_owned(),
+        _ if is_over(plan, state) => either("지났어요", "Over").to_owned(),
+        _ if started(plan, now) => either("진행 중", "Ongoing").to_owned(),
         (0, Some(begin)) if begin == now.minute => words::now().to_owned(),
         (0, Some(begin)) => after(words::length(u32::from(begin - now.minute))),
         (0, None) => words::today().to_owned(),
@@ -151,9 +176,9 @@ fn distance(plan: &Plan, now: Moment) -> String {
 }
 
 /// 오후 3:00부터 1시간.
-fn span(plan: &Plan) -> String {
-    let Some(begin) = plan.begin else { return words::all_day().to_owned() };
-    let (from, length) = (words::clock(begin), words::length(u32::from(plan.length)));
+fn span(plan: &Plan, state: &State) -> String {
+    let tsuta_agenda::Time::Hours { begin, length, .. } = state.calendars.time(plan) else { return words::all_day().to_owned() };
+    let (from, length) = (words::clock(begin), words::length(length));
     if words::is_korean() { format!("{from}부터 {length}") } else { format!("{from}, {length}") }
 }
 
@@ -203,9 +228,22 @@ impl Sheet {
         }
     }
 
+    fn includes(&self, state: &State, branch: usize, plan: &Plan) -> bool {
+        let today = state.now.date;
+        if self.shows(branch, plan.date, today) {
+            return true;
+        }
+        let first = match branch {
+            TODAY | COMING => today,
+            1 => today.plus(-lead(today)),
+            _ => self.picked.unwrap_or(today),
+        };
+        state.calendars.includes(plan, first)
+    }
+
     pub(super) fn plan_kinds(&self, view: &View) -> Vec<Branch> {
-        let today = view.state.now.date;
-        let count = |branch| view.state.notes.plans.iter().filter(|plan| self.shows(branch, plan.date, today)).count();
+        let plans: Vec<_> = view.state.plans().collect();
+        let count = |branch| plans.iter().filter(|plan| self.includes(view.state, branch, plan)).count();
         let mut kinds = vec![
             Branch::counted(Icon::Clock, words::today(), count(TODAY)),
             Branch::counted(Icon::Columns, either("이번 주", "This week"), count(1)),
@@ -218,14 +256,13 @@ impl Sheet {
     }
 
     pub(super) fn plans_shown(&self, view: &View) -> Vec<u64> {
-        let (branch, today) = (self.branch(), view.state.now.date);
-        view.state.notes.plans.iter().filter(|plan| self.shows(branch, plan.date, today)).map(|plan| plan.id).collect()
+        view.state.plans().filter(|plan| self.includes(view.state, self.branch(), plan)).map(|plan| plan.id).collect()
     }
 
     /// The first shown appointment that is not over.
     pub(super) fn next_shown(&self, view: &View) -> Option<u64> {
-        let shown = view.state.notes.plans.iter().filter(|plan| self.entries.contains(&plan.id));
-        shown.into_iter().find(|plan| !is_over(plan, view.state.now)).map(|plan| plan.id)
+        let mut shown = self.entries.iter().filter_map(|&id| view.state.plan(id));
+        shown.find(|plan| !started(plan, view.state.now)).map(|plan| plan.id)
     }
 
     pub(super) fn no_plans(&self) -> (&'static str, &'static str) {
@@ -234,21 +271,36 @@ impl Sheet {
     }
 
     fn plan<'a>(&self, view: &View<'a>) -> Option<&'a Plan> {
-        view.state.notes.plans.iter().find(|plan| Some(plan.id) == self.chosen())
+        view.state.plan(self.chosen()?)
     }
 
     pub(super) fn plan_card(&self, view: &View) -> Option<Card> {
         let plan = self.plan(view)?;
-        let facts = vec![
-            (either("날짜", "Day"), words::day_long(plan.date)),
-            (either("시간", "Time"), span(plan)),
-            (either("남은 때", "Until then"), distance(plan, view.state.now)),
+        let book = &view.state.calendars;
+        let last = book.last_day(plan);
+        let day = if last == plan.date {
+            words::day_long(plan.date)
+        } else {
+            format!("{} – {}", words::day(plan.date), words::day(last))
+        };
+        let mut facts = vec![
+            (either("날짜", "Day"), day),
+            (either("시간", "Time"), span(plan, view.state)),
+            (either("남은 때", "Until then"), distance(plan, view.state)),
         ];
-        Some(Card { title: plan.title.clone(), note: plan.memo.clone(), facts, ..Card::default() })
+        if book.connected() {
+            facts.push((either("캘린더", "Calendar"), book.label(plan.id)));
+        }
+        let note = match book.explanation(plan.id) {
+            Some(message) if plan.memo.is_empty() => message.into(),
+            Some(message) => format!("{message}\n{}", plan.memo),
+            None => plan.memo.clone(),
+        };
+        Some(Card { title: plan.title.clone(), note, facts, ..Card::default() })
     }
 
-    pub(super) fn plan_deeds(&self) -> Vec<(Deed, Button)> {
-        if self.chosen().is_none() {
+    pub(super) fn plan_deeds(&self, view: &View) -> Vec<(Deed, Button)> {
+        if !self.chosen().is_some_and(|id| view.state.calendars.editable(id)) {
             return Vec::new();
         }
         if self.editing {
@@ -262,26 +314,55 @@ impl Sheet {
 
     /// The day stands in front, so that a week reads like a calendar.
     pub(super) fn paint_plan_row(&self, canvas: &mut Canvas, view: &View, id: u64, row: Rect, look: Look) {
-        let Some(plan) = view.state.notes.plans.iter().find(|plan| plan.id == id) else { return };
-        let over = is_over(plan, view.state.now);
+        let Some(plan) = view.state.plan(id) else { return };
+        let over = is_over(plan, view.state);
+        let date = if matches!(self.branch(), TODAY | PICKED) { self.day(view) } else { plan.date };
         let look = if over && !look.chosen { Look { ink: view.desk.ink_faint, soft: view.desk.ink_faint, ..look } } else { look };
         let tile = Rect::new(row.x + 9.0, row.center().y - 15.0, 30.0, 30.0);
         canvas.round(tile, 6.6, if look.chosen { look.ink.alpha(0.16) } else { view.desk.fill });
-        let red = !look.chosen && !over && is_red(plan.date);
+        let red = !look.chosen && !over && is_red(date);
         let ink = if red { pen::red(view) } else { look.ink };
         let day = Style { size: 14.0, ..parts::strong() }.aligned(Align::Center);
-        canvas.text(&plan.date.day.to_string(), Rect { y: tile.y + 1.5, h: 17.0, ..tile }, day, ink);
+        canvas.text(&date.day.to_string(), Rect { y: tile.y + 1.5, h: 17.0, ..tile }, day, ink);
         let week = Style::new(9.5, Weight::Semibold).aligned(Align::Center);
-        canvas.text(
-            words::weekday(plan.date),
-            Rect { y: tile.y + 16.5, h: 11.0, ..tile },
-            week,
-            if red { ink } else { look.soft },
-        );
-        two_lines(canvas, view, row, (&plan.title, &span(plan), &distance(plan, view.state.now)), look);
+        canvas.text(words::weekday(date), Rect { y: tile.y + 16.5, h: 11.0, ..tile }, week, if red { ink } else { look.soft });
+        if view.state.calendars.connected() {
+            let dot = Point { x: tile.right() - 1., y: tile.y + 1. };
+            let mark = view.state.calendars.mark(id, view.desk);
+            canvas.circle(dot, 4.7, if look.chosen { look.ink } else { view.desk.fill_strong });
+            canvas.circle(dot, 3.5, mark);
+        }
+        let time = if date > plan.date && plan.begin.is_some() {
+            either("전날부터", "From the previous day").into()
+        } else {
+            span(plan, view.state)
+        };
+        two_lines(canvas, view, row, (&plan.title, &time, &distance(plan, view.state)), look);
+    }
+
+    pub(super) fn lay_new_plan(&mut self, view: &View, mut line: Rect) {
+        if view.state.calendars.choices().next().is_some() {
+            let w = (line.w * 0.39).min(if words::is_korean() { 126. } else { 152. });
+            let place = Rect { x: line.right() - w, w, ..line };
+            line.w -= w + 3.;
+            self.put(Zone::List, Spot::Destination, place);
+        }
+        self.put(Zone::List, Spot::Line(Line::NewPlan), line);
     }
 
     pub(super) fn paint_new_plan(&mut self, canvas: &mut Canvas, view: &View) {
+        if let Some(place) = self.area_of(&Spot::Destination) {
+            let state = view.state;
+            let desk = view.desk;
+            let (name, mark) = state.destination().map_or((words::this_pc(), desk.ink_faint), |(s, c)| {
+                (crate::calendars::name(s, c), crate::calendars::colour(desk, c.colour))
+            });
+            canvas.round(place.inset(0., 2.), 7., desk.fill);
+            canvas.circle(Point { x: place.x + 11., y: place.center().y }, 3.4, mark);
+            let room = Rect { x: place.x + 20., w: (place.w - 43.).max(0.), ..place };
+            pen::label(canvas, name, room, pen::small(view), desk.ink);
+            pen::sign(canvas, Icon::Down, Point { x: place.right() - 13., y: place.center().y }, 13., desk.ink_soft);
+        }
         let spot = Spot::Line(Line::NewPlan);
         let Some(line) = self.area_of(&spot) else { return };
         let writes = self.focus.as_ref() == Some(&spot);
@@ -291,7 +372,12 @@ impl Sheet {
             let time = written.begin.map_or(words::all_day().to_owned(), words::clock);
             if written.date == view.state.now.date { time } else { format!("{} {time}", words::day_short(written.date)) }
         });
-        let hint = either("내일 3시 회의처럼 적고 Enter", "Write it like tomorrow 3 PM meeting");
+        let hint = if self.area_of(&Spot::Destination).is_some() {
+            either("내일 3시 회의처럼 입력", "Tomorrow 3 PM meeting")
+        } else {
+            either("내일 3시 회의처럼 적고 Enter", "Write it like tomorrow 3 PM meeting")
+        };
+        let note = if line.w < 232. { String::new() } else { note };
         let state = (writes, self.is_hovered(&spot));
         paint_line(canvas, view, &mut self.new_plan, line, (hint, &note), state);
     }
@@ -356,7 +442,11 @@ impl Sheet {
     }
 
     pub(super) fn change_plan(&mut self, id: u64, cx: &mut Cx) {
-        let Some(plan) = cx.view.state.notes.plans.iter().find(|plan| plan.id == id) else { return };
+        let Some(plan) = cx.view.state.plan(id) else { return };
+        if !cx.state.calendars.editable(id) {
+            return;
+        }
+        self.original_event = cx.state.calendars.event(id).cloned();
         (self.editing, self.misread) = (true, false);
         self.loaded = Some(id);
         self.memo = TextField::new(&plan.memo);
@@ -370,7 +460,11 @@ impl Sheet {
     /// Keep the appointment ID and the exact day when only the title or memo changed.
     pub(super) fn keep_plan(&mut self, id: u64, cx: &mut Cx) {
         let state = cx.view.state;
-        let Some(plan) = state.notes.plans.iter().find(|plan| plan.id == id) else { return };
+        let Some(plan) = state.plan(id) else { return };
+        if self.original_event.as_ref() != state.calendars.event(id) || !state.calendars.editable(id) {
+            cx.send(Command::Say(words::calendar_trouble(tsuta_agenda::Trouble::Gone).into()));
+            return self.go_to_choice(cx);
+        }
         let time = plan.begin.map_or(words::all_day().to_owned(), words::clock_words);
         let when = if self.when.text() == format!("{} {time}", words::day(plan.date)) {
             Some((plan.date, plan.begin))
@@ -381,7 +475,17 @@ impl Sheet {
             self.misread = true;
             return self.write_in(Line::When, cx);
         };
-        let title = Some(self.title.text().trim()).filter(|title| !title.is_empty()).unwrap_or(&plan.title).to_owned();
+        if begin.is_some_and(|minute| minute % 5 != 0)
+            && self.original_event.as_ref().is_some_and(|event| event.id.service == tsuta_agenda::Service::Kakao)
+        {
+            cx.send(Command::Say(words::five_minutes().into()));
+            return self.write_in(Line::When, cx);
+        }
+        let title = if self.title.text() == plan.title || self.title.text().trim().is_empty() {
+            plan.title.clone()
+        } else {
+            self.title.text().trim().to_owned()
+        };
         let changed = Plan { date, begin, title, memo: self.memo.text().to_owned(), ..*plan };
         if changed != *plan {
             self.show_day(date, state.now.date);
@@ -393,9 +497,9 @@ impl Sheet {
     /// Opens an appointment that was pressed at a glance.
     pub(super) fn open_plan(&mut self, id: u64, cx: &mut Cx) {
         let state = cx.view.state;
-        let Some(plan) = state.notes.plans.iter().find(|plan| plan.id == id) else { return };
+        let Some(plan) = state.plan(id) else { return };
         let index = Section::Plans.index();
-        self.branch[index] = if plan.date == state.now.date { TODAY } else { COMING };
+        self.branch[index] = if state.calendars.includes(plan, state.now.date) { TODAY } else { COMING };
         self.entry[index] = Some(id);
         self.open(Section::Plans, cx);
     }
@@ -423,7 +527,9 @@ impl Sheet {
     }
 
     pub(super) fn turn_month(&mut self, months: i64, cx: &mut Cx) {
-        self.shown_month = Some(self.month(&cx.view).plus_months(months));
+        let month = self.month(&cx.view).plus_months(months);
+        self.shown_month = Some(month);
+        cx.send(Command::Calendar(crate::calendars::Action::Month(month)));
         self.lay(cx.canvas, &cx.view);
         self.repaint(if self.section == Section::Glance { Zone::Month } else { Zone::Branches }, cx);
     }
@@ -437,16 +543,26 @@ impl Sheet {
         let top = column.y + BRANCH * (PICKED + 1) as f32 + 10.0;
         let head = Rect::new(column.x + 9.0, top, column.w - 18.0, HEAD);
         let days = Rect { y: head.bottom() + 2.0, h: NAMES + WEEK_SMALL * 6.0, ..head };
-        (days.bottom() <= column.bottom()).then_some((head, days))
+        (days.bottom() <= column.bottom() - BRANCH).then_some((head, days))
     }
 
     pub(super) fn lay_small_month(&mut self, canvas: &mut Canvas, view: &View) {
+        let column = self.frame.branches;
+        let button = Rect { y: column.bottom() - BRANCH, h: BRANCH, ..column };
+        if button.y >= column.y + self.branches.len() as f32 * BRANCH {
+            self.put(Zone::Branches, Spot::Calendars, button);
+        }
         if let Some((head, days)) = self.small_month() {
             self.lay_month(canvas, view, Zone::Branches, head, days, WEEK_SMALL);
         }
     }
 
     pub(super) fn paint_small_month(&self, canvas: &mut Canvas, view: &View) {
+        if let Some(button) = self.area_of(&Spot::Calendars) {
+            let ink = view.desk.ink_soft;
+            pen::sign(canvas, Icon::Link, Point { x: button.x + 18., y: button.center().y }, 17., ink);
+            canvas.text(words::calendars(), Rect { x: button.x + 36., w: button.w - 40., ..button }, pen::body(view), ink);
+        }
         if let Some((head, days)) = self.small_month() {
             self.paint_month(canvas, view, head, days, WEEK_SMALL, true);
         }
@@ -498,6 +614,16 @@ impl Sheet {
                 if Sheet::names_year(week) { name.len() } else { name.char_indices().nth(1).map_or(name.len(), |next| next.0) };
             pen::label(canvas, &name[..short], across(area, index as usize, area.y, 20.0), middle(pen::small(view)), ink);
         }
+        let mut marked = [None; 32];
+        if hot {
+            let last = month.last_of_month();
+            for plan in view.state.plans().take_while(|p| p.date <= last) {
+                let end = view.state.calendars.last_day(plan).min(last);
+                if end >= month {
+                    marked[plan.date.max(month).day as usize..=end.day as usize].fill(Some(plan.id));
+                }
+            }
+        }
         for (date, cell) in days(month, area, week) {
             let place = cell.centered(cell.w.min(28.0), week - 1.0);
             let (now, picked) = (date == today, Some(date) == self.picked);
@@ -513,9 +639,10 @@ impl Sheet {
             };
             let style = if now || picked { Style { size, ..parts::strong() } } else { Style { size, ..pen::fact(view) } };
             pen::label(canvas, &date.day.to_string(), cell, middle(style), ink);
-            if hot && view.state.notes.plans_of(date).next().is_some() {
+            if let Some(id) = marked[date.day as usize] {
                 let dot = Point { x: cell.center().x, y: cell.bottom() - 2.4 };
-                canvas.circle(dot, 1.4, if now { desk.chosen_ink } else { desk.accent });
+                let mark = if view.state.calendars.connected() { view.state.calendars.mark(id, desk) } else { desk.accent };
+                canvas.circle(dot, 1.4, if now { desk.chosen_ink } else { mark });
             }
         }
     }

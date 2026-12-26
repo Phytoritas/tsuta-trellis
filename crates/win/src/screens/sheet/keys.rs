@@ -121,6 +121,9 @@ impl Sheet {
                     self.go_to_choice(cx);
                 }
             }
+            Key::Tab if line == Line::NewPlan && !mods.shift && self.area_of(&Spot::Destination).is_some() => {
+                self.go_to(Spot::Destination, cx);
+            }
             Key::Tab => self.tab(mods.shift, cx),
             Key::Down if matches!(line, Line::NewTodo | Line::NewPlan) => self.go_to_choice(cx),
             _ => return false,
@@ -221,6 +224,16 @@ impl Sheet {
 
     /// Goes to the next part, around at the ends.
     fn tab(&mut self, back: bool, cx: &mut Cx) {
+        if self.section == Section::Plans {
+            match &self.focus {
+                Some(Spot::Branch(_)) if !back && self.area_of(&Spot::Calendars).is_some() => {
+                    return self.go_to(Spot::Calendars, cx);
+                }
+                Some(Spot::Calendars) if back => return self.go_to(Spot::Branch(self.branch()), cx),
+                Some(Spot::Destination) if back => return self.write_in(Line::NewPlan, cx),
+                _ => {}
+            }
+        }
         let zones: &[Zone] = if self.section == Section::Glance { &GLANCE } else { &COLUMNS };
         let usual = if self.section == Section::Glance { None } else { Some(Zone::List) };
         let here = self.zone().or(usual).and_then(|here| zones.iter().position(|zone| *zone == here));

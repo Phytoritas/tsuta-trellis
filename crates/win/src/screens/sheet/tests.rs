@@ -573,3 +573,77 @@ fn memo_only_appointment_changes_preserve_time_and_identity() {
     assert_eq!(changed, &crate::notes::Plan { memo: "온실 사진 2장".into(), ..old });
     assert!(!table.sent.iter().any(|command| matches!(command, Command::RemovePlan(_))));
 }
+
+#[test]
+fn calendars_between_the_month_the_list_and_the_appointment_editor() {
+    let _turn = words::speak(Language::Korean);
+    let mut table = Table::new(Part::Calendar, 1920., 1080.);
+    demo::calendars(&mut table.state, "busy-day");
+    table.everything_changed();
+    table.paint();
+    table.press_name("캘린더 연결");
+    assert!(matches!(table.sent.last(), Some(Command::Open(Screen::Calendars, Part::Usual))));
+    table.press_name("일정 적기");
+    table.keys(&[Key::Tab, Key::Enter]);
+    let Some(Command::Menu(menu)) = table.sent.last() else { panic!() };
+    assert_eq!(menu.items.len(), 4);
+    assert!(menu.items[2].ticked && menu.items[2].text.contains("온실 연구팀"));
+    let choice = menu.items.last().unwrap().command.clone().unwrap();
+    table.shown.orders.commands.push(choice);
+    table.settle();
+    assert!(matches!(table.state.settings.calendar, Some(crate::calendars::Destination::Kakao(_))));
+    table.press_name("일정 적기");
+    table.write("오후 4시 연구실 회의");
+    table.keys(&[Key::Enter]);
+    let id = table.state.plans().find(|p| p.title == "연구실 회의").unwrap().id;
+    assert_eq!(table.state.calendars.event(id).unwrap().id.service, tsuta_agenda::Service::Kakao);
+    assert!(table.chosen().iter().any(|s| s.starts_with("연구실 회의")));
+    table.keys(&[Key::Down, Key::Enter]);
+    let replace = |table: &mut Table, text: &str| {
+        let all = Mods { ctrl: true, ..Mods::default() };
+        table.shown.key(&table.state, &mut table.canvas, Key::Letter('A'), all);
+        table.write(text);
+    };
+    replace(&mut table, "겨울 연구실 회의");
+    table.keys(&[Key::Tab]);
+    replace(&mut table, "12월 24일 오후 5시");
+    table.keys(&[Key::Tab]);
+    replace(&mut table, "온실 앞에서 만나요");
+    table.keys(&[Key::Enter]);
+    let plan = table.state.plan(id).unwrap();
+    assert_eq!((&*plan.title, plan.begin, &*plan.memo), ("겨울 연구실 회의", Some(1020), "온실 앞에서 만나요"));
+    table.keys(&[Key::Delete]);
+    assert!(table.state.plan(id).is_none());
+    assert!(table.state.notes.plans.iter().all(|p| !p.title.contains("연구실")));
+    table.press_name("다음 달");
+    assert!(matches!(table.sent.last(), Some(Command::Calendar(crate::calendars::Action::Month(day))) if day.month == 1));
+}
+
+#[test]
+fn calendars_with_restricted_titles_and_events_that_changed_during_an_edit() {
+    let _turn = words::speak(Language::Korean);
+    let mut table = Table::new(Part::Calendar, 1920., 1080.);
+    demo::calendars(&mut table.state, "busy-day");
+    table.everything_changed();
+    table.press_name("톡캘린더 일정");
+    table.keys(&[Key::Enter, Key::Delete]);
+    assert!(!table.sent.iter().any(|c| matches!(c, Command::RemovePlan(_))));
+    assert!(!table.names().iter().any(|n| matches!(n.name.as_str(), "고치기" | "삭제")));
+    assert!(table.chosen().iter().any(|s| s.contains("시간만 알려 줘요")));
+    table.press_name("겨울철 온실");
+    assert!(table.chosen().iter().any(|s| s.contains("이날 일정만")));
+    table.keys(&[Key::Enter]);
+    table.write("가");
+    let service = tsuta_agenda::Service::Google;
+    let mut events = table.state.calendars.events_of(service);
+    events.iter_mut().find(|e| e.repeats).unwrap().memo = "도서관에서 만나요".to_owned();
+    table.state.calendar_news(tsuta_agenda::News::Events(service, events.into()), &mut crate::engine::Reply::default());
+    table.everything_changed();
+    table.keys(&[Key::Enter]);
+    assert!(!table.sent.iter().any(|c| matches!(c, Command::ChangePlan(_))));
+    assert!(table.sent.iter().any(|c| matches!(c, Command::Say(s) if s.contains("최신 내용"))));
+    table.press_name("12월 25일");
+    for title in ["출장", "야간 관측"] {
+        assert!(table.names().iter().any(|n| n.name.starts_with(title)));
+    }
+}

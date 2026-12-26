@@ -149,6 +149,10 @@ words! {
     not_opened: "열지 못했어요", "It could not be opened";
     noted: "할 일에 넣었어요", "Added to your tasks";
     planned: "일정에 넣었어요", "Added to your plans";
+    calendars: "캘린더 연결", "Calendars";
+    this_pc: "이 PC", "This PC";
+    kept_here: "캘린더에 보내지 못해 이 PC에 저장했어요", "Couldn’t reach the calendar. Saved on this PC.";
+    five_minutes: "톡캘린더는 5분 단위로 시간을 정해 주세요", "Use five-minute intervals for KakaoTalk.";
     put_away: "책상을 저장했어요", "The desk is saved";
     laid_out: "책상을 다시 열었어요", "The desk is open again";
     slept: "풍경 소리를 천천히 껐어요", "The scenery sounds faded out";
@@ -376,6 +380,30 @@ pub(crate) fn speak(language: Language) -> std::sync::MutexGuard<'static, ()> {
     let turn = TURN.lock().unwrap_or_else(|broken| broken.into_inner());
     language.select();
     turn
+}
+
+pub fn provider(service: tsuta_agenda::Service) -> &'static str {
+    match service {
+        tsuta_agenda::Service::Google => either("Google 캘린더", "Google Calendar"),
+        tsuta_agenda::Service::Kakao => either("톡캘린더", "KakaoTalk Calendar"),
+    }
+}
+
+pub fn calendar_trouble(problem: tsuta_agenda::Trouble) -> &'static str {
+    use tsuta_agenda::Trouble::*;
+    match problem {
+        Offline => either("인터넷 연결을 확인해 주세요", "Check your internet connection."),
+        Refused => either("다시 연결하고 캘린더 접근을 허용해 주세요", "Connect again and allow calendar access."),
+        WrongKeys => either("앱 키와 리다이렉트 주소를 확인해 주세요", "Check your app keys and redirect URI."),
+        SignedOut => either("로그인이 만료돼 다시 연결해 주세요", "Your session ended. Connect again."),
+        NotAllowed => either("캘린더 API와 접근 권한을 확인해 주세요", "Check the calendar API and permissions."),
+        Gone => either(
+            "다른 곳에서 바뀐 일정이라 최신 내용을 확인해 주세요",
+            "The event changed elsewhere. Check the latest version.",
+        ),
+        Busy => either("요청이 많아 잠시 후 다시 연결할게요", "Too many requests. We’ll retry shortly."),
+        Other => either("잠시 후 다시 시도해 주세요", "Try again in a moment."),
+    }
 }
 
 #[cfg(test)]

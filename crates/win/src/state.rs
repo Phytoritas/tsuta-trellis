@@ -298,6 +298,7 @@ pub struct State {
     /// Pinned clips first, then the newest.
     pub clips: Vec<Clip>,
     pub notes: Notes,
+    pub calendars: crate::calendars::Calendars,
     pub drawer: Vec<crate::drawer::Thing>,
     pub moments: crate::moments::Moments,
     pub weather: Option<Weather>,
@@ -382,6 +383,7 @@ impl State {
             quiet: Quiet::Off,
             clips: Vec::new(),
             notes,
+            calendars: Default::default(),
             drawer: Vec::new(),
             moments: Default::default(),
             weather: None,
@@ -459,6 +461,7 @@ pub enum What {
     Quiet,
     Clips,
     Notes,
+    Calendars,
     Drawer,
     Moments,
     Weather,
@@ -623,6 +626,8 @@ pub enum Command {
         memo: String,
     },
     ChangePlan(crate::notes::Plan),
+    Calendar(crate::calendars::Action),
+    WriteTo(Option<crate::calendars::Destination>),
     RemovePlan(u64),
 
     // Weather.

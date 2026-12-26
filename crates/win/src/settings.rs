@@ -28,6 +28,7 @@ pub struct Settings {
     pub language: Option<String>,
     /// The weather is asked for only after a city was chosen.
     pub city: Option<City>,
+    pub calendar: Option<crate::calendars::Destination>,
     pub gauges: bool,
     /// Explicit choices only. Other tray icons follow Windows.
     pub tray_pins: Vec<String>,
@@ -55,6 +56,7 @@ impl Default for Settings {
             windows_colours: false,
             language: None,
             city: None,
+            calendar: None,
             gauges: true,
             tray_pins: Vec::new(),
             tray_hidden: Vec::new(),

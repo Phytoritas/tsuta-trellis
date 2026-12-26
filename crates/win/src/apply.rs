@@ -52,6 +52,13 @@ impl State {
                 return None;
             }
 
+            Command::WriteTo(destination) => {
+                if &self.settings.calendar == destination {
+                    return None;
+                }
+                self.settings.calendar = destination.clone();
+                return Some(What::Settings);
+            }
             Command::Theme(choice) => {
                 self.settings.theme = *choice;
                 match choice {
@@ -99,6 +106,7 @@ impl State {
             Command::Speak(code) => {
                 let known = code.as_deref().and_then(Language::from_code);
                 known.unwrap_or_else(Language::windows).select();
+                self.calendars.translate();
                 self.settings.language = known.map(|known| known.code().to_owned());
                 if let Some(city) = &mut self.settings.city {
                     city.translate();

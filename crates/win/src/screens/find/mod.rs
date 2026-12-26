@@ -588,6 +588,13 @@ impl Find {
     }
 
     fn ask_for_preview(&mut self, cx: &mut Cx) {
+        if matches!(self.row(), Some(Row::Plan))
+            && let Some(plan) = self.answer.as_deref().and_then(rows::appointment)
+            && plan.date.first_of_month() != cx.state.now.date.first_of_month()
+            && cx.state.calendars.connected()
+        {
+            cx.send(Command::Calendar(crate::calendars::Action::Month(plan.date)));
+        }
         let path = self.hit().filter(|hit| hit.kind != Kind::App).map(|hit| hit.path.clone());
         if path != self.preview {
             self.preview = path.clone();
@@ -1118,7 +1125,11 @@ impl Find {
             names.push(named(area, format!("{} {}", face.title, face.small).trim_end(), role));
         }
         for ((_, name, _), (_, area)) in self.acts().into_iter().zip(&self.buttons) {
-            names.push(named(*area, name, Role::Button));
+            if matches!(self.row(), Some(Row::Plan)) && view.state.calendars.connected() {
+                names.push(named(*area, &format!("{name} · {}", view.state.destination_label()), Role::Button));
+            } else {
+                names.push(named(*area, name, Role::Button));
+            }
         }
         for ((_, words, about), area) in Self::tips(view.state.dark).into_iter().zip(&self.tips) {
             names.push(named(*area, &format!("{about} {words}"), Role::Button));

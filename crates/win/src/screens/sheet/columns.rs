@@ -264,7 +264,7 @@ impl Sheet {
         match self.section {
             Section::Notes if self.memos() => self.put(Zone::List, Spot::WriteMemo, Rect { h: FIELD, ..above }),
             Section::Notes if head > 0.0 => self.put(Zone::List, Spot::Line(Line::NewTodo), Rect { h: FIELD, ..above }),
-            Section::Plans => self.put(Zone::List, Spot::Line(Line::NewPlan), Rect { h: FIELD, ..above }),
+            Section::Plans => self.lay_new_plan(view, Rect { h: FIELD, ..above }),
             Section::Desks => self.lay_desk_head(Rect { h: FIELD, ..above }),
             Section::Scenery => self.lay_mixer(view),
             _ => {}
@@ -312,7 +312,7 @@ impl Sheet {
             Section::Glance => Vec::new(),
             Section::Clips => self.clip_deeds(view),
             Section::Notes => self.note_deeds(view),
-            Section::Plans => self.plan_deeds(),
+            Section::Plans => self.plan_deeds(view),
             Section::Sky => self.sky_deeds(view),
             Section::Desks => self.desk_deeds(view),
             Section::Scenery => self.scene_deeds(),
@@ -486,7 +486,11 @@ impl Sheet {
                 pen::excerpt(canvas, words, room, style, desk.ink);
             }
         }
-        if !matches!(card.top, Top::Words(_)) {
+        if self.section == Section::Plans && view.state.calendars.connected() {
+            let available = end - line.y - FACT * card.facts.len() as f32 - 52.;
+            let room = Rect { h: available.clamp(line.h, pen::title().line_height() * 4.0 + 0.1), ..line };
+            line.h = pen::excerpt(canvas, &card.title, room, pen::title(), desk.ink).max(line.h);
+        } else if !matches!(card.top, Top::Words(_)) {
             canvas.text(&card.title, line, pen::title(), desk.ink);
         }
         let mut below = Rect::new(line.x, line.bottom() + 6.0, line.w, 0.0);
