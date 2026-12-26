@@ -15,13 +15,16 @@ use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, HWND_MESSAGE};
 use windows::core::{GUID, HSTRING, Owned, PCWSTR, w};
 
 type Owners = HashMap<String, Vec<HWND>>;
+/// With their places in the order of Explorer.
+type Listed = Vec<(Option<usize>, Entry)>;
 
-pub(super) fn read(mut buttons: Vec<(&mut TrayIcon, Rect)>, arrow: Option<Rect>) {
+/// What Settings lists. The key has to outlive the entries.
+fn listed() -> Option<(Owned<HKEY>, Listed)> {
     let mut key = Owned::<HKEY>::default();
     let path = w!("Control Panel\\NotifyIconSettings");
-    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, path, None, KEY_READ, &mut *key) }.is_err() {
-        return;
-    }
+    unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, path, None, KEY_READ, &mut *key) }
+        .ok()
+        .ok()?;
     let order = Entry(*key, HSTRING::new())
         .bytes(w!("UIOrderList"), RRF_RT_REG_BINARY)
         .unwrap_or_default();
@@ -33,15 +36,37 @@ pub(super) fn read(mut buttons: Vec<(&mut TrayIcon, Rect)>, arrow: Option<Rect>)
         .map(|(index, bytes)| (u64::from_le_bytes(*bytes).to_string(), index))
         .collect();
     let mut entries = Vec::new();
-    let mut owners = None;
     let mut name = [0; 256];
     for index in 0.. {
         if unsafe { RegEnumKeyW(*key, index, Some(&mut name)) }.is_err() {
             break;
         }
         let name = until_end(&name);
-        let index = indices.get(&name).copied();
-        let entry = Entry(*key, name.into());
+        entries.push((indices.get(&name).copied(), Entry(*key, name.into())));
+    }
+    Some((key, entries))
+}
+
+/// The keys of the icons Windows shows beside the clock, with their order. Known before Explorer answers.
+pub(super) fn promoted() -> HashMap<String, usize> {
+    let Some((_key, entries)) = listed() else {
+        return HashMap::new();
+    };
+    let shown = entries
+        .into_iter()
+        .filter(|(_, entry)| entry.number(w!("IsPromoted")) == Some(1));
+    shown
+        .filter_map(|(index, entry)| Some((entry.identity()?, index.unwrap_or(usize::MAX))))
+        .collect()
+}
+
+pub(super) fn read(mut buttons: Vec<(&mut TrayIcon, Rect)>, arrow: Option<Rect>) {
+    let Some((_key, listed)) = listed() else {
+        return;
+    };
+    let mut entries = Vec::new();
+    let mut owners = None;
+    for (index, entry) in listed {
         let tip = entry.text(w!("InitialTooltip")).unwrap_or_default();
         let exact = !tip.is_empty() && buttons.iter().any(|(icon, _)| icon.name == tip);
         if let Some((key, area)) = entry.locate(&mut owners, exact) {
@@ -191,6 +216,15 @@ impl Entry {
             .map(u16::from_le_bytes)
             .collect::<Vec<_>>();
         Some(until_end(&letters))
+    }
+
+    fn identity(&self) -> Option<String> {
+        if let Some(guid) = self.text(w!("IconGuid")) {
+            let guid = GUID::try_from(guid.trim_matches(['{', '}'])).ok()?;
+            return Some(format!("guid:{guid:?}"));
+        }
+        let path = executable(&self.text(w!("ExecutablePath"))?)?;
+        Some(format!("{}:{path}", self.number(w!("UID"))?))
     }
 
     fn locate(&self, owners: &mut Option<Owners>, exact: bool) -> Option<(String, Rect)> {

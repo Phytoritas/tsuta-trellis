@@ -2,8 +2,8 @@
 //! answer even while UI Automation or an appbar is waiting for Explorer.
 
 use super::live::{CHANGED, Link, RAISE};
-use super::trace;
 use super::wire::Update;
+use super::{snapshots, trace};
 use crate::Picture;
 use crate::explorer::taskbar;
 use crate::pump::{Ear, Listener, Pump};
@@ -35,6 +35,7 @@ impl Host {
         let make = move |_| {
             let window = Window::new(link)?;
             if !cfg!(test) && std::env::var_os("TSUTA_HOME").is_none() {
+                window.relay.link.pins(snapshots::promoted());
                 window.announce();
             }
             Ok(window)

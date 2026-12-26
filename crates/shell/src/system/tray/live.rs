@@ -6,6 +6,7 @@ use super::{TrayIcon, TrayState, TrayWish, snapshots};
 use crate::pump::{WM_OWN, lock};
 use crate::windows::{Process, process_of};
 use crate::{Event, Picture, Rect, Sink, WindowId};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
@@ -32,6 +33,8 @@ struct Book {
     reading: bool,
     next: u64,
     clients: Vec<Client>,
+    /// Where Windows shows the icons, until Explorer tells it itself.
+    pins: HashMap<String, usize>,
     places: Vec<(String, Rect)>,
     viewing: bool,
 }
@@ -61,7 +64,7 @@ impl Book {
         self.clients.retain(|c| c.recipient.exists());
         let mut state = self.fallback.clone();
         state.attention = self.clients.iter().any(|c| c.activity.marked);
-        merge(&mut state.icons, self.clients.clone());
+        merge(&mut state.icons, self.clients.clone(), &self.pins);
         state
     }
 }
@@ -180,6 +183,10 @@ impl Link {
             book.queued = false;
             book.changed(true);
         }
+    }
+
+    pub(super) fn pins(&self, pins: HashMap<String, usize>) {
+        lock(&self.0).pins = pins;
     }
 
     pub(crate) fn check_order(&self) {
@@ -410,8 +417,9 @@ fn key(address: Address, process: u32) -> Option<String> {
     Some(format!("{}:{}", address.uid, file.to_str()?.to_lowercase()))
 }
 
-fn merge(icons: &mut Vec<TrayIcon>, clients: Vec<Client>) {
+fn merge(icons: &mut Vec<TrayIcon>, clients: Vec<Client>, pins: &HashMap<String, usize>) {
     let mut additional = Vec::new();
+    let place = |key: &Option<String>| key.as_ref().and_then(|key| pins.get(key)).copied();
     for client in clients {
         let found = icons
             .iter()
@@ -441,7 +449,7 @@ fn merge(icons: &mut Vec<TrayIcon>, clients: Vec<Client>) {
                 id: client.id.clone(),
                 key: None,
                 name: String::new(),
-                promoted: false,
+                promoted: place(&client.key).is_some(),
                 picture: None,
                 plain: false,
             });
@@ -461,6 +469,7 @@ fn merge(icons: &mut Vec<TrayIcon>, clients: Vec<Client>) {
             icon.plain = client.plain;
         }
     }
+    additional.sort_by_key(|icon| place(&icon.key).unwrap_or(usize::MAX));
     icons.extend(additional);
 }
 
@@ -527,6 +536,21 @@ mod tests {
         assert!(icons[0].promoted);
         assert_eq!(icons[0].key, key);
         let id = icons[0].id.clone();
+        // Before Explorer has answered, the settings of Windows tell where an icon belongs.
+        let early = Link::default();
+        early.pins(key.clone().into_iter().map(|key| (key, 0)).collect());
+        early.update(
+            Update {
+                message: NIM_ADD,
+                address,
+                callback: Some(WM_APP + 10),
+                ..Default::default()
+            },
+            Some(picture(20)),
+        );
+        let mut first = Vec::new();
+        early.merge(&mut first);
+        assert!(first[0].promoted);
         link.act(&TrayWish::Places(vec![(
             id.clone(),
             Rect::new(5, 5, 32, 32),
