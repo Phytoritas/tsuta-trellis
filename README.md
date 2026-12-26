@@ -49,6 +49,7 @@ Install both programs for your account without administrator rights. Windows Exp
 | Pick up work | Save the current desk with a note and reopen its folders and windows later. An optional record helps you retrace the day. |
 | Tidy windows | Right-click the leaf to place windows in halves or columns, on one monitor or on all of them. Change the width of your main window or undo the layout. |
 | Connections and alerts | Click the network or Bluetooth icon to join Wi-Fi and connect devices. Click the bell to read your notifications by app. |
+| Calendars | Connect Google Calendar and Talk Calendar of KakaoTalk with an app key of your own. Their appointments join the ones you keep on this PC, and new ones go to the calendar you choose. |
 | Tray icons | Click the arrow to see the hidden icons and pin the ones you want on the bar. |
 | Drawer | Gather files, links, pictures and text. Collect them in a folder or create a ZIP. |
 | Moments | Choose where to put a download, pause a transfer, read text in a region of the screen or undo one recent action. |
@@ -312,7 +313,7 @@ After its first start Windows knows the program by this name, so the Run dialog 
 
 ## Privacy and local files
 
-Neither program requires an account or tracks you. Trellis has no network code. Tsuta Win asks Open-Meteo for the weather only after you pick a city, sending the coordinates of that city. Choosing **Search the web** opens a search in your browser. Your clipboard history stays local. Pinned items survive a restart. Recording the day is off by default. When enabled, Pick up work keeps the last 30 days of activity on this PC.
+Neither program requires an account or tracks you. Trellis has no network code. Tsuta Win asks Open-Meteo for the weather only after you pick a city, sending the coordinates of that city. Choosing **Search the web** opens a search in your browser. If you connect a calendar, Tsuta Win talks to Google or Kakao directly and signs you in through your browser. Your clipboard history stays local. Pinned items survive a restart. Recording the day is off by default. When enabled, Pick up work keeps the last 30 days of activity on this PC.
 
 Tsuta Win uses `%LOCALAPPDATA%\Tsuta Win` by default.
 
@@ -320,6 +321,7 @@ Tsuta Win uses `%LOCALAPPDATA%\Tsuta Win` by default.
 | --- | --- |
 | `settings.json`, `pins.json` | Language, appearance, sound mix, city and pinned apps |
 | `notes.json` | Tasks, memos and appointments |
+| `agenda.dat` | Keys and sign-in of connected calendars and a copy of their appointments, encrypted for your Windows account |
 | `clipboard\pinned.json`, `clipboard\*.png` | Pinned clips and their pictures |
 | `drawer.json`, `drawer\` | Items in Drawer and local copies of dropped content |
 | `desks\`, `days\` | Saved desks and the optional activity record |

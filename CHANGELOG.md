@@ -9,6 +9,7 @@
 - Click the network or Bluetooth icon on the bar to join Wi-Fi, pair devices and connect headphones.
 - Click the bell to read notifications by app, open the app or clear notifications. Screen sharing hides the messages.
 - Clear one notification, all of an app or everything, as fast as you like. The middle button and Delete clear too. **Undo** takes the last step back for a few seconds.
+- Connect Google Calendar and Talk Calendar of KakaoTalk. Their appointments stand in the same lists as your own, and you choose where a new one goes. You need an app key of your own from Google or Kakao, and the pane shows the steps.
 - While Tsuta Win replaces the taskbar, Win+N opens the notifications and Win+A opens the connections of the bar. The menu of the leaf turns this off.
 - Click the arrow beside the tray icons to see all of them, and pin the ones you want on the bar. The arrow carries a dot when a hidden icon changed.
 - Tidy the windows of one monitor or of all monitors in one step. Drag a window to another monitor in the same pane.
