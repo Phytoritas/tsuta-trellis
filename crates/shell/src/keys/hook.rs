@@ -31,6 +31,8 @@ struct State {
 }
 thread_local! {
     static STATE: Cell<Option<State>> = const { Cell::new(None) };
+    /// Windows already saw a chord during this press, so its own Start stays closed.
+    static MASKED: Cell<bool> = const { Cell::new(false) };
 }
 
 fn read(key: VIRTUAL_KEY) -> i16 {
@@ -64,9 +66,14 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             };
             match act {
                 Act::Mask => {
+                    MASKED.set(false);
                     post(MASK);
                 }
                 Act::Start => {
+                    // A short press on a busy PC ends before the message arrives. This is the last moment.
+                    if !MASKED.get() {
+                        MASKED.set(mask());
+                    }
                     post(START);
                 }
                 Act::Explorer => {
@@ -138,7 +145,6 @@ pub(super) struct Hook {
     take: Take,
     keyboard: Option<HHOOK>,
     mouse: Option<HHOOK>,
-    masked: bool,
     waiting: Option<u32>,
     _desktop: Watch,
     sink: Sink,
@@ -155,7 +161,6 @@ impl Hook {
                 take,
                 keyboard: None,
                 mouse: None,
-                masked: false,
                 waiting: None,
                 sink,
                 _desktop: Watch::new(window, 0, &[(change, change)]),
@@ -174,7 +179,7 @@ impl Hook {
 
     fn stop(&mut self) {
         STATE.set(None);
-        self.masked = false;
+        MASKED.set(false);
         self.cancel();
         self.stop_mouse();
         if let Some(hook) = self.keyboard.take() {
@@ -209,15 +214,15 @@ impl Hook {
         let watching = STATE.get().and_then(|s| s.press.alone()).is_some();
         let ready = !watching || self.watch_mouse().is_ok();
         let clicked = clicked_since_down(read);
-        self.masked = ready && mask() && !clicked;
-        if !self.masked {
+        MASKED.set(ready && (MASKED.get() || mask()) && !clicked);
+        if !MASKED.get() {
             self.abandon();
         }
     }
 
     fn abandon(&mut self) {
         self.stop_mouse();
-        self.masked = false;
+        MASKED.set(false);
         if let Some(mut state) = STATE.get() {
             state.press.interrupt();
             STATE.set(Some(state));
@@ -280,7 +285,7 @@ impl Hook {
         {
             return;
         }
-        if !registered && action != START && !self.masked {
+        if !registered && action != START && !MASKED.get() {
             mask();
         }
         self.deliver();
@@ -312,7 +317,7 @@ impl Listener for Hook {
             MASK if self.take.start => self.win_down(),
             START => {
                 self.stop_mouse();
-                if std::mem::take(&mut self.masked) {
+                if MASKED.take() {
                     self.activate(START);
                 }
             }
@@ -334,7 +339,7 @@ impl Listener for Hook {
             {
                 self.stop_mouse();
                 self.activate(message);
-                self.masked = false;
+                MASKED.set(false);
             }
             WM_TIMER if w.0 == RELEASE && self.mouse.is_some() => {
                 let win = STATE.get().and_then(|s| s.press.alone());
