@@ -90,6 +90,7 @@ enum News {
     SleepChoices(bool, bool),
     SystemFailed,
     BinEmptied,
+    Ejected(String, Result<(), tsuta_shell::system::drives::Busy>),
     Programs(programs::Update),
     Calendar(tsuta_agenda::News),
     Index(tsuta_index::Event),
@@ -979,6 +980,7 @@ impl Engines {
             }
             News::SystemFailed => reply.say(crate::words::either("Windows에서 실행하지 못했어요", "Windows could not do that")),
             News::BinEmptied => reply.say(crate::words::either("휴지통을 비웠어요", "Recycle Bin emptied")),
+            News::Ejected(name, result) => reply.say(&crate::drives::answer(&name, result)),
             News::Programs(update) => self.program_update(update, state, reply),
             News::Calendar(news) => {
                 let had_target = state.settings.calendar.is_some();
@@ -1536,6 +1538,15 @@ impl Engine for Engines {
             Command::WindowsSettings => self.open_address(w!("ms-settings:")),
             Command::Link(wish) => self.link(state, wish, &mut reply),
             Command::NetworkSettings => self.open_address(w!("ms-settings:network")),
+            Command::Drives(crate::drives::Wish::Settings) => self.open_address(w!("ms-settings:connecteddevices")),
+            Command::Drives(crate::drives::Wish::Eject { id, name }) => {
+                let post = self.post.clone();
+                // Programs may take seconds to let go, and other errands must not wait for them.
+                std::thread::spawn(move || {
+                    let result = tsuta_shell::system::drives::eject(&id);
+                    post.put(News::Ejected(name, result));
+                });
+            }
             Command::SoundSettings => self.open_address(w!("ms-settings:sound")),
             Command::Programs(wish) => self.program_wish(wish, state, &mut reply),
             Command::WatchLoad(on) => {

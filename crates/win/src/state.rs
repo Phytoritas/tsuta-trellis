@@ -706,6 +706,7 @@ pub enum Command {
         key: String,
         pin: bool,
     },
+    Drives(crate::drives::Wish),
     Capture,
     Alerts,
     AlertSettings,

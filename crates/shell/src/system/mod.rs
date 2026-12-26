@@ -3,6 +3,7 @@
 pub mod alerts;
 pub mod autorun;
 pub mod clipboard;
+pub mod drives;
 pub mod input;
 pub mod links;
 pub mod load;

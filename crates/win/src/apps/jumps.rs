@@ -10,6 +10,7 @@ use std::any::Any;
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use trellis_files::api::Picture;
+use tsuta_shell::system::drives;
 use tsuta_shell::windows::jumps::{self, Action, Group, Jump};
 use tsuta_ui::icons::Icon;
 
@@ -22,6 +23,7 @@ pub(crate) struct Rows {
 enum Answer {
     List(Weak<()>, String, Vec<Jump>),
     Icons(Weak<()>, Vec<(usize, Arc<Picture>)>),
+    Devices(Weak<()>, Vec<drives::Device>),
 }
 
 impl Rows {
@@ -32,6 +34,11 @@ impl Rows {
         }
         *self = Self::default();
         if cx.state.starts.is_none() {
+            return;
+        }
+        if crate::drives::asks(&cx.state.menu) {
+            let visit = Arc::downgrade(&self.visit);
+            cx.orders.work(move || Answer::Devices(visit, drives::devices()));
             return;
         }
         let key = cx.state.menu.items.iter().find_map(|item| match item.command.as_ref()? {
@@ -74,6 +81,10 @@ impl Rows {
                         item.picture = Some(icon);
                     }
                 }
+            }
+            Answer::Devices(visit, devices) if visit.upgrade().is_some() => {
+                self.extra = crate::drives::entries(devices);
+                added = self.extra.len();
             }
             _ => return 0,
         }

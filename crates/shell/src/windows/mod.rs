@@ -22,11 +22,12 @@ pub use helper::serve_looks;
 pub use list::{Action, Call, Entry, Group, List, WindowChange};
 pub use looks::{Look, icon_of};
 pub use pins::{Pin, Pins};
-pub use program::Program;
+pub use program::{Program, is_start};
 pub use recent::Recent;
 pub use start::{Start, Target, select_file};
 pub use thumbnail::Thumbnail;
 
+pub(crate) use looks::described;
 pub(crate) use program::{Process, process_of};
 pub(crate) use recent::recent_of;
 pub(crate) use rules::{Cloak, Facts, seen_frame};

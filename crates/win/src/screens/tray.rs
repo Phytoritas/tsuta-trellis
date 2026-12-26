@@ -5,7 +5,7 @@ use crate::parts::{self, body, bold};
 use crate::state::{Command, Look, State, TrayIcon, What};
 use crate::words;
 use std::time::{Duration, Instant};
-use tsuta_shell::system::tray::TrayWish;
+use tsuta_shell::system::tray::{REMOVAL, TrayWish};
 use tsuta_ui::canvas::{Align, Canvas};
 use tsuta_ui::desk::{BELOW_BAR, ROW_RADIUS};
 use tsuta_ui::geometry::{Point, Rect};
@@ -14,6 +14,11 @@ use tsuta_ui::layers::Motion;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 
 impl TrayIcon {
+    /// Its menu belongs to Windows, so the bar shows one of its own.
+    pub(crate) fn ejects(&self) -> bool {
+        self.key.as_deref() == Some(REMOVAL)
+    }
+
     pub(crate) fn initial(&self) -> Option<char> {
         matches!(self.look, Look::Icon(Icon::App)).then(|| self.name.chars().find(|c| c.is_alphanumeric()).unwrap_or('?'))
     }
@@ -154,6 +159,12 @@ impl Tray {
             {
                 cx.send(Command::PinTray { key: key.clone(), pin: !row.pinned });
             }
+            return;
+        }
+        if row.icon.as_ref().is_some_and(TrayIcon::ejects) && button != Button::Middle {
+            cx.orders.from(self.line(row));
+            cx.send(Command::Menu(crate::drives::menu()));
+            cx.orders.close();
             return;
         }
         let wish = match (&row.icon, button) {

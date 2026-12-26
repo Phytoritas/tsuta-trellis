@@ -26,15 +26,10 @@ pub(super) fn look(program: &Program, window: Option<HWND>, side: u32) -> Look {
             .ok()
             .and_then(taken)
     };
-    let described = |item: &IShellItem2| {
-        unsafe { item.GetString(&PKEY_FileDescription) }
-            .ok()
-            .and_then(taken)
-    };
     let name = app
         .as_ref()
         .and_then(shown)
-        .or_else(|| file.as_ref().and_then(described));
+        .or_else(|| file.as_ref().and_then(description));
     let name = name
         .map(|name| name.trim().to_owned())
         .filter(|name| !name.is_empty());
@@ -51,6 +46,18 @@ pub(super) fn look(program: &Program, window: Option<HWND>, side: u32) -> Look {
 
 fn item(name: impl AsRef<std::ffi::OsStr>) -> Result<IShellItem2> {
     unsafe { SHCreateItemFromParsingName(PCWSTR(wide(name).as_ptr()), None) }
+}
+
+fn description(item: &IShellItem2) -> Option<String> {
+    unsafe { item.GetString(&PKEY_FileDescription) }
+        .ok()
+        .and_then(taken)
+}
+
+/// What a program calls itself. Call it on a worker with COM.
+pub(crate) fn described(path: &std::path::Path) -> Option<String> {
+    let name = description(&item(path).ok()?)?.trim().to_owned();
+    (!name.is_empty()).then_some(name)
 }
 
 fn icon(item: &IShellItem2, side: u32) -> Result<Picture> {

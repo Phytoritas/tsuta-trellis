@@ -621,6 +621,9 @@ impl Bar {
             (Piece::Sound, Button::Right) => Command::Mute(!cx.state.sounds.muted),
             (Piece::Scenery, Button::Right) => Command::Toggle(Screen::Sound, Part::Usual),
             (Piece::Theme, Button::Right) => Command::Menu(Menu { items: theme_choices(cx.state) }),
+            (Piece::Tray(id), Button::Left | Button::Right) if tray(cx.state, id).is_some_and(TrayIcon::ejects) => {
+                Command::Menu(crate::drives::menu())
+            }
             (Piece::Tray(id), Button::Left) if clicks == 2 => Command::Tray(TrayWish::Double(id.clone())),
             (Piece::Tray(id), Button::Left) => Command::Tray(TrayWish::Press(id.clone())),
             (Piece::Tray(id), Button::Right) => Command::Tray(TrayWish::Menu(id.clone())),
@@ -1034,18 +1037,6 @@ impl Panel for Bar {
                     cx.send(Command::Menu(own_menu(cx.state)));
                 }
             }
-            Pointer::Wheel(at, notches) if matches!(self.piece_at(at), Some(Piece::Sound)) => {
-                self.turned += notches;
-                let steps = self.turned.trunc();
-                if steps != 0.0 {
-                    self.turned -= steps;
-                    if let Some(area) = self.spot(&Piece::Sound) {
-                        cx.orders.from(area);
-                    }
-                    cx.send(Command::Hint(None));
-                    cx.send(Command::VolumeBy(steps * NOTCH));
-                }
-            }
             Pointer::Wheel(at, notches) if matches!(self.piece_at(at), Some(Piece::Wall)) => {
                 self.turned += notches;
                 if self.turned.abs() >= 1.0 {
@@ -1085,7 +1076,18 @@ impl Panel for Bar {
                     }
                 }
             }
-            Pointer::Wheel(..) => {}
+            // Everywhere else the wheel turns the volume of the PC, and the display follows the pointer.
+            Pointer::Wheel(at, notches) => {
+                self.turned += notches;
+                let steps = self.turned.trunc();
+                if steps != 0.0 {
+                    self.turned -= steps;
+                    let sound = self.spot(&Piece::Sound).filter(|area| area.contains(at));
+                    cx.orders.from(sound.unwrap_or(Rect::new(at.x, 0.0, 0.0, BAR_HEIGHT)));
+                    cx.send(Command::Hint(None));
+                    cx.send(Command::VolumeBy(steps * NOTCH));
+                }
+            }
             Pointer::Leave => {
                 self.pressed = None;
                 self.point_to(None, cx);
@@ -1455,6 +1457,27 @@ mod tests {
         }
         state.starts = None;
         assert!(!own_menu(&state).items.iter().any(|item| item.text == words::windows_colours()));
+    }
+
+    #[test]
+    fn the_wheel_turns_the_volume_wherever_the_bar_has_nothing_else_to_turn() {
+        let _turn = words::speak(Language::Korean);
+        let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
+        let state = demo::state(false);
+        for slim in [false, true] {
+            let (spots, _) = laid_out(&state, 1920.0, slim, &mut canvas);
+            let mut shown = shown(&state, 1920.0, slim, &mut canvas);
+            for spot in &spots {
+                let own = matches!(spot.piece, Piece::Wall | Piece::Scenery | Piece::Desktop);
+                let at = spot.body.center();
+                shown.orders = Orders::default();
+                shown.ask(&state, &mut canvas, |panel, cx| panel.pointer(Pointer::Wheel(at, 0.5), Mods::default(), cx));
+                assert!(!shown.orders.commands.iter().any(|command| matches!(command, Command::VolumeBy(_))));
+                shown.ask(&state, &mut canvas, |panel, cx| panel.pointer(Pointer::Wheel(at, 0.5), Mods::default(), cx));
+                let turned = shown.orders.commands.iter().any(|command| matches!(command, Command::VolumeBy(by) if *by == NOTCH));
+                assert_eq!(turned, !own, "{:?}", spot.piece);
+            }
+        }
     }
 
     #[test]

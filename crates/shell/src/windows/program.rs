@@ -8,7 +8,7 @@ use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
-use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowThreadProcessId};
 use windows::core::PWSTR;
 
 /// Windows with the same key belong together.
@@ -69,6 +69,23 @@ fn own_app_id(window: HWND) -> Option<String> {
         let value = store.GetValue(&PKEY_AppUserModel_ID).ok()?;
         taken(PropVariantToStringAlloc(&value).ok()?).filter(|id| !id.is_empty())
     }
+}
+
+/// Whether a window is the Start menu or the search of Windows itself.
+pub fn is_start(window: HWND) -> bool {
+    let mut class = [0u16; 32];
+    let length = unsafe { GetClassNameW(window, &mut class) } as usize;
+    if String::from_utf16_lossy(&class[..length]) != "Windows.UI.Core.CoreWindow" {
+        return false;
+    }
+    let path = Process::open(process_of(window)).and_then(|process| process.path());
+    path.as_deref()
+        .and_then(Path::file_name)
+        .is_some_and(|name| {
+            ["SearchHost.exe", "StartMenuExperienceHost.exe"]
+                .iter()
+                .any(|start| name.eq_ignore_ascii_case(start))
+        })
 }
 
 /// A process that is only looked at.
