@@ -192,7 +192,7 @@ gh attestation verify .\Tsuta-Win-Setup.exe --repo Phytoritas/tsuta-win
 
 `tsuta-win.exe`와 `tsuta-trellis.exe`를 같은 폴더에 두고 `tsuta-win.exe`를 실행하세요. 첫 화면에서 Windows와 함께 켜기, 작업 표시줄 대신 쓰기, 배경화면으로 쓰기, Windows 창에도 테마 적용, 폴더와 <kbd>Win</kbd>+<kbd>E</kbd>를 Trellis로 열기를 고릅니다. 모두 꺼 두면 Windows 작업 표시줄과 나란히 써 볼 수 있습니다. Trellis만 따로 실행해도 됩니다.
 
-- **작업 표시줄.** 잎을 오른쪽 버튼으로 누르고 **Windows 작업 표시줄 대신 쓰기**를 끄세요. **Tsuta Win 끝내기**로 종료해도 작업 표시줄이 돌아옵니다. 바탕화면은 계속 Windows 탐색기가 맡습니다. **Windows를 켤 때 함께 켜기**도 같은 메뉴에 있습니다. 작업 표시줄을 대신하는 동안에는 <kbd>Win</kbd> 키가 지금 한눈에를 엽니다.
+- **작업 표시줄.** 잎을 오른쪽 버튼으로 누르고 **Windows 작업 표시줄 대신 쓰기**를 끄세요. **Tsuta Win 끝내기**로 종료해도 작업 표시줄이 돌아옵니다. 바탕화면은 계속 Windows 탐색기가 맡습니다. **Windows를 켤 때 함께 켜기**도 같은 메뉴에 있습니다. 작업 표시줄을 대신하는 동안에는 <kbd>Win</kbd> 키가 지금 한눈에를, <kbd>Win</kbd>+<kbd>N</kbd>이 알림을, <kbd>Win</kbd>+<kbd>A</kbd>가 연결 창을 엽니다.
 - **테마.** 같은 메뉴의 **Windows 창에도 테마 적용**을 켜면 탐색기와 설정, 제목 표시줄이 Tsuta Win의 색을 씁니다. 제목 표시줄을 직접 그리는 앱은 원래 모습 그대로입니다. 끄거나 Tsuta Win을 끝내면 이전 색으로 돌아갑니다.
 - **폴더 열기.** Trellis에서 <kbd>Ctrl</kbd>+<kbd>,</kbd>를 누르고 **켜기와 닫기**로 가세요. **폴더를 Trellis로 열기**와 **Win+E로 Trellis 열기**를 따로 끌 수 있습니다. 그동안 다른 프로그램에서 바꾸지 않은 연결은 이전 설정으로 돌아갑니다.
 - **적용 범위.** 폴더나 드라이브 하나를 열 때 적용합니다. 내 PC, 휴지통, 네트워크, 바탕화면, 압축 폴더는 Windows 탐색기가 맡습니다. 일부 Windows 11에서는 폴더와 <kbd>Win</kbd>+<kbd>E</kbd>가 탐색기로 열립니다. Tsuta Win이 켜져 있으면 Trellis로 넘겨주므로 탐색기 창이 잠깐 보일 수 있습니다. Tsuta Win 없이 쓸 때는 Trellis 실행 중에 <kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>E</kbd>를 쓰세요. 해당 단축키를 켜고 다른 프로그램이 쓰지 않을 때 작동합니다.
