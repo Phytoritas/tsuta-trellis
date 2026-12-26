@@ -93,7 +93,7 @@ impl Process {
         Some(String::from_utf16_lossy(&letters[..length as usize]).into())
     }
 
-    fn app_id(&self) -> Option<String> {
+    pub(crate) fn app_id(&self) -> Option<String> {
         let mut letters = [0u16; 256];
         let mut length = letters.len() as u32;
         let place = Some(PWSTR(letters.as_mut_ptr()));
@@ -103,10 +103,16 @@ impl Process {
 
     /// Together with the number this names a process for good, because Windows uses numbers again.
     pub fn started(&self) -> Option<u64> {
+        self.times().map(|(started, _, _)| started)
+    }
+
+    pub(crate) fn times(&self) -> Option<(u64, u64, u64)> {
         let mut times = [FILETIME::default(); 4];
         let [made, ended, kernel, user] = &mut times;
         unsafe { GetProcessTimes(self.0, made, ended, kernel, user) }.ok()?;
-        Some(u64::from(times[0].dwHighDateTime) << 32 | u64::from(times[0].dwLowDateTime))
+        let [started, ended, kernel, user] =
+            times.map(|t| u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime));
+        Some((started, ended, kernel + user))
     }
 }
 

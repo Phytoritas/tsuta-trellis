@@ -61,6 +61,8 @@ pub fn all() -> Vec<Deed> {
         deed("비행기 모드 켜기", "Airplane mode on", Icon::Airplane, Command::Link(Wish::Airplane(true))),
         deed("비행기 모드 끄기", "Airplane mode off", Icon::Airplane, Command::Link(Wish::Airplane(false))),
         deed("빠른 설정 열기", "Open quick settings", Icon::Gear, open(Screen::Connections, Part::Usual)),
+        deed("실행 중인 프로그램", "Running programs", Icon::Monitor, open(Screen::Load, Part::Processor)),
+        deed("시작 프로그램", "Startup programs", Icon::Windows, open(Screen::Load, Part::Startup)),
     ]
 }
 

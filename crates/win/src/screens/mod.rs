@@ -6,6 +6,7 @@ pub mod drawer;
 mod edge;
 pub mod find;
 mod links;
+pub mod load;
 pub mod moments;
 pub mod resume;
 mod select;
@@ -35,6 +36,7 @@ pub enum Screen {
     Drawer,
     Alerts,
     Connections,
+    Load,
     Calendars,
     Switcher,
     Moments,
@@ -54,7 +56,7 @@ pub enum Screen {
 }
 
 impl Screen {
-    pub const ALL: [Screen; 20] = [
+    pub const ALL: [Screen; 21] = [
         Screen::Sheet,
         Screen::Sound,
         Screen::Tidy,
@@ -63,6 +65,7 @@ impl Screen {
         Screen::Drawer,
         Screen::Alerts,
         Screen::Connections,
+        Screen::Load,
         Screen::Calendars,
         Screen::Switcher,
         Screen::Moments,
@@ -86,6 +89,7 @@ impl Screen {
             Screen::Drawer => Box::new(drawer::Drawer::default()),
             Screen::Alerts => Box::new(alerts::Alerts::default()),
             Screen::Connections => Box::new(links::Connections::default()),
+            Screen::Load => Box::new(load::Pane::default()),
             Screen::Calendars => Box::new(calendars::Pane::default()),
             Screen::Switcher => Box::new(switcher::Switcher::default()),
             Screen::Moments => Box::new(moments::Moments::default()),
@@ -113,6 +117,7 @@ impl Screen {
             Screen::Drawer => "drawer",
             Screen::Alerts => "alerts",
             Screen::Connections => "connections",
+            Screen::Load => "load",
             Screen::Calendars => "calendars",
             Screen::Switcher => "switcher",
             Screen::Moments => "moments",

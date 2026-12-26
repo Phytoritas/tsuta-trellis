@@ -3,6 +3,7 @@
 
 mod calendars;
 mod links;
+mod load;
 use crate::engine::{Engine, Reply};
 use crate::notes::Notes;
 use crate::scenery::Scene;
@@ -15,6 +16,7 @@ use crate::{assets, deeds, when};
 pub use calendars::calendars;
 pub use links::connections;
 use links::demo_link;
+pub use load::programs;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -183,6 +185,7 @@ pub fn state_of(screen: Option<Screen>, part: Part, dark: bool) -> State {
         (Some(Screen::Switcher), _) => switcher(&mut state, 14, 4),
         (Some(Screen::Drawer), _) => drawer(&mut state),
         (Some(Screen::Alerts), _) => alerts(&mut state),
+        (Some(Screen::Load), _) => programs(&mut state, 9),
         (Some(Screen::Moments), _) => moments(&mut state),
         (Some(Screen::Resume), Part::Day) => run(&mut state, &[TRELLIS, "word", "excel", "ppt", "code"]),
         (Some(Screen::Resume), _) => {
@@ -1100,6 +1103,7 @@ impl Engine for Demo {
             reply.change(what);
         }
         match command {
+            Command::Programs(wish) => load::action(state, wish, &mut reply),
             Command::VisitAlerts(true) if !state.tidying.sharing => {
                 state.alerts.unread = false;
                 reply.change(What::Alerts);

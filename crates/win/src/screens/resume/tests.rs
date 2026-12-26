@@ -264,10 +264,14 @@ fn a_press_anywhere_on_the_bar_closes_the_open_screen() {
     assert_eq!(walk.open(), [(Screen::Sheet, Part::Notes)]);
     walk.press_bar(Some(words::notes()));
     assert!(walk.open().is_empty());
-    // So does a part that opens nothing.
+    // The three rings share the same screen and choose a different order.
     walk.press_bar(Some(words::sound()));
     assert_eq!(walk.open().len(), 1);
     walk.press_bar(Some("RAM"));
+    assert_eq!(walk.open(), [(Screen::Load, Part::Memory)]);
+    walk.press_bar(Some("GPU"));
+    assert_eq!(walk.open(), [(Screen::Load, Part::Graphics)]);
+    walk.press_bar(Some("GPU"));
     assert!(walk.open().is_empty());
     // The keys of a calendar are fetched from the browser, so the way there leaves the screen open.
     let calendars = |walk: &Walk| walk.program.screen(Screen::Calendars).is_some_and(|pane| pane.is_open());

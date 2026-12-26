@@ -298,6 +298,7 @@ pub struct State {
     pub input: Option<InputState>,
     /// None until it was measured.
     pub load: Option<LoadState>,
+    pub programs: crate::screens::load::Programs,
     pub alerts: crate::alerts::Inbox,
     pub quiet: Quiet,
     /// Pinned clips first, then the newest.
@@ -385,6 +386,7 @@ impl State {
             power: None,
             input: None,
             load: None,
+            programs: Default::default(),
             alerts: Default::default(),
             quiet: Quiet::Off,
             clips: Vec::new(),
@@ -464,6 +466,7 @@ pub enum What {
     Power,
     Input,
     Load,
+    Programs,
     Alerts,
     Quiet,
     Clips,
@@ -488,6 +491,10 @@ pub enum Part {
     Usual,
     Search,
     Run,
+    Processor,
+    Memory,
+    Graphics,
+    Startup,
     Bluetooth,
     Weather,
     Music,
@@ -745,5 +752,6 @@ pub enum Command {
     OpenTrellis,
     /// Measure the load all the time, while somebody looks at it. Otherwise it is measured now and then.
     WatchLoad(bool),
+    Programs(crate::screens::load::Wish),
     Quit,
 }

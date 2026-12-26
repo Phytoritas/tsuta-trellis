@@ -8,6 +8,7 @@ mod colours;
 mod folders;
 mod links;
 mod personal;
+mod programs;
 mod tasks;
 mod wallpaper;
 use crate::engine::{Attention, Engine, Reply};
@@ -89,6 +90,7 @@ enum News {
     SleepChoices(bool, bool),
     SystemFailed,
     BinEmptied,
+    Programs(programs::Update),
     Calendar(tsuta_agenda::News),
     Index(tsuta_index::Event),
     Scenery(tsuta_audio::Event),
@@ -211,6 +213,7 @@ pub struct Engines {
     card: Arc<Mutex<Option<CardMeter>>>,
     card_begun: bool,
     watch: Option<LoadWatch>,
+    program_watch: programs::Watch,
     /// Somebody points at the rings.
     watched: bool,
     screen_on: bool,
@@ -240,7 +243,7 @@ impl Engines {
         let (mut kept, settings, notes) = Kept::open(home, move || own.put(News::NotSaved));
         let mut state = State::new(local_now(), settings, notes);
         state.switches.keys = Some(tsuta_shell::SwitchKeys::new(mail.clone(), window, message));
-        let startup = if keeps_room { Startup::of_this(PROGRAM) } else { None };
+        let startup = if personal::allowed(keeps_room) { Startup::of_this(PROGRAM) } else { None };
         state.starts = startup.as_ref().map(Startup::is_on);
         let beside = std::env::current_exe().map(|program| program.with_file_name("tsuta-trellis.exe"));
         state.trellis = beside.ok().filter(|program| program.is_file());
@@ -315,6 +318,7 @@ impl Engines {
             card: Arc::default(),
             card_begun: false,
             watch: None,
+            program_watch: Default::default(),
             watched: false,
             screen_on: true,
             present: true,
@@ -338,6 +342,9 @@ impl Engines {
 
     fn list_apps(&mut self, state: &mut State) {
         let list = self.shell.windows().map(|windows| windows.list()).unwrap_or_default();
+        if let Some(running) = &self.program_watch.running {
+            running.bar(&list, &self.pins);
+        }
         let mut apps: Vec<App> = Vec::new();
         for (place, pin) in self.pins.iter().enumerate() {
             let key = pin.key();
@@ -769,6 +776,9 @@ impl Engines {
                 reply.change(What::Tray);
             }
             Event::Load(load) => {
+                if self.program_watch.running.is_some() {
+                    state.programs.remember(load);
+                }
                 state.load = Some(load);
                 self.counters = None;
                 reply.change(What::Load);
@@ -964,6 +974,7 @@ impl Engines {
             }
             News::SystemFailed => reply.say(crate::words::either("Windows에서 실행하지 못했어요", "Windows could not do that")),
             News::BinEmptied => reply.say(crate::words::either("휴지통을 비웠어요", "Recycle Bin emptied")),
+            News::Programs(update) => self.program_update(update, state, reply),
             News::Calendar(news) => {
                 let had_target = state.settings.calendar.is_some();
                 if state.calendar_news(news, reply) {
@@ -1101,7 +1112,7 @@ impl Engines {
                     (Some(new), Some(old)) => (new - old).abs() >= NOTABLE,
                     (new, old) => new.is_some() != old.is_some(),
                 };
-                if differs && !self.watched && state.load.is_some() {
+                if differs && self.watch.is_none() && state.load.is_some() {
                     state.load = Some(LoadState { graphics, ..known });
                     reply.change(What::Load);
                 }
@@ -1516,18 +1527,12 @@ impl Engine for Engines {
             Command::Link(wish) => self.link(state, wish, &mut reply),
             Command::NetworkSettings => self.open_address(w!("ms-settings:network")),
             Command::SoundSettings => self.open_address(w!("ms-settings:sound")),
+            Command::Programs(wish) => self.program_wish(wish, state, &mut reply),
             Command::WatchLoad(on) => {
                 self.watched = on;
-                self.watch = if on { self.shell.load().watch().ok() } else { None };
+                self.watch_rings();
             }
-            Command::StartWithWindows(on) => {
-                if let Some(startup) = &self.startup {
-                    if startup.set(on).is_err() {
-                        reply.say(words::startup_failed());
-                    }
-                    state.starts = Some(startup.is_on());
-                }
-            }
+            Command::StartWithWindows(on) => self.own_entry(state, Some(on)),
             Command::Instead(on) => {
                 if let Some(bars) = self.shell.bars() {
                     let mode = if on { Mode::Instead } else { Mode::Beside };
@@ -1630,7 +1635,7 @@ impl Engine for Engines {
             reply.change(What::Weather);
         }
         // The task manager can switch it off as well.
-        state.starts = self.startup.as_ref().map(Startup::is_on);
+        self.own_entry(state, None);
         reply
     }
 
@@ -1644,7 +1649,7 @@ impl Engine for Engines {
         let shown = state.settings.gauges;
         if self.load_at <= now {
             self.load_at = now + LOAD_EVERY;
-            if shown && !self.watched && self.measure(state) {
+            if shown && self.watch.is_none() && self.measure(state) {
                 reply.change(What::Load);
             }
             if !self.away {
@@ -1653,7 +1658,7 @@ impl Engine for Engines {
         }
         if self.card_at <= now {
             self.card_at = now + CARD_EVERY;
-            if shown && !self.watched {
+            if shown && self.watch.is_none() {
                 self.ask_card(now);
             }
         }

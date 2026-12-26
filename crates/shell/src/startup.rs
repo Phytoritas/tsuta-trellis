@@ -9,7 +9,6 @@ use windows::core::{HSTRING, PCWSTR, Result};
 
 const USUAL: &str = r"Software\Microsoft\Windows\CurrentVersion";
 const RUN: &str = "Run";
-/// Where the task manager notes what it switched off.
 const APPROVED: &str = r"Explorer\StartupApproved\Run";
 
 pub struct Startup {
@@ -32,32 +31,18 @@ impl Startup {
     }
 
     pub fn is_on(&self) -> bool {
-        let mut note = [0u8; 12];
-        let mut size = note.len() as u32;
-        let place = Some(note.as_mut_ptr().cast::<c_void>());
-        let key = self.at(APPROVED);
-        let known = unsafe {
-            RegGetValueW(
-                HKEY_CURRENT_USER,
-                &key,
-                &self.name,
-                RRF_RT_REG_BINARY,
-                None,
-                place,
-                Some(&mut size),
-            )
-        };
-        let switched_off = known.is_ok() && note[0] & 1 == 1;
-        read(&self.at(RUN), &self.name).is_some() && !switched_off
+        read(&self.at(RUN), &self.name).is_some()
+            && crate::system::autorun::enabled(HKEY_CURRENT_USER, &self.at(APPROVED), &self.name)
+                .unwrap_or(false)
     }
 
     pub fn set(&self, on: bool) -> Result<()> {
-        remove(&self.at(APPROVED), &self.name)?;
         if on {
-            write(&self.at(RUN), &self.name, &self.line())
-        } else {
-            remove(&self.at(RUN), &self.name)
+            write(&self.at(RUN), &self.name, &self.line())?;
+        } else if read(&self.at(RUN), &self.name).is_none() {
+            return Ok(());
         }
+        crate::system::autorun::set(&self.at(APPROVED), &self.name, on)
     }
 
     /// Tells Windows where the program is now, also when it was moved.
@@ -77,7 +62,8 @@ impl Startup {
     /// Takes everything away again that points to this program.
     pub fn forget(&self) -> Result<()> {
         if read(&self.at(RUN), &self.name).is_some_and(|known| known == self.line()) {
-            self.set(false)?;
+            remove(&self.at(RUN), &self.name)?;
+            remove(&self.at(APPROVED), &self.name)?;
         }
         if read(&self.paths(), &HSTRING::new()).as_deref() == self.program.to_str() {
             let gone = unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, &self.paths()) };
