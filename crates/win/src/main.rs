@@ -5,7 +5,7 @@ use tsuta_shell::bars::{BarOptions, Mode, watch_taskbar_if_asked};
 use tsuta_shell::startup::Startup;
 use tsuta_shell::windows::serve_looks;
 use tsuta_ui::desk::BAR_HEIGHT;
-use tsuta_win::engines::{Engines, PROGRAM, forget_wallpaper};
+use tsuta_win::engines::{Engines, PROGRAM, forget_colours, forget_wallpaper};
 use tsuta_win::host::{Host, Only, Options, Stand, is_running};
 use tsuta_win::settings;
 
@@ -29,7 +29,8 @@ fn main() -> ExitCode {
     if has("--forget") {
         let Ok(Some(_only)) = Only::claim(&home) else { return ExitCode::from(2) };
         let wall = forget_wallpaper(&home, has("--trial"));
-        let forgotten = Startup::of_this(PROGRAM).is_none_or(|startup| startup.forget().is_ok()) && wall;
+        let colours = forget_colours(&home, has("--trial"));
+        let forgotten = Startup::of_this(PROGRAM).is_none_or(|startup| startup.forget().is_ok()) && wall && colours;
         return if forgotten { ExitCode::SUCCESS } else { ExitCode::from(1) };
     }
     if has("--quit") {

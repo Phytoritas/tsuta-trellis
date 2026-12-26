@@ -700,6 +700,7 @@ impl<F: Frames> Program<F> {
         // Commands change the colours at once, so the panels show which ones they still have.
         let old = self.panes.iter().any(|pane| pane.shown.dark != dark);
         self.state.dark = dark;
+        self.engine.windows_colours(&self.state);
         if old {
             self.make_anew();
         }

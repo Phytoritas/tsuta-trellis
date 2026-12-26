@@ -35,8 +35,8 @@ enum Spot {
 pub struct Welcome {
     placed: bool,
     /// How everything was when the card came.
-    before: [bool; 4],
-    on: [bool; 4],
+    before: [bool; 5],
+    on: [bool; 5],
     switches: Vec<Switch>,
     story: Rect,
     spots: Vec<(Spot, Rect)>,
@@ -53,9 +53,10 @@ impl Welcome {
             (Icon::Windows, words::with_windows()),
             (Icon::Desktop, words::instead()),
             (Icon::Picture, words::wallpaper()),
+            (Icon::LeafLine, words::windows_colours()),
             (Icon::FolderLine, folders),
         ];
-        all.into_iter().take(if state.trellis.is_some() { 4 } else { 3 }).collect()
+        all.into_iter().take(if state.trellis.is_some() { 5 } else { 4 }).collect()
     }
 
     fn arrange(&mut self, pane: Rect, story: f32, rows: usize) {
@@ -97,8 +98,8 @@ impl Welcome {
     }
 
     /// Whatever the user does with the card, it does not come again.
-    fn end(&mut self, [starts, instead, wallpaper, folders]: [bool; 4], cx: &mut Cx) {
-        cx.send(Command::Welcomed { starts, instead, wallpaper, folders });
+    fn end(&mut self, [starts, instead, wallpaper, windows_colours, folders]: [bool; 5], cx: &mut Cx) {
+        cx.send(Command::Welcomed { starts, instead, wallpaper, windows_colours, folders });
         cx.orders.close();
     }
 
@@ -134,7 +135,13 @@ impl Panel for Welcome {
         self.arrange(parts::inner(Rect { x: 0.0, y: 0.0, ..area }), story, rows);
         if !self.placed {
             // The installer may have asked already.
-            self.before = [state.starts == Some(true), state.settings.instead, state.settings.wallpaper, false];
+            self.before = [
+                state.starts == Some(true),
+                state.settings.instead,
+                state.settings.wallpaper,
+                state.settings.windows_colours,
+                false,
+            ];
             (self.on, self.placed) = (self.before, true);
         }
         area
@@ -319,20 +326,24 @@ mod tests {
                 }));
             }
             match &sent[..] {
-                [Command::Welcomed { starts, instead, wallpaper, folders }] => (*starts, *instead, *wallpaper, *folders),
+                [Command::Welcomed { starts, instead, wallpaper, windows_colours, folders }] => {
+                    (*starts, *instead, *wallpaper, *windows_colours, *folders)
+                }
                 other => panic!("{} commands", other.len()),
             }
         };
-        assert_eq!(ends(&[Key::Enter], &state, &mut canvas), (false, false, false, false));
-        assert_eq!(ends(&[Key::Tab, Key::Space, Key::Escape], &state, &mut canvas), (false, false, false, false));
-        let second = [Key::Tab, Key::Tab, Key::Space, Key::Tab, Key::Tab, Key::Enter];
-        assert_eq!(ends(&second, &state, &mut canvas), (false, true, false, false));
-        let wall = [Key::Down, Key::Down, Key::Down, Key::Space, Key::Down, Key::Enter];
-        assert_eq!(ends(&wall, &state, &mut canvas), (false, false, true, false));
+        assert_eq!(ends(&[Key::Enter], &state, &mut canvas), (false, false, false, false, false));
+        assert_eq!(ends(&[Key::Tab, Key::Space, Key::Escape], &state, &mut canvas), (false, false, false, false, false));
+        let second = [Key::Tab, Key::Tab, Key::Space, Key::Tab, Key::Tab, Key::Tab, Key::Enter];
+        assert_eq!(ends(&second, &state, &mut canvas), (false, true, false, false, false));
+        let wall = [Key::Down, Key::Down, Key::Down, Key::Space, Key::Down, Key::Down, Key::Enter];
+        assert_eq!(ends(&wall, &state, &mut canvas), (false, false, true, false, false));
+        let colours = [Key::Down, Key::Down, Key::Down, Key::Down, Key::Space, Key::Down, Key::Enter];
+        assert_eq!(ends(&colours, &state, &mut canvas), (false, false, false, true, false));
         let cancel = [Key::Down, Key::Down, Key::Down, Key::Space, Key::Escape];
-        assert_eq!(ends(&cancel, &state, &mut canvas), (false, false, false, false));
+        assert_eq!(ends(&cancel, &state, &mut canvas), (false, false, false, false, false));
         state.trellis = Some("tsuta-trellis.exe".into());
-        let last = [Key::Down, Key::Space, Key::Down, Key::Down, Key::Down, Key::Space, Key::Down, Key::Enter];
-        assert_eq!(ends(&last, &state, &mut canvas), (true, false, false, true));
+        let last = [Key::Down, Key::Space, Key::Down, Key::Down, Key::Down, Key::Down, Key::Space, Key::Down, Key::Enter];
+        assert_eq!(ends(&last, &state, &mut canvas), (true, false, false, false, true));
     }
 }
