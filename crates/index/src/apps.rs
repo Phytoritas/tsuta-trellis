@@ -33,6 +33,8 @@ use windows::{
 const APPS: &str = "shell:AppsFolder";
 /// An installer is given time to finish.
 const SETTLE: Duration = Duration::from_secs(3);
+/// A packaged app can join the Start menu a little later than its folder appears.
+const LATER: Duration = Duration::from_secs(60);
 
 pub struct Apps;
 
@@ -61,16 +63,18 @@ impl Source for Apps {
         }
         let mut known = desk.bookmark().map(<[u8]>::to_vec);
         let mut stale = known.is_none() || known != Some(fingerprint());
+        let mut again = false;
         if !stale {
             // Reading every shortcut takes seconds of processor time, and nothing would be new.
             complete(&desk);
         }
         loop {
-            match port.wait(stale.then_some(if desk.is_fresh() {
-                Duration::ZERO
-            } else {
-                SETTLE
-            })) {
+            let wait = match (stale, desk.is_fresh() && known.is_none()) {
+                (true, true) => Some(Duration::ZERO),
+                (true, false) => Some(SETTLE),
+                (false, _) => again.then_some(LATER),
+            };
+            match port.wait(wait) {
                 Wake::Folder(key, bytes, fine) => {
                     let watch = &mut watches[key - FIRST_KEY];
                     if let Some(open) = watch {
@@ -79,9 +83,10 @@ impl Source for Apps {
                             *watch = None;
                         }
                     }
-                    stale = true;
+                    (stale, again) = (true, true);
                 }
-                Wake::Nothing if stale => {
+                Wake::Nothing if stale || again => {
+                    again &= stale;
                     stale = false;
                     // Taken first, so that a change while reading is seen as one.
                     let print = fingerprint();
@@ -116,10 +121,10 @@ fn complete(desk: &Desk) {
 }
 
 /// Raised when names or nicknames are made in another way, so that everything is read again.
-const MAKING: u32 = 1;
+const MAKING: u32 = 2;
 
-/// Stands for all shortcuts with their times, the packages and the language of Windows. While it
-/// stays the same, so do the apps.
+/// Stands for all shortcuts with their times, the apps by their identifiers, the packages and the
+/// language of Windows. While it stays the same, so do the apps.
 fn fingerprint() -> Vec<u8> {
     let mut links = Vec::new();
     for menu in menus() {
@@ -136,8 +141,27 @@ fn fingerprint() -> Vec<u8> {
     packages.sort();
     let language = unsafe { GetUserDefaultUILanguage() };
     let mut hasher = std::hash::DefaultHasher::new();
-    (MAKING, links, packages, language).hash(&mut hasher);
+    (MAKING, links, packages, language, identifiers()).hash(&mut hasher);
     hasher.finish().to_le_bytes().to_vec()
+}
+
+/// What the folder of apps holds, without the slow questions about each app.
+fn identifiers() -> Vec<OsString> {
+    let Ok(()) = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok() else {
+        return Vec::new();
+    };
+    let _apartment = Apartment;
+    let mut all = Vec::new();
+    let add = |item: &IShellItem| {
+        if let Ok(id) = unsafe { item.GetDisplayName(SIGDN_PARENTRELATIVEPARSING) } {
+            all.push(taken(id));
+        }
+        true
+    };
+    // An error leaves the list short, and then a later look finds a difference.
+    let _ = each_app(add);
+    all.sort();
+    all
 }
 
 /// Every packaged app has a folder of its own in here.
@@ -222,15 +246,32 @@ impl Found {
     fn add_link(&mut self, link: &Path) {
         let Some(name) = shown_name(link) else { return };
         let target = link_target(link);
-        self.add(name, link.as_os_str().to_owned(), target.as_deref());
+        self.add(name.clone(), link.as_os_str().to_owned(), target.as_deref());
+        // The tools of Windows are shown in its language, while their files keep the English name.
+        if let Some(own) = link.file_stem().map(|own| own.to_string_lossy()) {
+            self.also(&name, &own);
+        }
+    }
+
+    fn also(&mut self, name: &str, other: &str) {
+        let keys = keys::keys_of(other);
+        if let Some(&index) = self.by_name.get(&keys::keys_of(name))
+            && !self.by_name.contains_key(&keys)
+        {
+            let names = &mut self.list[index].names;
+            if !names.iter().any(|known| keys::keys_of(known) == keys) {
+                names.push(other.to_owned());
+            }
+        }
     }
 }
 
 fn is_uninstaller(name: &str) -> bool {
-    let name = name.to_lowercase();
-    ["uninstall", "제거", "readme"]
-        .iter()
-        .any(|word| name.contains(word))
+    let name = name.trim().to_lowercase();
+    name == "readme"
+        || ["uninstall", "제거"]
+            .iter()
+            .any(|word| name.starts_with(word) || name.ends_with(word))
 }
 
 fn taken(text: PWSTR) -> OsString {
@@ -241,35 +282,39 @@ fn taken(text: PWSTR) -> OsString {
     }
 }
 
-fn shell_apps(apps: &mut Found, desk: &Desk) -> windows::core::Result<()> {
+/// Shows every item of the folder of apps until the look says no. An error means that some may be missing.
+fn each_app(mut look: impl FnMut(&IShellItem) -> bool) -> windows::core::Result<()> {
     unsafe {
         let folder: IShellItem =
             SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DONT_VERIFY, None)?;
         let items: IEnumShellItems = folder.BindToHandler(None, &BHID_EnumItems)?;
         loop {
-            if !desk.can_scan() {
-                return Err(windows::core::Error::empty());
-            }
             let mut next = [None];
             // The end of the list is a success that brings nothing.
-            if items.Next(&mut next, None).is_err() {
-                return Ok(());
-            }
+            items.Next(&mut next, None)?;
             let [Some(item)] = next else { return Ok(()) };
-            let Ok(name) = item.GetDisplayName(SIGDN_NORMALDISPLAY) else {
-                continue;
-            };
-            let name = taken(name).to_string_lossy().into_owned();
-            let Ok(id) = item.GetDisplayName(SIGDN_PARENTRELATIVEPARSING) else {
-                continue;
-            };
-            let mut opens = OsString::from(APPS);
-            opens.push("\\");
-            opens.push(taken(id));
-            let target = target_of(&item, &PKEY_Link_TargetParsingPath);
-            apps.add(name, opens, target.as_deref());
+            if !look(&item) {
+                return Err(windows::core::Error::empty());
+            }
         }
     }
+}
+
+fn shell_apps(apps: &mut Found, desk: &Desk) -> windows::core::Result<()> {
+    each_app(|item| {
+        let part = |kind| unsafe { item.GetDisplayName(kind) }.ok().map(taken);
+        if let (Some(name), Some(id)) =
+            (part(SIGDN_NORMALDISPLAY), part(SIGDN_PARENTRELATIVEPARSING))
+        {
+            let mut opens = OsString::from(APPS);
+            opens.push("\\");
+            opens.push(id);
+            let target = target_of(item, &PKEY_Link_TargetParsingPath);
+            let name = name.to_string_lossy().into_owned();
+            apps.add(name, opens, target.as_deref());
+        }
+        desk.can_scan()
+    })
 }
 
 fn target_of(item: &IShellItem, key: &PROPERTYKEY) -> Option<PathBuf> {
@@ -342,7 +387,7 @@ fn link_target(link: &Path) -> Option<PathBuf> {
 
 /// What people call well-known programs in the other language.
 fn nickname(name: &str, program: Option<&str>) -> Option<&'static str> {
-    const BY_PROGRAM: [(&str, &str); 24] = [
+    const BY_PROGRAM: [(&str, &str); 44] = [
         ("winword", "워드"),
         ("excel", "엑셀"),
         ("powerpnt", "파워포인트"),
@@ -367,8 +412,28 @@ fn nickname(name: &str, program: Option<&str>) -> Option<&'static str> {
         ("blender", "블렌더"),
         ("explorer", "탐색기"),
         ("acrobat", "아크로뱃"),
+        ("claude", "클로드"),
+        ("chatgpt", "챗지피티"),
+        ("gemini", "제미나이"),
+        ("cursor", "커서"),
+        ("figma", "피그마"),
+        ("spotify", "스포티파이"),
+        ("docker desktop", "도커"),
+        ("unity hub", "유니티"),
+        ("epicgameslauncher", "에픽게임즈"),
+        ("riotclientservices", "라이엇"),
+        ("afterfx", "애프터이펙트"),
+        ("premiere pro", "프리미어"),
+        ("sketchup", "스케치업"),
+        ("rstudio", "알스튜디오"),
+        ("matlab", "매트랩"),
+        ("obs64", "오비에스"),
+        ("vlc", "브이엘씨"),
+        ("anydesk", "애니데스크"),
+        ("whale", "웨일"),
+        ("powershell", "파워셸 파워쉘"),
     ];
-    const BY_NAME: [(&str, &str); 20] = [
+    const BY_NAME: [(&str, &str); 37] = [
         ("word", "워드"),
         ("excel", "엑셀"),
         ("powerpoint", "파워포인트"),
@@ -389,6 +454,23 @@ fn nickname(name: &str, program: Option<&str>) -> Option<&'static str> {
         ("캡처 도구", "snipping tool"),
         ("snipping tool", "캡처 도구"),
         ("작업 관리자", "task manager"),
+        ("task manager", "작업 관리자"),
+        ("claude", "클로드"),
+        ("chatgpt", "챗지피티"),
+        ("gemini", "제미나이"),
+        ("명령 프롬프트", "command prompt"),
+        ("제어판", "control panel"),
+        ("파일 탐색기", "file explorer"),
+        ("카메라", "camera"),
+        ("camera", "카메라"),
+        ("시계", "clock 알람"),
+        ("날씨", "weather"),
+        ("녹음기", "sound recorder"),
+        ("스티커 메모", "sticky notes"),
+        ("미디어 플레이어", "media player"),
+        ("원격 데스크톱 연결", "remote desktop"),
+        ("epic games launcher", "에픽게임즈"),
+        ("docker desktop", "도커"),
     ];
     let find = |list: &[(&str, &'static str)], text: &str| {
         list.iter()
@@ -420,5 +502,16 @@ mod tests {
         assert_eq!(apps.list[0].names, ["Word", "WINWORD", "워드"]);
         assert_eq!(apps.list[0].opens, "shell:AppsFolder\\Word");
         assert_eq!(apps.list[1].names, ["계산기", "calculator"]);
+        // Words about removing something can belong to the work of an app.
+        apps.add("배경 제거: Photos".into(), "x".into(), None);
+        for name in ["카카오톡 제거", "Uninstall", "ReadMe"] {
+            apps.add(name.into(), "x".into(), None);
+        }
+        assert_eq!(apps.list.len(), 3);
+        apps.add("이벤트 뷰어".into(), "x".into(), None);
+        apps.also("이벤트 뷰어", "Event Viewer");
+        apps.also("이벤트 뷰어", "이벤트 뷰어");
+        apps.also("이벤트 뷰어", "Word");
+        assert_eq!(apps.list[3].names, ["이벤트 뷰어", "Event Viewer"]);
     }
 }
