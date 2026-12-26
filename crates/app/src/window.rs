@@ -48,6 +48,8 @@ const CHOOSER: PCWSTR = w!("TsutaTrellisChooser");
 const TIMER: usize = 1;
 /// Looks whether the window that waits for a folder is still there.
 const OWNER_TIMER: usize = 2;
+/// Gives memory back once the window has been out of sight for a while.
+const REST_TIMER: usize = 3;
 /// Posted to the window when the graphics card is ready to draw.
 const WM_CARD: u32 = WM_APP + 2;
 /// Posted to the window once it is there. What nobody waits for comes after the first picture.
@@ -692,6 +694,15 @@ impl Window {
                 }
                 DONE
             }
+            WM_TIMER if wparam.0 == REST_TIMER => {
+                let _ = unsafe { KillTimer(Some(self.handle), REST_TIMER) };
+                self.with(|state| {
+                    if state.app.hidden {
+                        state.rest();
+                    }
+                });
+                DONE
+            }
             WM_CARD => {
                 self.with(|state| {
                     if let Ok(card) = self.card.try_recv() {
@@ -1275,6 +1286,7 @@ impl Window {
             state.app.hide();
             state.canvas.rest();
         });
+        unsafe { SetTimer(Some(handle), REST_TIMER, 5000, None) };
     }
 
     /// The picture is up to date before anybody sees it.
@@ -1514,6 +1526,15 @@ impl State {
         surface.show_backdrop(self.app.light())?;
         self.surface = Some(surface);
         Ok(())
+    }
+
+    /// Everything here is made again with the next picture.
+    fn rest(&mut self) {
+        if let Some(surface) = &mut self.surface {
+            surface.release();
+        }
+        self.canvas.rest();
+        self.canvas.cool();
     }
 
     /// The graphics card takes over. When it cannot, everything stays as it is.
