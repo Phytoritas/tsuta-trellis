@@ -1,6 +1,16 @@
 //! A Win press belongs to Start until another key or button joins it.
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
+const BUTTONS: [VIRTUAL_KEY; 5] = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2];
+
+/// Win down already read all five buttons. A short click may have ended before the hook was ready.
+pub(super) fn clicked_since_down(read: impl Fn(VIRTUAL_KEY) -> i16) -> bool {
+    BUTTONS.into_iter().any(|button| {
+        let state = read(button);
+        state < 0 || state & 1 != 0
+    })
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct Take {
     pub start: bool,
@@ -27,6 +37,10 @@ pub(super) struct Press {
 }
 
 impl Press {
+    pub fn alone(&self) -> Option<VIRTUAL_KEY> {
+        self.win.filter(|_| self.alone)
+    }
+
     pub fn interrupt(&mut self) {
         self.alone = false;
     }
@@ -57,20 +71,13 @@ impl Press {
                 }
                 let other = if key == VK_LWIN { VK_RWIN } else { VK_LWIN };
                 self.win = Some(key);
-                self.alone = !held(other)
+                self.alone = take.start
+                    && !held(other)
                     && !modified()
                     && self.swallowed.is_none()
-                    && ![
-                        VK_LBUTTON,
-                        VK_RBUTTON,
-                        VK_MBUTTON,
-                        VK_XBUTTON1,
-                        VK_XBUTTON2,
-                        VK_E,
-                    ]
-                    .into_iter()
-                    .any(&held);
-                return if take.start && self.alone { Mask } else { Pass };
+                    && !held(VK_E)
+                    && !BUTTONS.into_iter().any(&held);
+                return if self.alone { Mask } else { Pass };
             }
             let start = self.win == Some(key) && self.alone && !modified();
             self.win = None;
@@ -114,6 +121,50 @@ mod tests {
         trellis: true,
         folders: true,
     };
+
+    #[test]
+    fn the_mouse_is_needed_only_during_a_lone_press() {
+        for win in [VK_LWIN, VK_RWIN] {
+            let mut press = Press::default();
+            let held = |key| key == win;
+            for key in [win, VK_D, VK_SHIFT, VK_E] {
+                assert_eq!(press.key(BOTH, win, true, 0, |_| false), Mask);
+                assert_eq!(press.key(BOTH, win, true, 1, held), Pass);
+                assert_eq!(press.alone(), Some(win));
+                press.key(BOTH, key, key != win, 2, held);
+                assert_eq!(press.alone(), None);
+                if key != win {
+                    press.key(BOTH, key, false, 3, held);
+                    assert_eq!(press.key(BOTH, win, false, 4, held), Pass);
+                }
+            }
+            press.key(BOTH, win, true, 5, |_| false);
+            press.interrupt();
+            assert_eq!(press.alone(), None);
+            assert_eq!(press.key(BOTH, win, false, 6, held), Pass);
+            let take = Take {
+                start: false,
+                ..BOTH
+            };
+            assert_eq!(press.key(take, win, true, 7, |_| false), Pass);
+            assert_eq!(press.alone(), None);
+        }
+    }
+
+    #[test]
+    fn a_button_can_go_down_and_up_before_the_mouse_hook_is_installed() {
+        assert!(!clicked_since_down(|_| 0));
+        assert!(!clicked_since_down(|_| 2));
+        for button in BUTTONS {
+            for state in [i16::MIN, 1, i16::MIN | 1] {
+                assert!(clicked_since_down(|key| if key == button {
+                    state
+                } else {
+                    0
+                }));
+            }
+        }
+    }
 
     #[test]
     fn only_a_lone_press_opens_start() {

@@ -1,5 +1,5 @@
 //! This thread has no other work. In particular it never waits for Explorer or Trellis.
-use super::press::{Act, Press, Take};
+use super::press::{Act, Press, Take, clicked_since_down};
 use crate::pump::{Ear, Listener, Pump, WM_OWN, WM_SEEN, Watch};
 use crate::{Event, Sink, WindowId};
 use std::cell::Cell;
@@ -14,8 +14,10 @@ const MASK: u32 = WM_OWN;
 const START: u32 = WM_OWN + 1;
 const TRELLIS: u32 = WM_OWN + 2;
 const EXPLORER: u32 = WM_OWN + 3;
+const INTERRUPTED: u32 = WM_OWN + 4;
 const UNUSED: VIRTUAL_KEY = VIRTUAL_KEY(0xe8);
 const ACTIVATE: i32 = 1;
+const RELEASE: usize = 2;
 
 #[derive(Clone, Copy)]
 struct State {
@@ -27,6 +29,18 @@ thread_local! {
     static STATE: Cell<Option<State>> = const { Cell::new(None) };
 }
 
+fn read(key: VIRTUAL_KEY) -> i16 {
+    unsafe { GetAsyncKeyState(key.0.into()) }
+}
+
+fn interrupt(mut state: State) {
+    if state.press.alone().is_some() {
+        state.press.interrupt();
+        STATE.set(Some(state));
+        let _ = unsafe { PostMessageW(Some(state.window), INTERRUPTED, WPARAM(0), LPARAM(0)) };
+    }
+}
+
 unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32
         && let Some(mut state) = STATE.get()
@@ -35,8 +49,10 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         let key = VIRTUAL_KEY(event.vkCode as u16);
         if !event.flags.contains(LLKHF_INJECTED) {
             let down = !event.flags.contains(LLKHF_UP);
-            let held = |key: VIRTUAL_KEY| unsafe { GetAsyncKeyState(key.0.into()) < 0 };
-            let act = state.press.key(state.take, key, down, event.time, held);
+            let alone = state.press.alone().is_some();
+            let act = state
+                .press
+                .key(state.take, key, down, event.time, |k| read(k) < 0);
             STATE.set(Some(state));
             let post = |message| unsafe {
                 PostMessageW(Some(state.window), message, WPARAM(0), LPARAM(0)).is_ok()
@@ -57,11 +73,13 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     STATE.set(Some(state));
                 }
                 Act::Eat => return LRESULT(1),
+                Act::Pass if alone && state.press.alone().is_none() => {
+                    post(INTERRUPTED);
+                }
                 Act::Pass => {}
             }
         } else if key != UNUSED {
-            state.press.interrupt();
-            STATE.set(Some(state));
+            interrupt(state);
         }
     }
     unsafe { CallNextHookEx(None, code, w, l) }
@@ -80,10 +98,9 @@ unsafe extern "system" fn mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 | WM_MBUTTONUP
                 | WM_XBUTTONUP
         )
-        && let Some(mut state) = STATE.get()
+        && let Some(state) = STATE.get()
     {
-        state.press.interrupt();
-        STATE.set(Some(state));
+        interrupt(state);
     }
     unsafe { CallNextHookEx(None, code, w, l) }
 }
@@ -112,7 +129,8 @@ pub(super) struct Hook {
     window: HWND,
     target: WindowId,
     take: Take,
-    hooks: Vec<HHOOK>,
+    keyboard: Option<HHOOK>,
+    mouse: Option<HHOOK>,
     masked: bool,
     waiting: Option<u32>,
     _desktop: Watch,
@@ -128,7 +146,8 @@ impl Hook {
                 window,
                 target,
                 take,
-                hooks: Vec::new(),
+                keyboard: None,
+                mouse: None,
                 masked: false,
                 waiting: None,
                 sink,
@@ -150,8 +169,51 @@ impl Hook {
         STATE.set(None);
         self.masked = false;
         self.cancel();
-        for hook in self.hooks.drain(..) {
+        self.stop_mouse();
+        if let Some(hook) = self.keyboard.take() {
             let _ = unsafe { UnhookWindowsHookEx(hook) };
+        }
+    }
+
+    fn stop_mouse(&mut self) {
+        if let Some(hook) = self.mouse.take() {
+            unsafe {
+                let _ = UnhookWindowsHookEx(hook);
+                let _ = KillTimer(Some(self.window), RELEASE);
+            }
+        }
+    }
+
+    fn watch_mouse(&mut self) -> Result<()> {
+        unsafe {
+            let own = Some(GetModuleHandleW(None)?.into());
+            self.mouse = Some(SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), own, 0)?);
+            // A release on another desktop may never reach the keyboard hook.
+            if SetTimer(Some(self.window), RELEASE, 1000, None) == 0 {
+                return Err(windows::core::Error::from_thread());
+            }
+        }
+        Ok(())
+    }
+
+    fn win_down(&mut self) {
+        self.stop_mouse();
+        // The release or a chord may already be queued behind MASK.
+        let watching = STATE.get().and_then(|s| s.press.alone()).is_some();
+        let ready = !watching || self.watch_mouse().is_ok();
+        let clicked = clicked_since_down(read);
+        self.masked = ready && mask() && !clicked;
+        if !self.masked {
+            self.abandon();
+        }
+    }
+
+    fn abandon(&mut self) {
+        self.stop_mouse();
+        self.masked = false;
+        if let Some(mut state) = STATE.get() {
+            state.press.interrupt();
+            STATE.set(Some(state));
         }
     }
 
@@ -159,12 +221,7 @@ impl Hook {
         self.stop();
         unsafe {
             let own = Some(GetModuleHandleW(None)?.into());
-            if self.take.start {
-                self.hooks
-                    .push(SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), own, 0)?);
-            }
-            self.hooks
-                .push(SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), own, 0)?);
+            self.keyboard = Some(SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), own, 0)?);
         }
         STATE.set(Some(State {
             window: self.window,
@@ -243,9 +300,16 @@ impl Hook {
 impl Listener for Hook {
     fn message(&mut self, _: HWND, message: u32, w: WPARAM, _: LPARAM) -> Option<LRESULT> {
         match message {
-            MASK if self.take.start => self.masked = mask(),
-            START if std::mem::take(&mut self.masked) => self.activate(START),
+            MASK if self.take.start => self.win_down(),
+            START => {
+                self.stop_mouse();
+                if std::mem::take(&mut self.masked) {
+                    self.activate(START);
+                }
+            }
+            INTERRUPTED => self.stop_mouse(),
             EXPLORER => {
+                self.stop_mouse();
                 let _ = unsafe {
                     PostMessageW(
                         Some(self.target.handle()),
@@ -256,8 +320,15 @@ impl Listener for Hook {
                 };
             }
             TRELLIS if self.take.trellis => {
+                self.stop_mouse();
                 self.activate(TRELLIS);
                 self.masked = false;
+            }
+            WM_TIMER if w.0 == RELEASE && self.mouse.is_some() => {
+                let win = STATE.get().and_then(|s| s.press.alone());
+                if win.is_none_or(|key| read(key) >= 0) {
+                    self.abandon();
+                }
             }
             WM_HOTKEY | WM_TIMER if w.0 == ACTIVATE as usize => self.deliver(),
             // Also replace a hook Windows silently removed after a timeout.
