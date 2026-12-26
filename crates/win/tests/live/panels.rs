@@ -77,9 +77,10 @@ fn compose(host: &mut Host, h: HWND, ime: HIMC, screen: Screen, letters: &str) {
 fn ime() {
     private();
     let _apartment = tsuta_shell::system::clipboard::drag::Apartment::enter().unwrap();
-    for screen in [Screen::Find, Screen::Sheet] {
+    let screen = Screen::Sheet;
+    for part in [Part::Usual, Part::Notes] {
         let mut host = host(false, false);
-        let h = open(&mut host, screen, if screen == Screen::Sheet { Part::Notes } else { Part::Usual });
+        let h = open(&mut host, screen, part);
         let ime = unsafe { ImmGetContext(h) };
         let mut candidate = CANDIDATEFORM::default();
         let has_candidate = unsafe { ImmGetCandidateWindow(ime, 0, &mut candidate).as_bool() };
@@ -172,7 +173,7 @@ fn keys() {
     }
     assert_eq!(owner, std::process::id());
     send(&mut host, h, WM_HOTKEY, 1, MOD_ALT.0 as isize | ((VK_SPACE.0 as isize) << 16));
-    assert!(host.program.borrow().screen(Screen::Find).is_some_and(|p| p.is_open()));
+    assert!(host.program.borrow().screen(Screen::Sheet).is_some_and(|p| p.is_open() && p.shown.part == Part::Usual));
     drop(host);
     if owned.is_ok() {
         unsafe {
@@ -189,8 +190,7 @@ fn site(monitor: isize, scale: f32) -> Site {
     Site { room, scale, corner: if monitor == 1 { (0, 0) } else { (-3200, 80) }, slim: false, covered: false }
 }
 
-const SCREENS: [Screen; 7] =
-    [Screen::Sheet, Screen::Sound, Screen::Find, Screen::Tidy, Screen::Resume, Screen::Drawer, Screen::Moments];
+const SCREENS: [Screen; 6] = [Screen::Sheet, Screen::Sound, Screen::Tidy, Screen::Resume, Screen::Drawer, Screen::Moments];
 
 #[test]
 #[ignore = "private desktop, simulated rooms"]

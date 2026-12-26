@@ -8,7 +8,7 @@ pub(super) fn dock(room: &Room, state: &State, w: f32, h: f32) -> (Rect, f32) {
     let drawer = open(Screen::Drawer);
     let bar = room.anchor.is_some_and(|a| !a.overlap(room.bar).is_empty())
         && matches!(state.moments.front(), Some(Moment::Work(_)))
-        && ![Screen::Sheet, Screen::Find, Screen::Tidy].into_iter().any(open);
+        && ![Screen::Sheet, Screen::Tidy].into_iter().any(open);
     if bar {
         let pane = room.beside_bar(w, h, BELOW_BAR);
         if !drawer || pane.right() <= free.right() - 344. {
@@ -20,19 +20,11 @@ pub(super) fn dock(room: &Room, state: &State, w: f32, h: f32) -> (Rect, f32) {
     let mut bottom = free.bottom() - 16.;
     // A bottom bar also puts the sheet and tidy at the bottom. Use the other end then.
     if open(Screen::Sheet) || open(Screen::Tidy) {
-        let occupied = if open(Screen::Sheet) { 450. } else { 156. } + 16.;
+        let occupied = if open(Screen::Sheet) { crate::screens::sheet::PANE.1 } else { 156. } + 16.;
         if room.at_bottom {
             bottom = free.bottom() - occupied;
         } else {
             top = free.y + occupied;
-        }
-    }
-    if open(Screen::Find) {
-        let find_height = 465.0_f32.min(free.h - 32.);
-        let find_width = 820.0_f32.min(free.w - 32.);
-        let right = free.center().x + find_width / 2.;
-        if left < right + 6. && left + w > right - find_width - 6. {
-            top = free.y + (free.h - find_height) * 0.142 + find_height + 6.;
         }
     }
     let height = h.min(bottom - top);

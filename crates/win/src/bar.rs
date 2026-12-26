@@ -26,10 +26,6 @@ use tsuta_ui::icons::Icon;
 use tsuta_ui::layers::{Layer, Motion, Ring};
 use tsuta_ui::motion::Curve;
 
-pub(crate) fn start() -> Command {
-    Command::Toggle(Screen::Find, Part::Usual)
-}
-
 /// Parts of the bar.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Piece {
@@ -156,6 +152,11 @@ pub struct Bar {
     /// Part of a notch that a touch pad has sent so far.
     turned: f32,
     watching: bool,
+}
+
+/// The leaf and its keyboard shortcuts open the same sheet.
+pub fn start() -> Command {
+    Command::Toggle(Screen::Sheet, Part::Usual)
 }
 
 impl Bar {
@@ -398,7 +399,7 @@ impl Bar {
             Piece::Alerts => state.is_open(Screen::Alerts),
             Piece::Network | Piece::Bluetooth => state.is_open(Screen::Connections),
             Piece::Sound => state.is_open(Screen::Sound),
-            Piece::Clock => state.is_open(Screen::Sheet),
+            Piece::Start => state.is_open(Screen::Sheet),
             _ => false,
         }
     }
@@ -582,7 +583,7 @@ impl Bar {
             (Piece::Network, _) => Command::Toggle(Screen::Connections, Part::Usual),
             (Piece::Bluetooth, _) => Command::Toggle(Screen::Connections, Part::Bluetooth),
             (Piece::Sound, _) => Command::Toggle(Screen::Sound, Part::Usual),
-            (Piece::Clock, _) => sheet(Part::Usual),
+            (Piece::Clock, _) => sheet(Part::Calendar),
             (Piece::Alerts, _) => Command::Alerts,
             (Piece::Typing | Piece::Battery | Piece::Processor | Piece::Memory | Piece::Graphics, _) => return,
         };
@@ -620,7 +621,7 @@ impl Bar {
                 return gauge(piece, state).map_or(String::new(), |gauge| format!("{} {}", gauge.name, gauge.number));
             }
             Piece::Clock => {
-                return format!("{} {}", words::clock(state.now.minute), words::day_short(state.now.date));
+                return format!("{} {}  {}", words::clock(state.now.minute), words::day_short(state.now.date), words::calendar());
             }
             Piece::Battery => {
                 let battery = state.power.as_ref().and_then(|power| power.battery.as_ref());

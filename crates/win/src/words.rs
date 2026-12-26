@@ -65,7 +65,9 @@ words! {
     drawer_link: "링크", "Link";
 
     // The bar.
-    start: "한 줄 찾기", "Find in one line";
+    start: "지금 한눈에와 한 줄 찾기", "At a glance and Find in one line";
+    find_line: "한 줄 찾기", "Find in one line";
+    calendar: "달력과 일정", "Calendar and appointments";
     weather: "날씨", "Weather";
     pick_city: "날씨 도시 고르기", "Choose a city";
     music: "지금 재생", "Now playing";

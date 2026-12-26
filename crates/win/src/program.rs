@@ -889,7 +889,7 @@ impl<F: Frames> Program<F> {
             self.leave(index, true);
         }
         let origin = Some(Origin { site, anchor });
-        let find = self.panes[index].shown.screen == Some(Screen::Find);
+        let find = self.panes[index].shown.screen == Some(Screen::Sheet);
         self.queue.extend(orders.commands.into_iter().map(|command| {
             let tidy = find && matches!(command, Command::Open(Screen::Tidy, _));
             (command, if tidy { None } else { origin })

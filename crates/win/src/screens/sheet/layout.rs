@@ -3,7 +3,9 @@
 
 use tsuta_ui::geometry::Rect;
 
-pub const PANE: (f32, f32) = (1080.0, 450.0);
+/// Above the three columns at a glance.
+pub const SEARCH: f32 = 44.0;
+pub const PANE: (f32, f32) = (1080.0, 450.0 + SEARCH);
 /// Free space the pane leaves at the sides and at the other end of the screen.
 pub const BESIDE: f32 = 32.0;
 pub const BELOW: f32 = 16.0;
@@ -102,6 +104,11 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// The space to the right of the rail, shared by the glance and its results.
+    pub fn body(&self) -> Rect {
+        Rect { x: self.pane.x + self.rail, w: self.pane.w - self.rail, ..self.pane }
+    }
+
     /// Edges that touch lie on whole pixels, otherwise a line shows between them.
     pub fn of(pane: Rect, scale: f32) -> Frame {
         let snap = |length: f32| (length * scale).round() / scale;
@@ -113,7 +120,8 @@ impl Frame {
         let gap = choose(GLANCE_GAP);
         let share = (pane.right() - MARGIN - left - gap * 2.0 - BAND) / GLANCE.iter().sum::<f32>();
         let glance = [left, left + GLANCE[0] * share + gap, left + (GLANCE[0] + GLANCE[1]) * share + gap * 2.0 + BAND];
-        let glance = [0, 1, 2].map(|index| Rect::new(snap(glance[index]), pane.y, snap(GLANCE[index] * share), pane.h));
+        let glance =
+            [0, 1, 2].map(|index| Rect::new(snap(glance[index]), pane.y + SEARCH, snap(GLANCE[index] * share), pane.h - SEARCH));
 
         let flat = pane.w < FLAT;
         let end = pane.right() - SIDE;
@@ -133,7 +141,7 @@ impl Frame {
 
     /// The headings of the second line. A low pane has less room under them.
     pub fn second(&self) -> f32 {
-        self.pane.y + SECOND
+        self.glance[0].y + SECOND
     }
 
     pub fn rail_row(&self, index: usize) -> Rect {
@@ -152,12 +160,12 @@ impl Frame {
     /// The rows, and the weather with what stands below it.
     pub fn rail_halves(&self) -> [Rect; 2] {
         let rail = Rect { w: self.rail, ..self.pane };
-        let high = if self.has_sky() { SECOND - 4.0 } else { rail.h - 40.0 };
+        let high = if self.has_sky() { self.second() - rail.y - 4.0 } else { rail.h - 40.0 };
         [Rect { h: high, ..rail }, Rect { y: rail.y + high, h: rail.h - high, ..rail }]
     }
 
     pub fn has_sky(&self) -> bool {
-        self.pane.h >= LOW
+        self.glance[0].h >= LOW
     }
 
     /// Rows of the second line that fit above the last line.
@@ -176,7 +184,7 @@ mod tests {
         let x = |area: Rect| (area.x - 48.0, area.w);
         assert_eq!(frame.glance.map(x), [(196.0, 282.0), (502.0, 282.0), (818.0, 238.0)]);
         assert_eq!((x(frame.branches), x(frame.list), x(frame.details)), ((196.0, 156.0), (368.0, 392.0), (776.0, 290.0)));
-        assert_eq!((frame.details.bottom() - 24.0, frame.foot.center().y - 24.0, frame.rows_below(31.0)), (391.0, 428.0, 5));
+        assert_eq!((frame.details.bottom() - 24.0, frame.foot.center().y - 24.0, frame.rows_below(31.0)), (435.0, 472.0, 5));
     }
 
     #[test]

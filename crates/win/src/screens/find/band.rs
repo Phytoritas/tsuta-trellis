@@ -70,6 +70,7 @@ struct Strip {
 }
 
 pub struct Band {
+    width: f32,
     middle: Slice,
     ends: Vec<Strip>,
     bar: Layer,
@@ -98,11 +99,18 @@ impl Band {
         let ends = (0..2 * STRIPS).map(|index| strip(index % STRIPS, index < STRIPS)).collect();
         let bar = stage.plate(3.0, 28.0, 1.5, desk.ink_faint.fade(0.6));
         stage.above.add(&bar);
-        Band { middle, ends, bar, rows: BTreeMap::new(), spare: Vec::new() }
+        Band { width: list.w, middle, ends, bar, rows: BTreeMap::new(), spare: Vec::new() }
     }
 
     fn slices(&self) -> impl Iterator<Item = &Slice> {
         std::iter::once(&self.middle).chain(self.ends.iter().map(|end| &end.slice))
+    }
+
+    pub fn remove(self, stage: &Stage) {
+        for slice in self.slices() {
+            stage.above.remove(&slice.frame);
+        }
+        stage.above.remove(&self.bar);
     }
 
     /// How far the list is scrolled at this moment.
@@ -174,7 +182,7 @@ impl Band {
             let layer = if let Some(at) = self.spare.iter().position(|(_, known)| *known == face) {
                 self.spare.remove(at).0
             } else {
-                stage.painted(cx.canvas, L.list, face.height, |canvas| paint_row(canvas, &face, &view))
+                stage.painted(cx.canvas, self.width, face.height, |canvas| paint_row(canvas, self.width, &face, &view))
             };
             layer.move_to(place, Motion::AT_ONCE);
             self.middle.rows.add(&layer);
@@ -195,7 +203,8 @@ impl Band {
             if self.spare.iter().any(|(_, known)| *known == face) {
                 continue;
             }
-            let layer = cx.stage.painted(cx.canvas, L.list, face.height, |canvas| paint_row(canvas, &face, &cx.view));
+            let layer =
+                cx.stage.painted(cx.canvas, self.width, face.height, |canvas| paint_row(canvas, self.width, &face, &cx.view));
             self.spare.push((layer, face));
         }
         self.spare.drain(..self.spare.len().saturating_sub(SPARES));

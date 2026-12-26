@@ -25,15 +25,13 @@ fn the_tray_and_other_screens_keep_their_space() {
     let pane = |r: &Room, state: &State| layout::dock(r, state, 368., 192.).0;
     assert_eq!(pane(&r, &state).y, 40. + tsuta_ui::desk::BELOW_BAR);
     state.open = vec![Screen::Sheet];
-    assert!(pane(&r, &state).y > 498.);
+    assert_eq!(pane(&r, &state).y, 550.);
     state.open.push(Screen::Drawer);
     assert_eq!(pane(&r, &state).x, 16.);
-    state.open = vec![Screen::Find];
-    assert!(pane(&r, &state).y > 535.);
     state.open = vec![Screen::Sheet];
     r.at_bottom = true;
     r.bar.y = 680.;
-    assert!(pane(&r, &state).bottom() < 222.);
+    assert_eq!(pane(&r, &state).bottom(), 170.);
     state.open = vec![Screen::Drawer];
     assert_eq!(pane(&room(1600., 900.), &state).right(), 1256.);
 }

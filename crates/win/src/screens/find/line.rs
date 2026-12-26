@@ -62,7 +62,9 @@ impl Find {
         let line = Rect::new(pane.x, pane.y + L.line.0, pane.w, L.line.1);
         let sign = Rect::new(pane.x + L.left - 1.5, line.y, L.line_icon, line.h).centered(L.line_icon, L.line_icon);
         parts::sign(canvas, Icon::Search, sign, desk.ink);
-        self.field.area = Rect::new(pane.x + L.line_left, line.y, pane.w - L.line_left - L.line_right, line.h);
+        if !self.showing {
+            return self.write_line(canvas, view);
+        }
         let spans: Vec<_> = self.parts().iter().map(|part| part.span.clone()).collect();
         self.field.stops = stops(canvas, self.field.text(), &spans);
         self.field.follow_caret();

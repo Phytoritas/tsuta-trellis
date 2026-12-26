@@ -22,7 +22,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-106854" alt="MIT License"></a>
 </p>
 
-Click the clock to see your clipboard, notes, calendar and media controls. Click the speaker to hear five soundscapes. Click the leaf to find files and apps in one line.
+Click the leaf to see your clipboard, notes, calendar and media controls at a glance. Start typing to find files and apps in the same sheet. Click the clock for your calendar and appointments or the speaker for five soundscapes.
 
 Tsuta Trellis opens folders in connected columns and shows PDF, Office and HWP documents beside them. Save a desk, arrange windows or gather files into a drawer. Small prompts let you file downloads, follow transfers, read text on screen and undo a single action.
 
@@ -41,7 +41,7 @@ Install both programs for your account without administrator rights. Windows Exp
 
 | Part | What to try |
 | --- | --- |
-| Full sheet | Click the clock. Pin a clip, paste an earlier one, set a due time or jot down a memo. |
+| Full sheet | Click the leaf. Pin a clip, paste an earlier one, set a due time or jot down a memo. |
 | Scenery sounds | Click the speaker and mix birds, waves and a passing tram on the hill. Turn on **Use as wallpaper** to show the selected scene on every monitor. Turn it off to restore your previous wallpaper. [Listen to all five places](https://phytoritas.github.io/tsuta-win/#listen) |
 | Find in one line | Press <kbd>Alt</kbd>+<kbd>Space</kbd> to search for a file, launch an app, calculate a result or add an appointment. |
 | Pick up work | Save the current desk with a note and reopen its folders and windows later. An optional record helps you retrace the day. |
@@ -57,7 +57,7 @@ Install both programs for your account without administrator rights. Windows Exp
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/win-sheet-dark-en.webp">
-  <img src="assets/win-sheet-light-en.webp" alt="Full sheet opens from the clock and shows the day’s tasks, clips and appointments.">
+  <img src="assets/win-sheet-light-en.webp" alt="Full sheet shows the day’s tasks, clips and appointments.">
 </picture>
 
 **Rain on a glass roof**
@@ -215,7 +215,7 @@ To send folders back to Windows Explorer, use <kbd>Win</kbd>+<kbd>R</kbd> to ope
 
 ### Tsuta Win
 
-<kbd>Alt</kbd>+<kbd>Space</kbd> opens Find in one line from other apps if the shortcut is free. The other keys below work inside the named panel.
+<kbd>Alt</kbd>+<kbd>Space</kbd> opens At a glance from other apps if the shortcut is free. Start typing to search, or press <kbd>↓</kbd> in the empty line to see recent files and open windows. <kbd>Esc</kbd> clears your search and brings back At a glance. Press it again to close the sheet.
 
 | Where | Keys | What they do |
 | --- | --- | --- |

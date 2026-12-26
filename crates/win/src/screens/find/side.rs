@@ -115,7 +115,7 @@ impl Find {
         if next == self.seen {
             return;
         }
-        let side = Places::of(cx.area).side;
+        let side = self.places.side;
         let mut area = side.inset(-4.0, -4.0);
         if let (Some(Subject::File(before)), Some(Subject::File(after))) = (&self.seen.subject, &next.subject)
             && (before.kind == Kind::App) == (after.kind == Kind::App)
@@ -181,13 +181,28 @@ impl Find {
 
     fn paint_buttons(&mut self, canvas: &mut Canvas, side: Rect, view: &View) {
         let desk = view.desk;
+        let (text, keys) = (Style::new(L.button_text, Weight::Semibold).tabular(), parts::small(desk.theme.dark));
+        let actions = self.acts();
+        let count = actions.len().max(1) as f32;
+        let room = side.w - (count - 1.0) * 8.0;
+        let widths: Vec<_> = actions
+            .iter()
+            .map(|(_, name, key)| {
+                let tail = if key.is_empty() { 0.0 } else { KEY_GAP + canvas.width(key, keys) };
+                (canvas.width(name, text), tail)
+            })
+            .collect();
+        let labels: f32 = widths.iter().map(|(label, _)| label).sum();
+        let shortcuts: f32 = widths.iter().map(|(_, tail)| tail).sum();
+        let show_keys = labels + shortcuts + 2.0 * count * L.button_pad <= room;
+        let pad = ((room - labels) / (2.0 * count)).clamp(4.0, L.button_pad);
+        let share = ((room - 2.0 * pad * count) / labels.max(1.0)).clamp(0.0, 1.0);
         let mut x = side.x;
-        for (index, (act, name, key)) in self.acts().into_iter().enumerate() {
+        for (index, ((act, name, key), (label, tail))) in actions.into_iter().zip(widths).enumerate() {
             let first = index == 0;
-            let (text, keys) = (Style::new(L.button_text, Weight::Semibold).tabular(), parts::small(desk.theme.dark));
-            let length = canvas.width(name, text);
-            let tail = if key.is_empty() { 0.0 } else { KEY_GAP + canvas.width(key, keys) };
-            let area = Rect::new(x, side.bottom() - L.button, 2.0 * L.button_pad + length + tail, L.button);
+            let length = label * share;
+            let tail = if show_keys { tail } else { 0.0 };
+            let area = Rect::new(x, side.bottom() - L.button, 2.0 * pad + length + tail, L.button);
             x = area.right() + 8.0;
             let over = self.over == Some(Spot::Act(act));
             let quiet = desk.ink.alpha(if desk.theme.dark { 0.1 } else { 0.075 });
@@ -199,9 +214,9 @@ impl Find {
             };
             let (ink, soft) = if first { (desk.chosen_ink, desk.chosen_ink.fade(0.94)) } else { (desk.ink, desk.ink_soft) };
             canvas.round(area, L.button_radius, ground);
-            let words = Rect::new(area.x + L.button_pad, area.y, length + 2.0, area.h);
+            let words = Rect::new(area.x + pad, area.y, length + 2.0, area.h);
             canvas.text(name, words, text, ink);
-            if !key.is_empty() {
+            if tail > 0.0 {
                 canvas.text(key, Rect { x: words.x + length + KEY_GAP, w: tail - KEY_GAP + 2.0, ..words }, keys, soft);
             }
             self.paint_focus(canvas, Spot::Act(act), area, L.button_radius, view);
