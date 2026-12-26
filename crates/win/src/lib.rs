@@ -3,6 +3,7 @@
 pub mod alerts;
 pub mod aloud;
 pub mod apply;
+pub mod apps;
 pub mod assets;
 pub mod bar;
 pub mod calendars;

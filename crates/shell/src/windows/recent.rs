@@ -19,12 +19,19 @@ pub struct Recent {
 }
 
 pub(crate) fn recent_of(program: &Program) -> Vec<Recent> {
-    let named = program.app_id.clone();
-    let id = named.or_else(|| program.path.as_ref().map(|path| implicit_app_id(path)));
-    id.and_then(|id| read(&id).ok()).unwrap_or_default()
+    list_id(program)
+        .and_then(|id| read(&id).ok())
+        .unwrap_or_default()
 }
 
-fn read(id: &str) -> Result<Vec<Recent>> {
+pub(super) fn list_id(program: &Program) -> Option<String> {
+    program
+        .app_id
+        .clone()
+        .or_else(|| program.path.as_ref().map(|path| implicit_app_id(path)))
+}
+
+pub(super) fn read(id: &str) -> Result<Vec<Recent>> {
     unsafe {
         let lists: IApplicationDocumentLists =
             CoCreateInstance(&ApplicationDocumentLists, None, CLSCTX_INPROC_SERVER)?;
@@ -40,6 +47,6 @@ fn read(id: &str) -> Result<Vec<Recent>> {
             })
         };
         // Links to programs and tasks are in the same list and have no path of their own.
-        Ok((0..list.GetCount()?).filter_map(entry).collect())
+        Ok((0..list.GetCount()?.min(MOST)).filter_map(entry).collect())
     }
 }

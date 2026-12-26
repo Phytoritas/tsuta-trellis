@@ -75,6 +75,14 @@ pub(crate) fn start_now(start: &Start) -> Result<()> {
     execute(start, false)
 }
 
+pub(super) fn elevated(start: &Start) -> Result<()> {
+    if !matches!(&start.target, Target::File(path) if path.is_absolute() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")))
+    {
+        return Err(windows::Win32::Foundation::E_INVALIDARG.into());
+    }
+    execute(start, true)
+}
+
 pub(crate) fn execute(start: &Start, admin: bool) -> Result<()> {
     let arguments = wide(&start.arguments);
     let file = match &start.target {

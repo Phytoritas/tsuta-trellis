@@ -427,6 +427,13 @@ impl Host {
                         }
                         Made::Dropped(Some((content, source))) => program.command(Command::AddContent(content, source)),
                         Made::Dropped(None) => program.command(Command::Say(crate::words::gather_failed().into())),
+                        Made::AppDrop(key, item) => program.command(crate::apps::dropped(key, item)),
+                        Made::OverApp(window, key) => {
+                            let bar = program.panes.iter().find(|pane| pane.frame.window == window.handle() && pane.is_bar());
+                            if let Some(number) = bar.map(|pane| pane.number) {
+                                program.done(number, Box::new(crate::apps::Over(key)));
+                            }
+                        }
                         Made::Over(window, on) => {
                             let pane = program.panes.iter().find(|pane| pane.frame.window == window.handle());
                             if let Some(number) = pane.map(|pane| pane.number) {

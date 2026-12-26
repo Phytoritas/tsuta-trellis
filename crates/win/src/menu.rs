@@ -3,8 +3,10 @@
 use crate::panel::*;
 use crate::parts::{self, body, fact, strong};
 use crate::state::{Command, State};
+use std::sync::Arc;
 use std::time::Duration;
-use tsuta_ui::canvas::Canvas;
+use trellis_files::api::Picture;
+use tsuta_ui::canvas::{Canvas, Keep};
 use tsuta_ui::desk::{BELOW_BAR, ROW_RADIUS};
 use tsuta_ui::geometry::{Point, Rect};
 use tsuta_ui::icons::Icon;
@@ -20,6 +22,7 @@ pub struct Menu {
 pub struct Item {
     pub text: String,
     pub icon: Option<Icon>,
+    pub picture: Option<Arc<Picture>>,
     /// None for a line that only tells something.
     pub command: Option<Command>,
     pub ticked: bool,
@@ -29,11 +32,11 @@ pub struct Item {
 
 impl Item {
     pub fn new(text: impl Into<String>, icon: Option<Icon>, command: Command) -> Item {
-        Item { text: text.into(), icon, command: Some(command), ticked: false, apart: false }
+        Item { text: text.into(), icon, picture: None, command: Some(command), ticked: false, apart: false }
     }
 
     pub fn note(text: impl Into<String>) -> Item {
-        Item { text: text.into(), icon: None, command: None, ticked: false, apart: false }
+        Item { text: text.into(), icon: None, picture: None, command: None, ticked: false, apart: false }
     }
 
     pub fn ticked(self, ticked: bool) -> Item {
@@ -53,6 +56,7 @@ const SIGN: f32 = 16.0;
 #[derive(Default)]
 pub struct Popup {
     items: Vec<Item>,
+    jumps: crate::apps::Rows,
     /// The row under the pointer or chosen with the keys.
     at: Option<usize>,
     pressed: bool,
@@ -144,7 +148,7 @@ impl Popup {
 
 impl Panel for Popup {
     fn place(&mut self, room: &Room, state: &State, canvas: &mut Canvas) -> Rect {
-        self.items = state.menu.items.clone();
+        self.items = self.jumps.menu(&state.menu);
         let icons = self.items.iter().any(|item| item.icon.is_some() || item.ticked);
         let texts = self.items.iter().map(|item| canvas.width(&item.text, if item.ticked { strong() } else { body(state.dark) }));
         let width = texts.fold(0.0, f32::max).clamp(110.0, 320.0) + if icons { 56.0 } else { 32.0 } + EDGE * 2.0;
@@ -166,6 +170,9 @@ impl Panel for Popup {
         let window = parts::around(area);
         self.pane = area.moved(-window.x, -window.y);
         self.first = self.first.min(self.last_page());
+        if let Some(at) = self.at.filter(|at| *at < self.items.len()) {
+            self.first = self.first.clamp(self.above(at, self.pane.h), at);
+        }
         window
     }
 
@@ -178,6 +185,7 @@ impl Panel for Popup {
     }
 
     fn opened(&mut self, cx: &mut Cx) {
+        self.jumps.opened(cx);
         (self.at, self.first, self.pressed, self.wheel) = (None, 0, false, 0.0);
         let rise = if cx.room.at_bottom { 6.0 } else { -6.0 };
         cx.stage.all.move_to(Point { x: 0.0, y: rise }, Motion::AT_ONCE);
@@ -188,8 +196,20 @@ impl Panel for Popup {
     }
 
     fn closing(&mut self, cx: &mut Cx) -> Duration {
+        self.jumps = Default::default();
         cx.stage.all.fade_to(0.0, Motion::new(90, Curve::EVEN));
         Duration::from_millis(90)
+    }
+
+    fn done(&mut self, result: Box<dyn std::any::Any + Send>, cx: &mut Cx) {
+        // Never move a command from under a pressed button.
+        if !self.pressed {
+            let added = self.jumps.finished(result, cx);
+            self.at = self.at.map(|index| index + added);
+            if self.first > 0 {
+                self.first += added;
+            }
+        }
     }
 
     fn paint(&mut self, canvas: &mut Canvas, _: Rect, view: &View) {
@@ -213,14 +233,16 @@ impl Panel for Popup {
                 let hovered = self.at == Some(index);
                 parts::touch(canvas, row, ROW_RADIUS, hovered, hovered && self.pressed, view);
                 let sign = Rect::new(row.x + 10.0, row.y + (ROW - SIGN) / 2.0, SIGN, SIGN);
-                match item.icon {
+                match (&item.picture, item.icon) {
                     _ if item.ticked => parts::sign(canvas, Icon::Check, sign, desk.accent),
-                    Some(icon) => parts::sign(canvas, icon, sign, desk.ink),
-                    None => {}
+                    (Some(picture), _) => canvas.app_icon(picture, sign),
+                    (_, Some(icon)) => parts::sign(canvas, icon, sign, desk.ink),
+                    _ => {}
                 }
                 let left = if icons { 35.0 } else { 11.0 };
                 let (style, ink) = match item.command {
                     Some(_) if item.ticked => (strong(), desk.ink),
+                    Some(Command::App(crate::apps::Wish::Open { .. })) => (body(view.state.dark).keeping(Keep::Ends), desk.ink),
                     Some(_) => (body(view.state.dark), desk.ink),
                     None => (fact(view.state.dark), desk.ink_faint),
                 };
