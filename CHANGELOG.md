@@ -12,13 +12,18 @@
 - Click the arrow beside the tray icons to see all of them, and pin the ones you want on the bar. The arrow carries a dot when a hidden icon changed.
 - Tidy the windows of one monitor or of all monitors in one step. Drag a window to another monitor in the same pane.
 - Turn on **Use as wallpaper** to show the selected scene on every monitor. Turn it off to restore your previous wallpaper.
+- Change the wallpaper from the bar. Click the picture icon to choose a scene, or turn the wheel over it to go to the next one. The last tile brings back your previous wallpaper.
+- A scene brings its sounds along. Play or pause them with the button beside the picture icon, and turn the wheel over it to change their volume. Once you pause them, other scenes stay silent too.
+- The scenes are now drawn in 4K.
 - Turn on **Use this theme in Windows** to give Explorer, Settings and title bars the colors of Tsuta Win. Turn it off to restore your previous colors.
 - The bar is lower and clearer, has round corners and leaves more space between icons.
+- A click on the bar closes an open pane, as a click anywhere else does.
 
 ### Fixed
 
 - The bar stands at the upper edge when the taskbar of Windows is there too.
 - Tray icons show the picture the program shows right now, with its dot for unread messages, also on Windows 11 26H2. Clicks and double clicks reach the program directly.
+- Each tray icon appears once, with its own picture and pin, and its menu opens even if Explorer was busy when Tsuta Win started.
 - Win+E and new folder windows open in Trellis on Windows 11 26H2.
 - Shortcuts also work with an on-screen keyboard and with programs that remap keys.
 - The sound list shows the icon of a program that plays without a window.
