@@ -1,10 +1,10 @@
 use super::Place;
 use crate::pump::lock;
-use crate::workspace::link::{ToTrellis, TrellisLink};
+use crate::workspace::link::{ToTrellis, TrellisLink, TrellisWindow};
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 
 pub(crate) struct Trellis {
@@ -12,41 +12,65 @@ pub(crate) struct Trellis {
     link: Option<Arc<Mutex<TrellisLink>>>,
 }
 
+pub(super) struct Sent {
+    pub place: Place,
+    answer: Option<Receiver<Vec<TrellisWindow>>>,
+}
+
+impl Sent {
+    /// A folder lookup may finish after the first reply. Ask again without opening it twice.
+    pub fn confirmed(&mut self, trellis: &Trellis) -> bool {
+        if let Some(answer) = &self.answer {
+            match answer.try_recv() {
+                Ok(windows) if shown(&self.place, &windows) => return true,
+                Err(TryRecvError::Empty) => return false,
+                _ => {}
+            }
+        }
+        self.answer = trellis.ask();
+        false
+    }
+}
+
+fn shown(place: &Place, windows: &[TrellisWindow]) -> bool {
+    windows.iter().any(|window| {
+        let Some(tab) = window.tabs.get(window.active) else {
+            return false;
+        };
+        match place {
+            Place::Home => true,
+            Place::Folder { path, selected } => {
+                tab.folder == *path && (selected.is_empty() || tab.selected == *selected)
+            }
+        }
+    })
+}
+
 impl Trellis {
     pub fn new(program: PathBuf, link: Option<Arc<Mutex<TrellisLink>>>) -> Self {
         Self { program, link }
     }
 
-    /// None is a direct press of Win+E, without an Explorer window to close.
-    pub(crate) fn open(&self, place: Option<&Place>) -> bool {
-        let direct = place.is_none();
-        let place = place.unwrap_or(&Place::Home);
+    fn ask(&self) -> Option<Receiver<Vec<TrellisWindow>>> {
+        let link = lock(self.link.as_ref()?);
+        link.is_connected().then(|| link.ask_windows())
+    }
+
+    pub(super) fn send(&self, place: Place) -> Option<Sent> {
+        self.link.as_ref()?;
+        self.open(&place).then(|| Sent {
+            place,
+            answer: self.ask(),
+        })
+    }
+
+    pub(crate) fn open(&self, place: &Place) -> bool {
         if let Some(link) = &self.link {
             let link = lock(link);
             if link.is_connected() {
                 link.foreground();
                 link.say(request(place));
-                if direct {
-                    return true;
-                }
-                // A reply on this pipe follows the open request in order. Never hold the link while waiting.
-                let answer = link.ask_windows();
-                drop(link);
-                return answer
-                    .recv_timeout(Duration::from_millis(700))
-                    .is_ok_and(|windows| {
-                        windows.into_iter().any(|window| {
-                            let Some(tab) = window.tabs.get(window.active) else {
-                                return false;
-                            };
-                            match place {
-                                Place::Folder { path, selected } if !selected.is_empty() => {
-                                    tab.folder == *path && tab.selected == *selected
-                                }
-                                _ => true,
-                            }
-                        })
-                    });
+                return true;
             }
         }
         let mut launch = Command::new(&self.program);
@@ -97,4 +121,41 @@ fn a_selected_directory_is_shown_in_its_parent() {
             paths: vec![r"C:\Test\Photos".into()]
         }
     );
+}
+
+#[test]
+fn only_the_active_tab_with_the_requested_folder_and_selection_confirms() {
+    use crate::workspace::link::TrellisTab;
+    let path = PathBuf::from(r"C:\Test");
+    let file = path.join("one.txt");
+    let folder = Place::Folder {
+        path: path.clone(),
+        selected: vec![],
+    };
+    let selected = Place::Folder {
+        path: path.clone(),
+        selected: vec![file.clone()],
+    };
+    let mut windows = [TrellisWindow {
+        tabs: vec![
+            TrellisTab {
+                folder: r"C:\Other".into(),
+                ..Default::default()
+            },
+            TrellisTab {
+                folder: path,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    }];
+    assert!(!shown(&folder, &windows));
+    windows[0].active = 1;
+    assert!(shown(&folder, &windows));
+    assert!(!shown(&selected, &windows));
+    windows[0].tabs[1].selected.push(file);
+    assert!(shown(&selected, &windows));
+    windows[0].active = 2;
+    assert!(!shown(&selected, &windows));
+    assert!(!shown(&Place::Home, &windows));
 }

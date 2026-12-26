@@ -42,9 +42,15 @@ fn location(
     })
 }
 
+/// The address can be there long before the folder view is ready.
+fn same_folder(first: &mut Option<PathBuf>, path: &Path) -> bool {
+    let first = first.get_or_insert_with(|| path.to_owned());
+    first.as_os_str().eq_ignore_ascii_case(path.as_os_str())
+}
+
 /// Only a view that is still loading gets another chance. Once a virtual folder is known, leave
 /// the window alone even if the user navigates to a disk a moment later.
-pub(super) fn place(window: HWND) -> Result<Option<Place>> {
+pub(super) fn place(window: HWND, first: &mut Option<PathBuf>) -> Result<Option<Place>> {
     unsafe {
         if !IsWindowVisible(window).as_bool() {
             return Err(Error::empty());
@@ -52,17 +58,12 @@ pub(super) fn place(window: HWND) -> Result<Option<Place>> {
         let list: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL)?;
         let mut found = None;
         for index in 0..list.Count()? {
-            let Ok(item) = list.Item(&VARIANT::from(index)) else {
-                continue;
-            };
+            // An unreadable entry might be a second tab in this window.
+            let item = list.Item(&VARIANT::from(index))?;
             let Ok(browser) = item.cast::<IWebBrowser2>() else {
                 continue;
             };
-            if browser
-                .HWND()
-                .ok()
-                .is_none_or(|handle| handle.0 != window.0 as isize)
-            {
+            if browser.HWND()?.0 != window.0 as isize {
                 continue;
             }
             if found.is_some() {
@@ -71,6 +72,12 @@ pub(super) fn place(window: HWND) -> Result<Option<Place>> {
             found = Some(browser);
         }
         let browser = found.ok_or_else(Error::empty)?;
+        let url = String::from_utf16(&browser.LocationURL()?).map_err(|_| Error::empty())?;
+        if let Some(path) = path_of(&url)
+            && !same_folder(first, &path)
+        {
+            return Ok(None);
+        }
         if browser.Busy()?.0 != 0 {
             return Err(Error::empty());
         }
@@ -81,12 +88,14 @@ pub(super) fn place(window: HWND) -> Result<Option<Place>> {
         if name.is_empty() {
             return Err(Error::empty());
         }
-        let url = String::from_utf16(&browser.LocationURL()?).map_err(|_| Error::empty())?;
         let Some(mut place) = location(&name, &url, item.IsFileSystem()?.0 != 0, Path::is_dir)
         else {
             return Ok(None);
         };
         if let Place::Folder { path, selected } = &mut place {
+            if !same_folder(first, path) {
+                return Ok(None);
+            }
             let items = view.SelectedItems()?;
             for index in 0..items.Count()? {
                 let child = items.Item(&VARIANT::from(index))?;
@@ -97,9 +106,20 @@ pub(super) fn place(window: HWND) -> Result<Option<Place>> {
                 }
                 selected.push(file);
             }
+        } else if first.is_some() {
+            return Ok(None);
         }
         Ok(Some(place))
     }
+}
+
+#[test]
+fn an_early_address_prevents_taking_a_different_folder_after_loading() {
+    let mut first = None;
+    assert!(same_folder(&mut first, Path::new(r"C:\Test")));
+    assert!(same_folder(&mut first, Path::new(r"C:\test")));
+    assert!(!same_folder(&mut first, Path::new(r"C:\Other")));
+    assert_eq!(first, Some(r"C:\Test".into()));
 }
 
 #[test]
