@@ -3,6 +3,7 @@ use super::press::{Act, Press, Take, clicked_since_down};
 use crate::pump::{Ear, Listener, Pump, WM_OWN, WM_SEEN, Watch};
 use crate::{Event, Sink, WindowId};
 use std::cell::Cell;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::RemoteDesktop::*;
@@ -366,4 +367,29 @@ impl Drop for Hook {
         self.stop();
         let _ = unsafe { WTSUnRegisterSessionNotification(self.window) };
     }
+}
+
+/// Another program got the click that opened a folder. An unused key comes to this window instead, and then
+/// Windows lets this program bring Trellis to the front.
+pub(crate) fn come_forward(window: HWND) -> bool {
+    const TURN: i32 = 2;
+    let modifiers = HOT_KEY_MODIFIERS::default();
+    if unsafe { RegisterHotKey(Some(window), TURN, modifiers, UNUSED.0.into()) }.is_err() {
+        return false;
+    }
+    let end = Instant::now() + Duration::from_millis(100);
+    let mut message = MSG::default();
+    let mut arrived = false;
+    let mut waits = mask();
+    while waits && !arrived {
+        let left = end.saturating_duration_since(Instant::now()).as_millis() as u32;
+        unsafe {
+            MsgWaitForMultipleObjects(None, false, left, QS_HOTKEY);
+            let own = Some(window);
+            arrived = PeekMessageW(&mut message, own, WM_HOTKEY, WM_HOTKEY, PM_REMOVE).as_bool();
+        }
+        waits = left > 0;
+    }
+    let _ = unsafe { UnregisterHotKey(Some(window), TURN) };
+    arrived
 }

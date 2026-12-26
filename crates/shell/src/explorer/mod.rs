@@ -6,6 +6,7 @@ pub(super) use owner::{cabinet, taskbar, taskbars};
 pub(super) use trellis::Trellis;
 
 use crate::WindowId;
+use crate::keys::come_forward;
 use crate::pump::lock;
 use crate::windows::top_windows;
 use owner::Owner;
@@ -253,9 +254,14 @@ impl Explorer {
             }
             Decision::Leave => {}
             Decision::Open(place) => {
-                if !expected(&place, new.view.began)
-                    && let Some(sent) = trellis.send(place)
-                {
+                if expected(&place, new.view.began) {
+                    return;
+                }
+                // The user may have turned to another window while the folder was loading.
+                if unsafe { GetForegroundWindow() } == window {
+                    come_forward(self.window);
+                }
+                if let Some(sent) = trellis.send(place) {
                     new.sent = Some(sent);
                     new.view.attempt = 0;
                     if new.view.wait(Instant::now()) {
