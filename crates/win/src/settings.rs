@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use trellis_words::Language;
+use tsuta_ui::emblems::Tone;
 use tsuta_ui::store::Store;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +48,8 @@ pub struct Settings {
     /// None until something was changed.
     pub scenery: Option<Scenery>,
     pub wallpaper: bool,
+    /// The colour of plain folders in Windows. None for the icons of Windows.
+    pub folder_icons: Option<Tone>,
 }
 
 impl Default for Settings {
@@ -69,6 +72,7 @@ impl Default for Settings {
             welcomed: false,
             scenery: None,
             wallpaper: false,
+            folder_icons: None,
         }
     }
 }
@@ -136,6 +140,7 @@ mod tests {
         assert_eq!((settings.clone(), notes.todos.len()), (Settings::default(), 0));
         settings.gauges = false;
         settings.wallpaper = true;
+        settings.folder_icons = Some(Tone::Plum);
         settings.windows_colours = true;
         settings.notification_shortcuts = false;
         settings.group_alt_tab = false;
@@ -152,6 +157,7 @@ mod tests {
         drop(files);
         let short: Settings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
         assert!(!short.wallpaper);
+        assert!(short.folder_icons.is_none());
         assert!(!short.windows_colours);
         assert!(short.notification_shortcuts);
         assert!(short.group_alt_tab && !short.switch_this_monitor);

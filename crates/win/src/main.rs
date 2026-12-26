@@ -5,7 +5,7 @@ use tsuta_shell::bars::{BarOptions, Mode, watch_taskbar_if_asked};
 use tsuta_shell::startup::Startup;
 use tsuta_shell::windows::serve_looks;
 use tsuta_ui::desk::BAR_HEIGHT;
-use tsuta_win::engines::{Engines, PROGRAM, forget_colours, forget_wallpaper};
+use tsuta_win::engines::*;
 use tsuta_win::host::{Host, Only, Options, Stand, is_running};
 use tsuta_win::settings;
 
@@ -15,7 +15,8 @@ use tsuta_win::settings;
 /// A trial bar lies above the other windows and changes nothing of Windows. It is the usual way as long as
 /// TaskbarGlass runs or TSUTA_HOME is set. Monitors count from 1. The program ends with 2 when another one runs
 /// for the same folder, and with 3 when Windows did not let it start. With --forget it only takes back what
-/// Windows knows about it, before it is removed.
+/// Windows knows about it, before it is removed. --folder-icons and --forget-folder-icons are the steps that need an
+/// administrator, and the program calls itself with them when the user has chosen a colour for folders.
 fn main() -> ExitCode {
     // The same program also reads foreign documents, looks up icons and brings the taskbar back, each in a process of its own.
     if trellis_files::serve_pages() || serve_looks() || watch_taskbar_if_asked() {
@@ -25,17 +26,25 @@ fn main() -> ExitCode {
     let has = |name: &str| given.iter().any(|word| word == name);
     trellis_files::keep_shell_apart();
     let value = |name: &str| given.iter().position(|word| word == name).and_then(|place| given.get(place + 1));
+    let ended = |well: bool| if well { ExitCode::SUCCESS } else { ExitCode::from(1) };
+    if has(SET_UP_FOLDER_ICONS) {
+        return ended(value(SET_UP_FOLDER_ICONS).is_some_and(|user| set_up_folder_icons(user)));
+    }
+    if has(REMOVE_FOLDER_ICONS) {
+        return ended(remove_folder_icons());
+    }
     let home = settings::home();
     if has("--forget") {
         let Ok(Some(_only)) = Only::claim(&home) else { return ExitCode::from(2) };
         let wall = forget_wallpaper(&home, has("--trial"));
         let colours = forget_colours(&home, has("--trial"));
+        let folders = forget_folder_icons(&home, has("--trial"));
         let taskbar = has("--trial") || tsuta_shell::bars::give_back_taskbar(&home);
-        let forgotten = Startup::of_this(PROGRAM).is_none_or(|startup| startup.forget().is_ok()) && wall && colours && taskbar;
-        return if forgotten { ExitCode::SUCCESS } else { ExitCode::from(1) };
+        let startup = Startup::of_this(PROGRAM).is_none_or(|startup| startup.forget().is_ok());
+        return ended(startup && wall && colours && folders && taskbar);
     }
     if has("--quit") {
-        return if Only::end_the_other(&home) { ExitCode::SUCCESS } else { ExitCode::from(1) };
+        return ended(Only::end_the_other(&home));
     }
     let Ok(Some(only)) = Only::claim(&home) else { return ExitCode::from(2) };
 

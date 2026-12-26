@@ -1,0 +1,120 @@
+//! The icons of folders everywhere in Windows. Plain folders have one colour, chosen beside the wallpapers, and the
+//! folders of the user each their own. They stay while this program is closed.
+
+mod common;
+mod known;
+
+use super::personal::{self, Result};
+use super::{Engines, News};
+use common::Common;
+pub use common::{REMOVE as REMOVE_FOLDER_ICONS, SET_UP as SET_UP_FOLDER_ICONS};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::{Mutex, PoisonError};
+use tsuta_ui::emblems::Tone;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNE_UPDATEITEM, SHCNF_IDLIST, SHCNF_PATHW, SHChangeNotify};
+use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, EnumWindows, GetClassNameW, PostMessageW, WM_COMMAND};
+use windows::core::{BOOL, HSTRING};
+
+/// Runs as administrator, for this user.
+pub fn set_up_folder_icons(user: &str) -> bool {
+    Common::here().and_then(|common| common.set_up(user)).is_ok()
+}
+
+/// Runs as administrator.
+pub fn remove_folder_icons() -> bool {
+    Common::here().and_then(|common| common.remove()).is_ok()
+}
+
+/// None gives the pictures of Windows back. The answer is false when Windows was not allowed to change them.
+fn sync(home: &Path, wanted: Option<Tone>) -> Result<bool> {
+    let common = Common::here()?;
+    if wanted.is_some() && !common.ready() {
+        if !common::ask(common::SET_UP)? {
+            return Ok(false);
+        }
+        if !common.ready() {
+            return Err("the folder icons are not ready".into());
+        }
+    }
+    let painted = if common.installed() { common.paint(wanted)? } else { false };
+    let folders = if wanted.is_some() { known::apply(home)? } else { known::restore(home)? };
+    if painted || !folders.is_empty() {
+        renew(&folders);
+    }
+    Ok(true)
+}
+
+/// Windows forgets the pictures it kept, and every open folder and the desktop ask for them again.
+fn renew(folders: &[PathBuf]) {
+    unsafe {
+        for folder in folders {
+            let path = HSTRING::from(folder.as_path());
+            SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, Some(path.as_ptr().cast()), None);
+        }
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
+    }
+    let _ = std::process::Command::new("ie4uinit.exe").arg("-show").status();
+    refresh_views();
+}
+
+/// As with F5. Without it the desktop shows blank papers for its links once Windows has forgotten the pictures.
+fn refresh_views() {
+    const REFRESH: usize = 0x7103;
+    fn class(window: HWND) -> String {
+        let mut letters = [0; 64];
+        let length = unsafe { GetClassNameW(window, &mut letters) };
+        String::from_utf16_lossy(&letters[..length as usize])
+    }
+    unsafe extern "system" fn inside(window: HWND, _: LPARAM) -> BOOL {
+        if class(window) == "SHELLDLL_DefView" {
+            let _ = unsafe { PostMessageW(Some(window), WM_COMMAND, WPARAM(REFRESH), LPARAM(0)) };
+        }
+        true.into()
+    }
+    unsafe extern "system" fn top(window: HWND, _: LPARAM) -> BOOL {
+        if matches!(&*class(window), "Progman" | "WorkerW" | "CabinetWClass") {
+            let _ = unsafe { EnumChildWindows(Some(window), Some(inside), LPARAM(0)) };
+        }
+        true.into()
+    }
+    let _ = unsafe { EnumWindows(Some(top), LPARAM(0)) };
+}
+
+/// Before the program is removed. Without the consent the files stay, with the pictures of Windows in them.
+pub fn forget_folder_icons(home: &Path, trial: bool) -> bool {
+    if !personal::allowed(!trial) {
+        return true;
+    }
+    let off = personal::write_setting(home, "folder_icons", serde_json::Value::Null).is_ok();
+    let back = sync(home, None).is_ok();
+    if Common::here().is_ok_and(|common| common.installed()) {
+        let _ = common::ask(common::REMOVE);
+    }
+    back && off
+}
+
+impl Engines {
+    /// Windows may ask the user in between, so this has a thread of its own.
+    pub(super) fn dress_folders(&mut self, wanted: Option<Tone>) {
+        static TURN: Mutex<()> = Mutex::new(());
+        let (post, home, latest) = (self.post.clone(), self.home.clone(), self.folder_icons.clone());
+        let number = latest.fetch_add(1, Ordering::Relaxed) + 1;
+        let work = move || {
+            use windows::Win32::System::Com::*;
+            let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+            if latest.load(Ordering::Relaxed) != number {
+                return;
+            }
+            let entered = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+            post.put(News::FolderIcons(number, sync(&home, wanted).map_err(|_| ())));
+            if entered {
+                unsafe { CoUninitialize() }
+            }
+        };
+        if std::thread::Builder::new().name("folder icons".to_owned()).spawn(work).is_err() {
+            self.post.put(News::FolderIcons(number, Err(())));
+        }
+    }
+}

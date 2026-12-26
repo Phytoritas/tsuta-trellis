@@ -11,6 +11,7 @@ pub fn copy_failed() -> &'static str {
 }
 
 use tsuta_index::{Date, Moment};
+use tsuta_ui::emblems::Tone;
 
 /// The text in the language of the program.
 pub fn either(korean: &'static str, english: &'static str) -> &'static str {
@@ -123,6 +124,19 @@ words! {
     mix_sounds: "소리 섞기", "Mix sounds";
     wallpaper_failed: "배경화면을 바꾸지 못했어요", "Couldn’t change the wallpaper";
     wallpaper_trial: "시험 실행 중에는 배경화면을 바꿀 수 없어요", "Wallpaper is unavailable in a trial";
+    folder_icons: "폴더 아이콘", "Folder icons";
+    windows_folders: "원래대로", "Original";
+    folders_refused: "허용하지 않아 폴더 아이콘을 그대로 두었어요", "Not allowed, so the folder icons stay as they are";
+    folders_failed: "폴더 아이콘을 바꾸지 못했어요", "Couldn’t change the folder icons";
+    folders_trial: "시험 실행 중에는 폴더 아이콘을 바꿀 수 없어요", "Folder icons are unavailable in a trial";
+    tone_jade: "청옥", "Jade";
+    tone_moss: "이끼", "Moss";
+    tone_mist: "안개", "Mist";
+    tone_rain: "비", "Rain";
+    tone_plum: "자두", "Plum";
+    tone_camellia: "동백", "Camellia";
+    tone_ginkgo: "은행", "Ginkgo";
+    tone_sunset: "노을", "Sunset";
     instead: "Windows 작업 표시줄 대신 쓰기", "Replace the Windows taskbar";
     notification_shortcuts: "Win+N으로 알림, Win+A로 연결 열기", "Use Win+N for notifications and Win+A for connections";
     group_alt_tab: "Alt+Tab을 앱별로 묶기", "Group Alt+Tab by app";
@@ -179,6 +193,19 @@ words! {
     today: "오늘", "Today";
     untitled: "이름 없는 창", "Window without a name";
     windows_sounds: "알림", "Notifications";
+}
+
+pub fn tone(tone: Tone) -> &'static str {
+    match tone {
+        Tone::Jade => tone_jade(),
+        Tone::Moss => tone_moss(),
+        Tone::Mist => tone_mist(),
+        Tone::Rain => tone_rain(),
+        Tone::Plum => tone_plum(),
+        Tone::Camellia => tone_camellia(),
+        Tone::Ginkgo => tone_ginkgo(),
+        Tone::Sunset => tone_sunset(),
+    }
 }
 
 /// 오후 6:24, from minutes since midnight.

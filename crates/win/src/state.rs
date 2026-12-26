@@ -28,6 +28,7 @@ use tsuta_shell::windows::Start;
 use tsuta_shell::workspace::desks::Desk as PutAway;
 use tsuta_shell::{Monitor, Rect as Pixels, WindowId};
 use tsuta_ui::desk::Ground;
+use tsuta_ui::emblems::Tone;
 use tsuta_ui::icons::Icon;
 use tsuta_ui::theme::{DESK_DARK, DESK_LIGHT, Desk};
 
@@ -552,6 +553,8 @@ pub enum Command {
     Sleep(bool),
     Duck(bool),
     Wallpaper(bool),
+    /// None for the icons of Windows.
+    FolderIcons(Option<Tone>),
 
     // Drawer. An absent destination asks for a folder.
     AddToDrawer(Vec<PathBuf>),

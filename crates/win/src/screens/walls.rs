@@ -1,5 +1,5 @@
-//! The background of the desktop, changed with one press, its sounds and the theme. Beside the landscapes is the one
-//! from before.
+//! The background of the desktop, changed with one press, its sounds, the colour of folders and the theme. Beside the
+//! landscapes is the one from before.
 
 use super::Screen;
 use super::sheet::pen;
@@ -17,6 +17,7 @@ use std::time::Duration;
 use trellis_files::api::Picture;
 use tsuta_ui::canvas::{Align, Canvas};
 use tsuta_ui::desk::{BELOW_BAR, ROW_RADIUS};
+use tsuta_ui::emblems::{Emblem, Tone};
 use tsuta_ui::geometry::{Point, Rect};
 use tsuta_ui::icons::Icon;
 use tsuta_ui::layers::Motion;
@@ -29,6 +30,10 @@ const GAP: f32 = 12.0;
 const EDGE: f32 = 16.0;
 const HEAD: f32 = 50.0;
 const RADIUS: f32 = 7.0;
+/// The row with the colours of folders.
+const DRESS: f32 = 44.0;
+const FOLDER: f32 = 26.0;
+const APART: f32 = 36.0;
 /// The row with the sounds.
 const FOOT: f32 = 46.0;
 const PLAY: f32 = 28.0;
@@ -36,12 +41,14 @@ const SOUNDS: f32 = 128.0;
 /// One notch or one press of an arrow key, in percent.
 const STEP: f32 = 5.0;
 
-/// What the pointer or the arrow keys can be on. The tiles come first.
-const PLAYS: usize = COUNT;
-const VOLUME: usize = COUNT + 1;
-const MIXER: usize = COUNT + 2;
+/// What the pointer or the arrow keys can be on. The tiles come first, and then the folders.
+const FOLDERS: usize = COUNT;
+const ORIGINAL: usize = FOLDERS + Tone::ALL.len();
+const PLAYS: usize = ORIGINAL + 1;
+const VOLUME: usize = PLAYS + 1;
+const MIXER: usize = PLAYS + 2;
 /// The first of the themes, which stand at the top.
-const THEMES: usize = COUNT + 3;
+const THEMES: usize = PLAYS + 3;
 const STOPS: usize = THEMES + 3;
 
 const THEME: f32 = 28.0;
@@ -57,6 +64,9 @@ pub struct Walls {
     seen: [Option<Arc<Picture>>; COUNT],
     /// The words of the way to the mixer.
     mixer: f32,
+    /// The words before the folders, and those for the ones of Windows.
+    folders: f32,
+    original: f32,
     /// How wide each theme is.
     themes: [f32; 3],
     hot: Option<usize>,
@@ -128,6 +138,11 @@ impl Walls {
         Rect::new(self.pane.x + EDGE, self.pane.bottom() - FOOT, self.pane.w - EDGE * 2.0, FOOT)
     }
 
+    fn dress(&self) -> Rect {
+        let foot = self.foot();
+        Rect { y: foot.y - DRESS, h: DRESS, ..foot }
+    }
+
     fn theme(&self, index: usize) -> Rect {
         let after: f32 = self.themes[index..].iter().sum();
         Rect::new(self.pane.right() - EDGE - 2.0 - after, self.pane.y + 11.0, self.themes[index], THEME)
@@ -137,7 +152,16 @@ impl Walls {
         let foot = self.foot();
         let mixer = Rect::new(foot.right() - self.mixer - 20.0, foot.y + 8.0, self.mixer + 20.0, FOOT - 16.0);
         let from = foot.x + PLAY + 10.0 + SOUNDS;
+        let dress = self.dress();
         match stop {
+            FOLDERS..ORIGINAL => {
+                let x = dress.x + self.folders + 18.0 + APART * (stop - FOLDERS) as f32;
+                Rect::new(x, dress.center().y - FOLDER / 2.0, FOLDER, FOLDER)
+            }
+            ORIGINAL => {
+                let width = self.original + 20.0;
+                Rect::new(dress.right() - width, dress.y + 7.0, width, DRESS - 14.0)
+            }
             PLAYS => Rect::new(foot.x, foot.center().y - PLAY / 2.0, PLAY, PLAY),
             VOLUME => Rect::new(from, foot.y, mixer.x - 18.0 - from, FOOT),
             MIXER => mixer,
@@ -150,6 +174,7 @@ impl Walls {
         (0..STOPS).find(|stop| {
             let room = match *stop {
                 ..COUNT => (GAP / 2.0, 2.0),
+                FOLDERS..ORIGINAL => ((APART - FOLDER) / 2.0, 6.0),
                 THEMES.. => (0.0, 3.0),
                 _ => (6.0, 0.0),
             };
@@ -158,7 +183,14 @@ impl Walls {
     }
 
     fn use_stop(&self, stop: usize, cx: &mut Cx) {
+        let dress = |tone, cx: &mut Cx| {
+            if tone != cx.state.settings.folder_icons {
+                cx.send(Command::FolderIcons(tone));
+            }
+        };
         match stop {
+            FOLDERS..ORIGINAL => dress(Some(Tone::ALL[stop - FOLDERS]), cx),
+            ORIGINAL => dress(None, cx),
             PLAYS => cx.send(Command::PlayScenery(!cx.state.scenery.playing)),
             VOLUME => {}
             MIXER => cx.send(Command::Open(Screen::Sound, Part::Usual)),
@@ -206,6 +238,25 @@ impl Walls {
         }
     }
 
+    fn paint_folders(&self, canvas: &mut Canvas, view: &View) {
+        let (desk, row, chosen) = (view.desk, self.dress(), view.state.settings.folder_icons);
+        pen::hairline(canvas, view, row.x, row.y, row.w);
+        canvas.text(words::folder_icons(), Rect { w: self.folders + 4.0, ..row }, bold(12.5), desk.ink);
+        for (index, tone) in Tone::ALL.into_iter().enumerate() {
+            let (area, stop) = (self.area(FOLDERS + index), FOLDERS + index);
+            let around = area.inset(-4.0, -4.0);
+            parts::touch(canvas, around, ROW_RADIUS, self.hot == Some(stop), self.down == Some(stop), view);
+            if chosen == Some(tone) {
+                canvas.outline(around, ROW_RADIUS, 2.0, desk.accent);
+            }
+            canvas.emblem(Emblem::Folder(tone), area, 1.0);
+        }
+        let (area, on) = (self.area(ORIGINAL), chosen.is_none());
+        parts::touch(canvas, area, ROW_RADIUS, self.hot == Some(ORIGINAL), self.down == Some(ORIGINAL), view);
+        let ink = if on { desk.ink_faint } else { desk.accent };
+        canvas.text(words::windows_folders(), area, bold(12.5).aligned(Align::Center), ink);
+    }
+
     fn paint_sounds(&self, canvas: &mut Canvas, view: &View) {
         let (desk, scenery, foot) = (view.desk, &view.state.scenery, self.foot());
         pen::hairline(canvas, view, foot.x, foot.y, foot.w);
@@ -227,6 +278,8 @@ impl Walls {
 impl Panel for Walls {
     fn place(&mut self, room: &Room, _: &State, canvas: &mut Canvas) -> Rect {
         self.mixer = canvas.width(words::mix_sounds(), bold(12.5));
+        self.folders = canvas.width(words::folder_icons(), bold(12.5));
+        self.original = canvas.width(words::windows_folders(), bold(12.5));
         self.themes = CHOICES.map(|(choice, icon)| {
             let sign = if icon.is_some() { 20.0 } else { 0.0 };
             (canvas.width(theme_word(choice), bold(12.5)) + sign + 23.0).ceil()
@@ -234,7 +287,7 @@ impl Panel for Walls {
         let across = ACROSS as f32;
         let rows = COUNT.div_ceil(ACROSS) as f32;
         let width = EDGE * 2.0 + TILE.0 * across + GAP * (across - 1.0);
-        let height = HEAD + (TILE.1 + NAME) * rows + 4.0 * (rows - 1.0) + 8.0 + FOOT;
+        let height = HEAD + (TILE.1 + NAME) * rows + 4.0 * (rows - 1.0) + 8.0 + DRESS + FOOT;
         let area = room.beside_bar(width, height, BELOW_BAR);
         let window = parts::around(area);
         self.pane = area.moved(-window.x, -window.y);
@@ -308,6 +361,7 @@ impl Panel for Walls {
             let (style, ink) = if index == chosen { (bold(12.5), desk.ink) } else { (plain(12.5, dark), desk.ink_soft) };
             canvas.text(name(index), line, style.aligned(Align::Center), ink);
         }
+        self.paint_folders(canvas, view);
         self.paint_sounds(canvas, view);
     }
 
@@ -358,9 +412,14 @@ impl Panel for Walls {
             Key::Left => step(STOPS - 1),
             Key::Down if from >= THEMES => 0,
             Key::Down if from + ACROSS < COUNT => from + ACROSS,
-            Key::Down if from < COUNT => PLAYS,
+            Key::Down if from < COUNT => {
+                let tone = cx.state.settings.folder_icons;
+                tone.and_then(|tone| Tone::ALL.iter().position(|known| *known == tone)).map_or(ORIGINAL, |at| FOLDERS + at)
+            }
+            Key::Down if from <= ORIGINAL => PLAYS,
             Key::Down => from,
             Key::Up if from >= THEMES => from,
+            Key::Up if from > ORIGINAL => FOLDERS,
             Key::Up if from >= COUNT => COUNT - ACROSS,
             Key::Up => from.checked_sub(ACROSS).unwrap_or(theme),
             Key::Home => 0,
@@ -381,6 +440,12 @@ impl Panel for Walls {
         let scenery = &view.state.scenery;
         let named = |stop| {
             let (name, role) = match stop {
+                FOLDERS..=ORIGINAL => {
+                    let tone = Tone::ALL.get(stop - FOLDERS).copied();
+                    let name = tone.map_or(words::windows_folders(), words::tone);
+                    let name = format!("{}, {name}", words::folder_icons());
+                    (name, Role::Entry(tone == view.state.settings.folder_icons))
+                }
                 PLAYS => (words::play_or_pause(&scenery.name(), scenery.playing), Role::Button),
                 VOLUME => (scenery.name(), Role::Slider(f32::from(scenery.volume) / 100.0)),
                 MIXER => (words::mix_sounds().to_owned(), Role::Button),
@@ -446,6 +511,10 @@ mod tests {
             (THEMES + 1, vec![], true),
             (THEMES, vec!["Theme(Light)"], true),
             (THEMES + 2, vec!["Theme(Follow)"], true),
+            (FOLDERS + 4, vec!["FolderIcons(Some(Plum))"], true),
+            (FOLDERS + 4, vec![], true),
+            (ORIGINAL, vec!["FolderIcons(None)"], true),
+            (ORIGINAL, vec![], true),
         ] {
             let at = places[index].area.center();
             shown.pointer(&state, &mut canvas, Pointer::Down(at, Button::Left, 1), Mods::default());

@@ -72,6 +72,10 @@ impl State {
                 self.settings.windows_colours = *on;
                 return Some(What::Settings);
             }
+            Command::FolderIcons(tone) => {
+                self.settings.folder_icons = *tone;
+                return Some(What::Settings);
+            }
             Command::Gauges(on) => {
                 self.settings.gauges = *on;
                 return Some(What::Settings);

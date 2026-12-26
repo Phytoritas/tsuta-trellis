@@ -4,6 +4,7 @@
 mod alerts;
 mod calendars;
 mod colours;
+mod folders;
 mod personal;
 mod tasks;
 mod wallpaper;
@@ -15,6 +16,7 @@ use crate::weather::{self, Forecast};
 use crate::when;
 use crate::{deeds, words};
 pub use colours::{forget_colours, show_colours, try_colours};
+pub use folders::{REMOVE_FOLDER_ICONS, SET_UP_FOLDER_ICONS, forget_folder_icons, remove_folder_icons, set_up_folder_icons};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -85,6 +87,8 @@ enum News {
     Index(tsuta_index::Event),
     Scenery(tsuta_audio::Event),
     Wallpaper(usize, Result<bool, ()>),
+    /// False when the user did not allow it.
+    FolderIcons(usize, Result<bool, ()>),
     ColoursFailed(usize),
     Files(FilesEvent),
     Weather(Option<Forecast>),
@@ -175,6 +179,7 @@ pub struct Engines {
     wallpaper: Arc<std::sync::atomic::AtomicUsize>,
     wall_busy: bool,
     wall_pending: bool,
+    folder_icons: Arc<std::sync::atomic::AtomicUsize>,
     colours: colours::Colours,
     agenda: Option<tsuta_agenda::Agenda>,
     key_clips: calendars::KeyClips,
@@ -275,6 +280,7 @@ impl Engines {
             wallpaper: Arc::default(),
             wall_busy: false,
             wall_pending: personal::allowed(keeps_room) && wallpaper::pending(home),
+            folder_icons: Arc::default(),
             colours,
             agenda: None,
             key_clips: calendars::KeyClips::default(),
@@ -955,6 +961,14 @@ impl Engines {
                     }
                 }
             }
+            News::FolderIcons(number, result) => {
+                if number == self.folder_icons.load(std::sync::atomic::Ordering::Relaxed) && result != Ok(true) {
+                    reply.say(if result.is_ok() { words::folders_refused() } else { words::folders_failed() });
+                    if state.settings.folder_icons.is_some() {
+                        reply.commands.push(Command::FolderIcons(None));
+                    }
+                }
+            }
             News::Scenery(event) => match event {
                 tsuta_audio::Event::Slept => {
                     (state.scenery.playing, state.scenery.sleeps_at) = (false, None);
@@ -1185,6 +1199,10 @@ impl Engine for Engines {
         }
         if matches!(command, Command::Wallpaper(_)) && !personal::allowed(self.keeps_room) {
             reply.say(words::wallpaper_trial());
+            return reply;
+        }
+        if matches!(command, Command::FolderIcons(_)) && !personal::allowed(self.keeps_room) {
+            reply.say(words::folders_trial());
             return reply;
         }
         if let Command::Calendar(action) = command {
@@ -1472,6 +1490,7 @@ impl Engine for Engines {
                 }
             }
             Command::NotificationShortcuts(on) => self.shell.use_notification_shortcuts(on),
+            Command::FolderIcons(tone) => self.dress_folders(tone),
             Command::Welcomed { starts, instead, wallpaper, windows_colours, folders } => {
                 state.settings.welcomed = true;
                 reply.change(What::Settings);

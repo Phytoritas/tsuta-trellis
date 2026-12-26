@@ -11,6 +11,7 @@ pub mod fonts;
 pub mod geometry;
 pub mod glass;
 pub mod graphics;
+pub mod ico;
 pub mod icons;
 pub mod layers;
 pub mod motion;
