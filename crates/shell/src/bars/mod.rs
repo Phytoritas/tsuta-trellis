@@ -11,6 +11,7 @@ pub use taskbar::{
 
 use crate::monitors::monitor_of;
 use crate::pump::{Ear, Listener, Pump, WM_OWN, WM_SEEN, Watch};
+use crate::system::tray::{Host, Link};
 use crate::tidy::whole_window;
 use crate::windows::process_of;
 use crate::{Event, Monitor, Rect, Sink, Trouble, WindowId, monitors};
@@ -68,11 +69,12 @@ impl Bars {
     pub(crate) fn start(
         options: BarOptions,
         home: &Path,
+        tray: Link,
         sink: Sink,
         trouble: Trouble,
     ) -> std::io::Result<Bars> {
         let home = home.to_owned();
-        let make = move |window| Keeper::new(window, options, home, sink);
+        let make = move |window| Keeper::new(window, options, home, tray, sink);
         Pump::start("bars", Ear::Broadcasts, make, trouble).map(|pump| Bars { pump })
     }
 
@@ -109,11 +111,19 @@ struct Keeper {
     explorer_started: u32,
     strips: Vec<Strip>,
     taskbar: Option<Watch>,
+    tray: Link,
+    host: Option<Host>,
     _watch: Watch,
 }
 
 impl Keeper {
-    fn new(window: HWND, options: BarOptions, home: PathBuf, sink: Sink) -> Result<Keeper> {
+    fn new(
+        window: HWND,
+        options: BarOptions,
+        home: PathBuf,
+        tray: Link,
+        sink: Sink,
+    ) -> Result<Keeper> {
         make_class()?;
         taskbar::recover(&home);
         let front = (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND);
@@ -129,6 +139,8 @@ impl Keeper {
             explorer_started: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
             strips: Vec::new(),
             taskbar: None,
+            tray,
+            host: None,
             _watch: Watch::new(window, 0, &[front]),
         };
         keeper.follow_monitors();
@@ -226,10 +238,12 @@ impl Keeper {
         }
         self.options.mode = mode;
         if mode == Mode::Beside {
+            self.host = None;
             self.taskbar = None;
             taskbar::restore(&self.home);
         } else if taskbar::hide(&self.home).is_ok() {
             self.watch_taskbar();
+            self.host = Host::start(self.tray.clone()).ok();
         } else {
             self.options.mode = Mode::Beside;
             taskbar::restore(&self.home);
@@ -249,6 +263,7 @@ impl Keeper {
     }
 
     fn explorer_is_back(&mut self) {
+        self.tray.check_order();
         if self.options.mode == Mode::Beside {
             taskbar::restore(&self.home);
         }
@@ -294,11 +309,15 @@ impl Listener for Keeper {
                     && taskbar::windows_of_taskbar().contains(&shown)
                 {
                     taskbar::show(&[shown], false);
+                    self.tray.check_order();
                     // It can be one that a new monitor brought, and that keeps a place there from now on.
                     self.place_all();
                 }
             }
-            WM_SEEN => self.look_for_cover(),
+            WM_SEEN => {
+                self.tray.check_order();
+                self.look_for_cover();
+            }
             WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED => {
                 unsafe { SetTimer(Some(window), MONITORS, MONITORS_AFTER, None) };
                 return None;
@@ -453,6 +472,7 @@ mod tests {
         let bars = Bars::start(
             options,
             &folder.0,
+            Link::default(),
             sink,
             Box::new(|error| panic!("{error}")),
         )

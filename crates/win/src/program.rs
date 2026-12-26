@@ -578,6 +578,11 @@ impl<F: Frames> Program<F> {
     }
 
     fn run(&mut self, mut command: Command, origin: Option<Origin>) {
+        if let Command::TrayPlaces(places) = command {
+            let Some(site) = origin.and_then(|origin| self.sites.get(origin.site)) else { return };
+            let places = places.into_iter().map(|(id, area)| (id, site.pixels(area))).collect();
+            command = Command::Tray(TrayWish::Places(places));
+        }
         if let Command::Tray(TrayWish::Hidden) = &command
             && let Some(Origin { site, anchor: Some(anchor) }) = origin
             && let Some(site) = self.sites.get(site)

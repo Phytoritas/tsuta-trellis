@@ -1064,6 +1064,9 @@ impl Engine for Engines {
         self.desktop_changed(state);
         if self.keeps_room {
             self.shell.start(Service::Bars);
+            if state.settings.instead {
+                self.shell.start(Service::Tray);
+            }
         }
         if let Some(startup) = &self.startup {
             startup.make_known();
@@ -1345,6 +1348,9 @@ impl Engine for Engines {
                 if let Some(bars) = self.shell.bars() {
                     let mode = if on { Mode::Instead } else { Mode::Beside };
                     bars.set_mode(mode);
+                    if on {
+                        self.shell.start(Service::Tray);
+                    }
                     self.shell.use_start(mode);
                 }
             }

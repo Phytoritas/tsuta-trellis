@@ -243,7 +243,7 @@ fn by_program() -> Owners {
 }
 
 /// A single dark or light glyph needs the bar's ink on a different background.
-fn plain(picture: &Picture) -> Option<bool> {
+pub(super) fn plain(picture: &Picture) -> Option<bool> {
     let mut visible = picture
         .pixels
         .as_chunks::<4>()

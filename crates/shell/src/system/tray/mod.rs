@@ -1,16 +1,20 @@
-//! The icons that programs without a window keep beside the clock of Windows. They are read from the taskbar through
-//! UI Automation, their pictures are cut out of what it draws, and a press goes the same way back. Nothing of the
-//! taskbar is changed for that.
+//! When replacing the taskbar, take pictures and callbacks directly from the programs.
+//! Explorer still owns the tray. Its buttons fill in for programs that haven't registered again.
 //!
 //! Adding an icon or the arrow for hidden icons changes the size of the notification area.
 //! Check its window before asking Explorer for the buttons. Their names and pictures can
 //! change many times per second, so refresh those on attention and program changes.
 
+mod host;
+mod live;
 mod overflow;
 mod pictures;
 mod snapshots;
 mod trace;
+mod wire;
 
+pub(crate) use host::Host;
+pub(crate) use live::Link;
 use trace::trace;
 
 use crate::counts::{Woke, woke};
@@ -58,12 +62,20 @@ pub struct TrayIcon {
 pub enum TrayWish {
     /// What a click on the icon with this id does.
     Press(String),
+    Double(String),
+    Hover(String),
+    Leave(String),
+    /// The visible pictures on the bar in physical desktop pixels.
+    Places(Vec<(String, Rect)>),
     /// Its menu.
     Menu(String),
     /// The panel with the icons Windows hides.
     Hidden,
     /// The arrow on the bar that was clicked, in desktop pixels.
-    HiddenAt { arrow: Rect, at_bottom: bool },
+    HiddenAt {
+        arrow: Rect,
+        at_bottom: bool,
+    },
     /// Reads them again, because somebody looks or a program came or went.
     Look,
     /// Read again if the notification area changed, or if Explorer was unavailable.
@@ -105,21 +117,28 @@ impl Next {
 
 type Check = Arc<Mutex<Next>>;
 
-pub struct Tray(Pump<Keeper>, Check);
+pub struct Tray(Pump<Keeper>, Check, Link);
 
 impl Tray {
-    pub(crate) fn start(sink: Sink, trouble: Trouble) -> std::io::Result<Tray> {
+    pub(crate) fn start(link: Link, sink: Sink, trouble: Trouble) -> std::io::Result<Tray> {
         let check = Check::default();
         let shared = check.clone();
+        let clients = link.clone();
         let make = move |window| {
             trace(format_args!("starting"));
-            Keeper::new(window, sink, shared)
+            Keeper::new(window, sink, shared, clients)
                 .inspect_err(|e| trace(format_args!("start failed {:?}", e.code())))
         };
-        Pump::start("tray", Ear::Broadcasts, make, trouble).map(|pump| Tray(pump, check))
+        Pump::start("tray", Ear::Broadcasts, make, trouble).map(|pump| Tray(pump, check, link))
     }
 
     pub fn wish(&self, wish: TrayWish) {
+        if self.2.act(&wish) {
+            return;
+        }
+        if matches!(wish, TrayWish::Check | TrayWish::Look) {
+            self.2.check_order();
+        }
         if wish == TrayWish::Check && !lock(&self.1).changed(Instant::now(), bounds) {
             return;
         }
@@ -143,6 +162,7 @@ const OLD: Duration = Duration::from_secs(1);
 
 struct Keeper {
     window: HWND,
+    link: Link,
     sink: Sink,
     explorer_started: u32,
     automation: IUIAutomation,
@@ -171,7 +191,7 @@ struct Known {
 }
 
 impl Keeper {
-    fn new(window: HWND, sink: Sink, check: Check) -> Result<Keeper> {
+    fn new(window: HWND, sink: Sink, check: Check, link: Link) -> Result<Keeper> {
         let (automation, request, either) = unsafe {
             let automation: IUIAutomation =
                 CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
@@ -200,8 +220,10 @@ impl Keeper {
             ])?;
             (automation, request, either)
         };
+        link.listen(window);
         let mut keeper = Keeper {
             window,
+            link,
             sink,
             explorer_started: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
             automation,
@@ -225,7 +247,7 @@ impl Keeper {
     }
 
     fn begin(&mut self) {
-        self.taskbar = unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.unwrap_or_default();
+        self.taskbar = crate::explorer::taskbar().unwrap_or_default();
         self.home = None;
         self.arrow = None;
         self.known.clear();
@@ -267,10 +289,7 @@ impl Keeper {
         *lock(&self.check) = frame
             .filter(|_| found && self.home.is_some())
             .unwrap_or_else(|| Next::Retry(Instant::now() + self.between));
-        let state = TrayState {
-            icons: self.known.iter().map(|known| known.icon.clone()).collect(),
-            hidden: self.arrow.is_some(),
-        };
+        let state = self.state();
         trace(format_args!(
             "visible={} icons={} promoted={} keys={} pictures={} arrow={} retries={}",
             unsafe { IsWindowVisible(self.taskbar) }.as_bool(),
@@ -286,27 +305,40 @@ impl Keeper {
             trace::inventory(&self.automation, self.taskbar);
         }
         // TaskbarCreated can precede the XAML island and the return of tray clients.
-        if (state.icons.is_empty() || self.pending_arrow.is_some())
+        if (self.known.is_empty() || self.pending_arrow.is_some())
             && !state.hidden
             && self.retries != 0
         {
             self.retries -= 1;
             self.home = None;
-            self.taskbar = unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.unwrap_or_default();
+            self.taskbar = crate::explorer::taskbar().unwrap_or_default();
             self.read_after(Duration::from_millis(1200));
         } else {
             self.retries = 0;
         }
-        if self.told.as_ref() != Some(&state) {
-            self.told = Some(state.clone());
-            (self.sink)(Event::Tray(state));
-        }
+        self.publish(state);
         if self.retries == 0
             && let Some(wish) = self.pending_arrow.take()
             && self.arrow.is_some()
         {
             // Only retry a stale arrow once, never a program's action.
             self.act(&wish, false);
+        }
+    }
+
+    fn state(&self) -> TrayState {
+        let mut icons = self.known.iter().map(|known| known.icon.clone()).collect();
+        self.link.merge(&mut icons);
+        TrayState {
+            icons,
+            hidden: self.arrow.is_some(),
+        }
+    }
+
+    fn publish(&mut self, state: TrayState) {
+        if self.told.as_ref() != Some(&state) {
+            self.told = Some(state.clone());
+            (self.sink)(Event::Tray(state));
         }
     }
 
@@ -439,7 +471,8 @@ impl Keeper {
                 .iter_mut()
                 .zip(icons)
                 .map(|(known, (_, area))| (&mut known.icon, area));
-            snapshots::read(icons.collect(), arrow);
+            self.link
+                .during_read(|| snapshots::read(icons.collect(), arrow));
         }
         Ok(())
     }
@@ -526,11 +559,15 @@ impl Keeper {
             self.opening = None;
         }
         let done = match wish {
-            TrayWish::Press(id) => button(self, id).as_ref().map(press),
+            TrayWish::Press(id) | TrayWish::Double(id) => button(self, id).as_ref().map(press),
             TrayWish::Menu(id) => button(self, id)
                 .map(|button| unsafe { button.cast::<IUIAutomationElement3>()?.ShowContextMenu() }),
             TrayWish::Hidden | TrayWish::HiddenAt { .. } => self.arrow.as_ref().map(press),
-            TrayWish::Look | TrayWish::Check => unreachable!(),
+            TrayWish::Look
+            | TrayWish::Check
+            | TrayWish::Hover(_)
+            | TrayWish::Leave(_)
+            | TrayWish::Places(_) => unreachable!(),
         };
         trace(format_args!(
             "arrow press={} menu={} result={:?}",
@@ -558,6 +595,12 @@ impl Keeper {
     }
 }
 
+impl Drop for Keeper {
+    fn drop(&mut self) {
+        self.link.listen(HWND::default());
+    }
+}
+
 impl Listener for Keeper {
     fn message(
         &mut self,
@@ -567,6 +610,14 @@ impl Listener for Keeper {
         _: LPARAM,
     ) -> Option<LRESULT> {
         match message {
+            live::CHANGED => {
+                if self.link.changed() {
+                    self.read_after(ANSWER);
+                }
+                if self.read_at.is_some() {
+                    self.publish(self.state());
+                }
+            }
             WM_TIMER => {
                 let _ = unsafe { KillTimer(Some(window), wparam.0) };
                 if let Some(opening) = self.opening.take() {

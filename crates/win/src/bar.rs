@@ -144,7 +144,7 @@ pub struct Bar {
     progress: Vec<(Piece, Layer)>,
     /// Where the touch lies and whether it is pressed.
     touched: Option<(Rect, bool)>,
-    pressed: Option<(Piece, Button)>,
+    pressed: Option<(Piece, Button, u32)>,
     from: Point,
     moved: bool,
     /// When the preview should change to what is under the pointer.
@@ -376,7 +376,7 @@ impl Bar {
     fn touch(&mut self, cx: &mut Cx) {
         let over = self.over.as_ref().filter(|piece| **piece != Piece::Sharing);
         let spot = over.and_then(|over| self.spots.iter().find(|spot| spot.piece == *over));
-        let pressed = over.is_some_and(|over| self.pressed.as_ref().is_some_and(|(pressed, _)| pressed == over));
+        let pressed = over.is_some_and(|over| self.pressed.as_ref().is_some_and(|(pressed, ..)| pressed == over));
         let wanted = spot.map(|spot| (Self::plate(spot), pressed));
         let Some(touch) = self.touch.as_ref().filter(|_| wanted != self.touched) else { return };
         if let Some((area, pressed)) = wanted {
@@ -408,6 +408,17 @@ impl Bar {
     fn settle(&mut self, cx: &mut Cx) {
         let view = cx.view;
         let (spots, rest) = self.lay_out(cx.canvas, &view);
+        if !self.slim && view.state.settings.instead {
+            let picture = |spot: &Spot| match &spot.piece {
+                Piece::Tray(id) => Some((id.clone(), spot.body.centered(16.0, 16.0).moved(view.room.bar.x, view.room.bar.y))),
+                _ => None,
+            };
+            let changed = spots.len() != self.spots.len()
+                || spots.iter().zip(&self.spots).any(|(a, b)| a.piece != b.piece || a.body != b.body);
+            if changed {
+                cx.send(Command::TrayPlaces(spots.iter().filter_map(picture).collect()));
+            }
+        }
         let differs =
             |one: &Spot, others: &[Spot]| !others.iter().any(|other| other.piece == one.piece && other.look == one.look);
         for area in spots.iter().filter(|spot| differs(spot, &self.spots)).map(Self::whole) {
@@ -509,6 +520,12 @@ impl Bar {
         if self.over == piece {
             return;
         }
+        if let Some(Piece::Tray(id)) = &self.over {
+            cx.send(Command::Tray(TrayWish::Leave(id.clone())));
+        }
+        if let Some(Piece::Tray(id)) = &piece {
+            cx.send(Command::Tray(TrayWish::Hover(id.clone())));
+        }
         self.over = piece;
         let gauges = matches!(self.over, Some(Piece::Processor | Piece::Memory | Piece::Graphics));
         if gauges != self.watching {
@@ -545,7 +562,7 @@ impl Bar {
         Some(Hint::Words(words))
     }
 
-    fn click(&mut self, piece: &Piece, button: Button, cx: &mut Cx) {
+    fn click(&mut self, piece: &Piece, button: Button, clicks: u32, cx: &mut Cx) {
         if let Some(area) = self.spot(piece) {
             cx.orders.from(area);
         }
@@ -564,6 +581,7 @@ impl Bar {
             (Piece::Bluetooth, Button::Right) => Command::BluetoothSettings,
             (Piece::Network, Button::Right) => Command::NetworkSettings,
             (Piece::Sound, Button::Right) => Command::Mute(!cx.state.sounds.muted),
+            (Piece::Tray(id), Button::Left) if clicks == 2 => Command::Tray(TrayWish::Double(id.clone())),
             (Piece::Tray(id), Button::Left) => Command::Tray(TrayWish::Press(id.clone())),
             (Piece::Tray(id), Button::Right) => Command::Tray(TrayWish::Menu(id.clone())),
             (_, Button::Right) => Command::Menu(own_menu(cx.state)),
@@ -593,7 +611,7 @@ impl Bar {
 
     /// While a pinned program is dragged, it changes places with the one under the pointer.
     fn drag(&mut self, at: Point, cx: &mut Cx) {
-        let Some((Piece::App(key), Button::Left)) = &self.pressed else { return };
+        let Some((Piece::App(key), Button::Left, _)) = &self.pressed else { return };
         self.moved |= (at.x - self.from.x).abs() > DRAG;
         let Some(Piece::App(other)) = self.piece_at(at).filter(|_| self.moved) else { return };
         let pin = |key: &str| cx.state.app(key).and_then(|app| app.pin);
@@ -906,12 +924,12 @@ impl Panel for Bar {
                 self.drag(at, cx);
                 self.point_to(self.piece_at(at), cx);
             }
-            Pointer::Down(at, button, _) => {
+            Pointer::Down(at, button, clicks) => {
                 self.over = self.piece_at(at);
                 if cx.state.is_open(Screen::Alerts) && (self.over != Some(Piece::Alerts) || button != Button::Left) {
                     cx.send(Command::Close(Screen::Alerts));
                 }
-                self.pressed = self.over.clone().map(|piece| (piece, button));
+                self.pressed = self.over.clone().map(|piece| (piece, button, clicks));
                 (self.from, self.moved) = (at, false);
                 self.touch(cx);
             }
@@ -919,10 +937,10 @@ impl Panel for Bar {
                 let pressed = self.pressed.take();
                 self.over = self.piece_at(at);
                 self.touch(cx);
-                if let Some((piece, _)) =
-                    pressed.filter(|(piece, first)| *first == button && !self.moved && self.over.as_ref() == Some(piece))
+                if let Some((piece, _, clicks)) =
+                    pressed.filter(|(piece, first, _)| *first == button && !self.moved && self.over.as_ref() == Some(piece))
                 {
-                    self.click(&piece, button, cx);
+                    self.click(&piece, button, clicks, cx);
                 } else if button == Button::Right && self.over.is_none() {
                     cx.orders.from(Rect::new(at.x, 0.0, 0.0, BAR_HEIGHT));
                     cx.send(Command::Menu(own_menu(cx.state)));

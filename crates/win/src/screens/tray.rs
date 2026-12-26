@@ -4,13 +4,14 @@ use crate::panel::*;
 use crate::parts::{self, body, bold};
 use crate::state::{Command, Look, State, TrayIcon, What};
 use crate::words;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tsuta_shell::system::tray::TrayWish;
 use tsuta_ui::canvas::{Align, Canvas};
 use tsuta_ui::desk::{BELOW_BAR, ROW_RADIUS};
 use tsuta_ui::geometry::{Point, Rect};
 use tsuta_ui::icons::Icon;
 use tsuta_ui::layers::Motion;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 
 impl TrayIcon {
     pub(crate) fn initial(&self) -> Option<char> {
@@ -69,6 +70,9 @@ pub struct Tray {
     pane: Rect,
     hot: Option<Spot>,
     down: Option<(Spot, Button)>,
+    clicks: u32,
+    close_at: Option<Instant>,
+    hovering: Option<String>,
     scroll: f32,
     height: f32,
 }
@@ -126,7 +130,20 @@ impl Tray {
         Some(Spot { row, pin: self.targets(&self.rows[row]).1.contains(at) })
     }
 
-    fn choose(&self, spot: Spot, button: Button, cx: &mut Cx) {
+    fn hover(&mut self, id: Option<String>, cx: &mut Cx) {
+        if self.hovering == id {
+            return;
+        }
+        if let Some(previous) = self.hovering.take() {
+            cx.send(Command::Tray(TrayWish::Leave(previous)));
+        }
+        if let Some(id) = &id {
+            cx.send(Command::Tray(TrayWish::Hover(id.clone())));
+        }
+        self.hovering = id;
+    }
+
+    fn choose(&mut self, spot: Spot, button: Button, cx: &mut Cx) {
         let Some(row) = self.rows.get(spot.row) else { return };
         if spot.pin {
             if button == Button::Left
@@ -137,14 +154,23 @@ impl Tray {
             return;
         }
         let wish = match (&row.icon, button) {
+            (Some(icon), Button::Left) if self.clicks == 2 => TrayWish::Double(icon.id.clone()),
             (Some(icon), Button::Left) => TrayWish::Press(icon.id.clone()),
             (Some(icon), Button::Right) => TrayWish::Menu(icon.id.clone()),
             (None, Button::Left) => TrayWish::Hidden,
             _ => return,
         };
         cx.orders.from(self.line(row));
+        // Give a two-click program the second press before the panel disappears.
+        let wait = self.clicks == 1 && matches!(wish, TrayWish::Press(_));
         cx.send(Command::Tray(wish));
-        cx.orders.close();
+        if wait {
+            let until = cx.now + Duration::from_millis(u64::from(unsafe { GetDoubleClickTime() }));
+            self.close_at = Some(until);
+            cx.orders.wake_at(until);
+        } else {
+            cx.orders.close();
+        }
     }
 
     fn scroll_by(&mut self, by: f32) {
@@ -171,6 +197,8 @@ impl Panel for Tray {
 
     fn opened(&mut self, cx: &mut Cx) {
         self.scroll = 0.0;
+        self.close_at = None;
+        self.clicks = 0;
         cx.send(Command::Tray(TrayWish::Look));
         cx.stage.all.fade_to(0.0, Motion::AT_ONCE);
         parts::appear(cx.stage);
@@ -178,13 +206,38 @@ impl Panel for Tray {
     }
 
     fn closing(&mut self, cx: &mut Cx) -> Duration {
+        self.hover(None, cx);
         parts::vanish(cx.stage)
+    }
+
+    fn woke(&mut self, cx: &mut Cx) {
+        if let Some(until) = self.close_at {
+            if cx.now >= until {
+                self.close_at = None;
+                cx.orders.close();
+            } else {
+                cx.orders.wake_at(until);
+            }
+        }
     }
 
     fn changed(&mut self, what: What, cx: &mut Cx) {
         if matches!(what, What::Tray | What::Settings) {
-            cx.orders.place_again();
-            cx.orders.repaint();
+            let before = std::mem::take(&mut self.rows);
+            self.arrange(cx.state);
+            let same =
+                |a: &Row, b: &Row| a.pinned == b.pinned && a.icon.as_ref().map(|i| &i.id) == b.icon.as_ref().map(|i| &i.id);
+            if what == What::Tray && before.len() == self.rows.len() && self.rows.iter().zip(&before).all(|(a, b)| same(a, b)) {
+                for (row, old) in self.rows.iter().zip(&before) {
+                    if row.name != old.name || !same_picture(row, old) {
+                        cx.orders.repaint_area(self.line(row).overlap(self.pane));
+                    }
+                }
+            } else {
+                self.hover(None, cx);
+                cx.orders.place_again();
+                cx.orders.repaint();
+            }
         }
     }
 
@@ -245,7 +298,9 @@ impl Panel for Tray {
         let before = (self.hot, self.down, self.scroll);
         match pointer {
             Pointer::Move(at) => self.hot = self.hit(at),
-            Pointer::Down(at, button, _) => {
+            Pointer::Down(at, button, clicks) => {
+                self.clicks = clicks;
+                self.close_at = None;
                 self.hot = self.hit(at);
                 self.down = self.hot.map(|spot| (spot, button));
             }
@@ -265,6 +320,10 @@ impl Panel for Tray {
             }
             Pointer::Leave => (self.hot, self.down) = (None, None),
         }
+        if matches!(pointer, Pointer::Move(_) | Pointer::Leave | Pointer::Wheel(..)) {
+            let id = self.hot.filter(|spot| !spot.pin).and_then(|spot| Some(self.rows.get(spot.row)?.icon.as_ref()?.id.clone()));
+            self.hover(id, cx);
+        }
         if self.hot.is_some() {
             cx.orders.cursor(Cursor::Hand);
         }
@@ -274,6 +333,8 @@ impl Panel for Tray {
     }
 
     fn key(&mut self, key: Key, mods: Mods, cx: &mut Cx) -> bool {
+        self.clicks = 0;
+        self.close_at = None;
         let count = self.rows.len();
         if count == 0 {
             return false;
@@ -322,6 +383,18 @@ impl Panel for Tray {
             }
         }
         names
+    }
+}
+
+fn same_picture(row: &Row, old: &Row) -> bool {
+    match (&row.icon, &old.icon) {
+        (Some(a), Some(b)) if a.plain == b.plain => match (&a.look, &b.look) {
+            (Look::Picture(a), Look::Picture(b)) => std::sync::Arc::ptr_eq(a, b),
+            (Look::Icon(a), Look::Icon(b)) => a == b,
+            _ => false,
+        },
+        (None, None) => true,
+        _ => false,
     }
 }
 

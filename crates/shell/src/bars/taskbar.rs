@@ -2,6 +2,7 @@
 //! keeps running all the time.
 
 use super::Mode;
+use crate::explorer::{taskbar, taskbars};
 use crate::tidy::whole_window;
 use crate::windows::Process;
 use crate::{Rect, WindowId, store};
@@ -22,9 +23,9 @@ use windows::Win32::UI::Shell::{
     ABM_GETSTATE, ABM_SETSTATE, ABS_ALWAYSONTOP, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, IsWindowVisible, SW_HIDE, SW_SHOWNA, ShowWindowAsync,
+    IsWindowVisible, SW_HIDE, SW_SHOWNA, ShowWindowAsync,
 };
-use windows::core::{PCWSTR, w};
+use windows::core::w;
 
 const WATCH: &str = "--watch-taskbar";
 
@@ -42,19 +43,10 @@ fn note_file(home: &Path) -> PathBuf {
 }
 
 pub(super) fn windows_of_taskbar() -> Vec<HWND> {
-    let mut found: Vec<HWND> = unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }
+    taskbar()
         .into_iter()
-        .collect();
-    let mut last = None;
-    let class: PCWSTR = w!("Shell_SecondaryTrayWnd");
-    while let Ok(next) = unsafe { FindWindowExW(None, last, class, None) } {
-        if next.is_invalid() {
-            break;
-        }
-        found.push(next);
-        last = Some(next);
-    }
-    found
+        .chain(taskbars(w!("Shell_SecondaryTrayWnd")))
+        .collect()
 }
 
 pub(super) fn show(windows: &[HWND], on: bool) {
@@ -89,7 +81,7 @@ pub(super) fn kept_places() -> Vec<Rect> {
 fn set_state(state: u32) {
     let mut about = APPBARDATA {
         cbSize: size_of::<APPBARDATA>() as u32,
-        hWnd: unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.unwrap_or_default(),
+        hWnd: taskbar().unwrap_or_default(),
         lParam: LPARAM(state as isize),
         ..Default::default()
     };
@@ -155,12 +147,7 @@ fn prepare(mode: Mode, apply: impl FnOnce(u32), hide: impl FnOnce()) {
 
 /// Zero is a valid state. Only accept it from an Explorer that is still there.
 fn show_and_read(was_hiding: bool) -> Option<bool> {
-    let primary = || {
-        unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }
-            .ok()
-            .filter(|w| !w.is_invalid())
-    };
-    let window = primary()?;
+    let window = taskbar()?;
     let windows = windows_of_taskbar();
     show(&windows, true);
     set_state(if was_hiding {
@@ -169,7 +156,7 @@ fn show_and_read(was_hiding: bool) -> Option<bool> {
         ABS_ALWAYSONTOP
     });
     let hiding = state() & ABS_AUTOHIDE != 0;
-    (primary() == Some(window) && unsafe { IsWindowVisible(window) }.as_bool()).then_some(hiding)
+    (taskbar() == Some(window) && unsafe { IsWindowVisible(window) }.as_bool()).then_some(hiding)
 }
 
 /// False means Explorer is not ready yet. A different owner ends this watch.

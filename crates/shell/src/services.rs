@@ -14,7 +14,7 @@ use crate::system::power::Power;
 use crate::system::quiet::QuietHours;
 use crate::system::reading::Reading;
 use crate::system::sound::Sound;
-use crate::system::tray::Tray;
+use crate::system::tray::{Link, Tray};
 use crate::tidy::Tidy;
 use crate::windows::Windows;
 use crate::workspace::day::{Day, DayOptions};
@@ -109,6 +109,7 @@ pub struct Shell {
     alerts: Option<Alerts>,
     quiet: Option<QuietHours>,
     tray: Option<Tray>,
+    tray_link: Link,
     downloads: Option<Downloads>,
     day: Option<Day>,
     trellis: Option<Arc<Mutex<TrellisLink>>>,
@@ -140,6 +141,7 @@ impl Shell {
             alerts: None,
             quiet: None,
             tray: None,
+            tray_link: Link::default(),
             downloads: None,
             day: None,
             trellis: None,
@@ -179,6 +181,7 @@ impl Shell {
                 self.bars = Some(Bars::start(
                     self.options.bars.clone(),
                     &self.home,
+                    self.tray_link.clone(),
                     sink,
                     trouble,
                 )?)
@@ -196,7 +199,7 @@ impl Shell {
             Service::Alerts if self.trial.is_some() => {}
             Service::Alerts => self.alerts = Some(Alerts::start(sink, trouble)?),
             Service::Quiet => self.quiet = Some(QuietHours::start(sink, trouble)?),
-            Service::Tray => self.tray = Some(Tray::start(sink, trouble)?),
+            Service::Tray => self.tray = Some(Tray::start(self.tray_link.clone(), sink, trouble)?),
             Service::Downloads => {
                 let own = self.trial.as_ref().map(|_| self.home.join("Downloads"));
                 let folder = own

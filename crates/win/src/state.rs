@@ -658,6 +658,7 @@ pub enum Command {
 
     // Windows itself.
     Tray(TrayWish),
+    TrayPlaces(Vec<(String, tsuta_ui::geometry::Rect)>),
     PinTray {
         key: String,
         pin: bool,
