@@ -203,6 +203,25 @@ impl Relay {
         self.send(w, l, ICON_TIMEOUT).unwrap_or_default()
     }
 
+    /// Shell32 asks the taskbar in private messages, for one whether a notification may appear now.
+    /// Without an answer programs keep their notifications to themselves.
+    fn pass(&self, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        let Some(window) = self.explorer() else {
+            return LRESULT(0);
+        };
+        let mut answer = 0;
+        unsafe {
+            if InSendMessage().as_bool() {
+                let flags = SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT;
+                let place = Some(&raw mut answer);
+                SendMessageTimeoutW(window, message, w, l, flags, ICON_TIMEOUT, place);
+            } else {
+                let _ = PostMessageW(Some(window), message, w, l);
+            }
+        }
+        LRESULT(answer as isize)
+    }
+
     fn register(&self, w: WPARAM, l: LPARAM, bytes: &[u8]) -> Option<LRESULT> {
         match self.send(w, l, ICON_TIMEOUT) {
             // TaskbarCreated also reaches clients already registered with Explorer.
@@ -279,14 +298,17 @@ impl Relay {
 unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match message {
-            WM_COPYDATA | CHANGED => {
+            WM_COPYDATA | CHANGED | WM_COMMAND | WM_USER..WM_APP => {
                 let relay = GetWindowLongPtrW(window, GWLP_USERDATA) as *const Relay;
                 if let Some(relay) = relay.as_ref() {
-                    if message == CHANGED {
-                        relay.link.publish();
-                        return LRESULT(0);
-                    }
-                    return relay.receive(w, l);
+                    return match message {
+                        CHANGED => {
+                            relay.link.publish();
+                            LRESULT(0)
+                        }
+                        WM_COPYDATA => relay.receive(w, l),
+                        _ => relay.pass(message, w, l),
+                    };
                 }
             }
             RAISE | WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
@@ -362,6 +384,10 @@ mod tests {
         data.rc = RECT::default();
         let through = appbar(ABM_GETTASKBARPOS, &mut data);
         let through_area = data.rc;
+        assert_ne!(
+            unsafe { SHQueryUserNotificationState() }.map(|state| state.0),
+            Ok(0)
+        );
         assert_eq!(
             super::super::bounds(host.handle.0 as isize),
             Some(area_before.into())

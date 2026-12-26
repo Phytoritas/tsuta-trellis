@@ -1,4 +1,5 @@
 //! This thread has no other work. In particular it never waits for Explorer or Trellis.
+use super::alt;
 use super::press::{Act, Press, Take, clicked_since_down};
 use crate::pump::{Ear, Listener, Pump, WM_OWN, WM_SEEN, Watch};
 use crate::{Event, Sink, WindowId};
@@ -36,7 +37,7 @@ thread_local! {
     static MASKED: Cell<bool> = const { Cell::new(false) };
 }
 
-fn read(key: VIRTUAL_KEY) -> i16 {
+pub(super) fn read(key: VIRTUAL_KEY) -> i16 {
     unsafe { GetAsyncKeyState(key.0.into()) }
 }
 
@@ -94,6 +95,9 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 }
                 Act::Pass => {}
             }
+            if state.take.start && alt::key(state.window, key, down, event) {
+                return LRESULT(1);
+            }
         }
     }
     unsafe { CallNextHookEx(None, code, w, l) }
@@ -120,12 +124,16 @@ unsafe extern "system" fn mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
 }
 
 /// Windows sees a chord even when the user lets go of Win alone.
-fn mask() -> bool {
+pub(super) fn mask() -> bool {
+    emit(UNUSED)
+}
+
+pub(super) fn emit(code: VIRTUAL_KEY) -> bool {
     let key = |flags| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
-                wVk: UNUSED,
+                wVk: code,
                 dwFlags: flags,
                 dwExtraInfo: OWN,
                 ..Default::default()
@@ -147,12 +155,19 @@ pub(super) struct Hook {
     keyboard: Option<HHOOK>,
     mouse: Option<HHOOK>,
     waiting: Option<u32>,
+    switches: Option<alt::SwitchKeys>,
+    alt: alt::Watch,
     _desktop: Watch,
     sink: Sink,
 }
 
 impl Hook {
-    pub fn start(take: Take, target: WindowId, sink: Sink) -> std::io::Result<Pump<Self>> {
+    pub fn start(
+        take: Take,
+        target: WindowId,
+        sink: Sink,
+        switches: Option<alt::SwitchKeys>,
+    ) -> std::io::Result<Pump<Self>> {
         let told = sink.clone();
         let make = move |window| {
             let change = EVENT_SYSTEM_DESKTOPSWITCH;
@@ -163,6 +178,8 @@ impl Hook {
                 keyboard: None,
                 mouse: None,
                 waiting: None,
+                switches,
+                alt: alt::Watch::default(),
                 sink,
                 _desktop: Watch::new(window, 0, &[(change, change)]),
             };
@@ -179,6 +196,7 @@ impl Hook {
     }
 
     fn stop(&mut self) {
+        self.alt.reset(self.window, &self.sink);
         STATE.set(None);
         MASKED.set(false);
         self.cancel();
@@ -241,6 +259,9 @@ impl Hook {
             take: self.take,
             press: Press::default(),
         }));
+        if self.take.start {
+            alt::install(self.window, self.switches.clone());
+        }
         Ok(())
     }
 
@@ -271,7 +292,19 @@ impl Hook {
         let win = unsafe {
             GetAsyncKeyState(VK_LWIN.0.into()) < 0 || GetAsyncKeyState(VK_RWIN.0.into()) < 0
         };
-        let modifiers = if win {
+        let modifiers = if action == alt::ARM {
+            let mut held = HOT_KEY_MODIFIERS::default();
+            for (key, flag) in [
+                (VK_MENU, MOD_ALT),
+                (VK_CONTROL, MOD_CONTROL),
+                (VK_SHIFT, MOD_SHIFT),
+            ] {
+                if read(key) < 0 {
+                    held |= flag;
+                }
+            }
+            held
+        } else if win {
             MOD_WIN
         } else {
             HOT_KEY_MODIFIERS::default()
@@ -313,8 +346,17 @@ impl Hook {
 }
 
 impl Listener for Hook {
-    fn message(&mut self, _: HWND, message: u32, w: WPARAM, _: LPARAM) -> Option<LRESULT> {
+    fn message(&mut self, _: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
         match message {
+            alt::CHECK => alt::check(),
+            alt::ARM => {
+                self.alt
+                    .arm(self.window, &self.sink, w.0 as u32, l.0 as u32);
+                self.activate(alt::ARM);
+            }
+            alt::CANCEL => self.alt.cancel(self.window, &self.sink, w.0 as u32),
+            alt::DISARM => self.alt.disarm(self.window, w.0 as u32, l.0 != 0),
+            WM_TIMER if w.0 == alt::TIMER => self.alt.tick(self.window, &self.sink),
             MASK if self.take.start => self.win_down(),
             START => {
                 self.stop_mouse();

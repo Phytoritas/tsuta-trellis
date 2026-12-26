@@ -98,6 +98,7 @@ pub struct Shell {
     options: Options,
     keys: Option<Keys>,
     notification_shortcuts: bool,
+    switches: Option<crate::SwitchKeys>,
     bars: Option<Bars>,
     windows: Option<Windows>,
     media: Option<Media>,
@@ -130,6 +131,7 @@ impl Shell {
             options,
             keys: None,
             notification_shortcuts: false,
+            switches: None,
             bars: None,
             windows: None,
             media: None,
@@ -171,6 +173,7 @@ impl Shell {
                     self.keys = Some(Keys::start(
                         self.options.bars.mode,
                         self.notification_shortcuts,
+                        self.switches.clone(),
                         self.trellis.clone(),
                         sink,
                         trouble,
@@ -293,6 +296,11 @@ impl Shell {
         if let Some(keys) = &self.keys {
             keys.set_mode(mode);
         }
+    }
+
+    /// Hand the keys a nonblocking route to the panel before starting the hook.
+    pub fn switch_keys(&mut self, keys: crate::SwitchKeys) {
+        self.switches = Some(keys);
     }
 
     pub fn use_notification_shortcuts(&mut self, on: bool) {

@@ -39,6 +39,8 @@ pub struct Settings {
     pub instead: bool,
     /// Win+N and Win+A follow the bar when it replaces the taskbar.
     pub notification_shortcuts: bool,
+    pub group_alt_tab: bool,
+    pub switch_this_monitor: bool,
     /// The card of the first start was answered.
     pub welcomed: bool,
     /// None until something was changed.
@@ -60,6 +62,8 @@ impl Default for Settings {
             record_day: false,
             instead: false,
             notification_shortcuts: true,
+            group_alt_tab: true,
+            switch_this_monitor: false,
             welcomed: false,
             scenery: None,
             wallpaper: false,
@@ -132,6 +136,8 @@ mod tests {
         settings.wallpaper = true;
         settings.windows_colours = true;
         settings.notification_shortcuts = false;
+        settings.group_alt_tab = false;
+        settings.switch_this_monitor = true;
         settings.city = Some(crate::weather::CITIES[0].city());
         notes.add_todo("종이 두께 묻기", 42);
         files.keep_settings(&settings);
@@ -146,6 +152,7 @@ mod tests {
         assert!(!short.wallpaper);
         assert!(!short.windows_colours);
         assert!(short.notification_shortcuts);
+        assert!(short.group_alt_tab && !short.switch_this_monitor);
         assert_eq!((short.theme, short.gauges), (ThemeChoice::Dark, true));
         std::fs::remove_dir_all(&home).unwrap();
     }

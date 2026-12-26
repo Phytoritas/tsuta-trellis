@@ -23,6 +23,7 @@ pub mod windows;
 pub mod workspace;
 
 pub use geometry::{Rect, WindowId, pixels};
+pub use keys::{Switch, SwitchAction, SwitchKeys};
 pub use mailbox::Mailbox;
 pub use monitors::{Monitor, leave_out, monitors, same_monitor};
 pub use picture::Picture;
@@ -42,6 +43,7 @@ pub enum Event {
     Start,
     Notifications,
     QuickSettings,
+    Switch(Switch),
     Bars(bars::BarChange),
     Windows(windows::WindowChange),
     Tidy(tidy::TidyChange),

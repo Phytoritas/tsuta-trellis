@@ -17,6 +17,22 @@ struct Waiting {
 }
 
 impl Mailbox {
+    /// Low-level input must return at once, even while the UI drains other news.
+    pub(crate) fn try_post(&self, window: WindowId, message: u32, event: Event) -> bool {
+        let Ok(mut waiting) = self.0.try_lock() else {
+            return false;
+        };
+        if !waiting.is_told
+            && unsafe { PostMessageW(Some(window.handle()), message, WPARAM(0), LPARAM(0)) }
+                .is_err()
+        {
+            return false;
+        }
+        waiting.is_told = true;
+        waiting.events.push(event);
+        true
+    }
+
     /// The sink puts events here and posts the message to the window when it does not know of any yet.
     pub fn new(window: WindowId, message: u32) -> (Mailbox, Sink) {
         let mailbox = Mailbox::default();

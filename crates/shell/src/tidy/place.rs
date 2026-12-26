@@ -136,6 +136,19 @@ impl Before {
     }
 }
 
+/// A minimized window has no visible frame. Its restore bounds are in workspace coordinates.
+pub(super) fn normal(window: WindowId, monitor: &Monitor) -> Option<Rect> {
+    let mut placement = WINDOWPLACEMENT {
+        length: size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetWindowPlacement(window.handle(), &mut placement) }.ok()?;
+    Some(Rect::from(placement.rcNormalPosition).moved(
+        monitor.work.left - monitor.area.left,
+        monitor.work.top - monitor.area.top,
+    ))
+}
+
 /// Windows counts the normal place of a window from the corner of the free area.
 fn carried_normal(normal: Rect, from: &Monitor, to: &Monitor) -> Rect {
     let edge = |monitor: &Monitor| {

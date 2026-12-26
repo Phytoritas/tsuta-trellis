@@ -221,6 +221,7 @@ impl Engines {
         let own = post.clone();
         let (mut kept, settings, notes) = Kept::open(home, move || own.put(News::NotSaved));
         let mut state = State::new(local_now(), settings, notes);
+        state.switches.keys = Some(tsuta_shell::SwitchKeys::new(mail.clone(), window, message));
         let startup = if keeps_room { Startup::of_this(PROGRAM) } else { None };
         state.starts = startup.as_ref().map(Startup::is_on);
         let beside = std::env::current_exe().map(|program| program.with_file_name("tsuta-trellis.exe"));
@@ -350,13 +351,14 @@ impl Engines {
         for entry in &list.entries {
             if !self.recent.contains(&entry.window) {
                 self.recent.push(entry.window);
-                self.held.insert(entry.window, is_held(entry.window));
             }
+            self.held.entry(entry.window).or_insert_with(|| is_held(entry.window));
         }
         // While one of our screens has the keyboard, no window is active, and the last one stays the first.
         if let Some(place) = self.recent.iter().position(|known| Some(*known) == list.active) {
             self.recent[..=place].rotate_right(1);
         }
+        state.switches.recent.clone_from(&self.recent);
         self.choose_windows(state);
     }
 
@@ -636,6 +638,11 @@ impl Engines {
             }
             // Several of these come together, so the list is made once afterwards.
             Event::Windows(change) => {
+                // Preserve intermediate foreground changes even when several reach us in the same batch.
+                if let WindowChange::Active(Some(id)) = change {
+                    self.recent.retain(|known| *known != id);
+                    self.recent.insert(0, id);
+                }
                 self.programs_moved |= matches!(change, WindowChange::Opened(_) | WindowChange::Closed(_));
                 reply.change(What::Windows);
             }
@@ -753,6 +760,7 @@ impl Engines {
                 }
                 reply.change(What::Desks);
             }
+            Event::Switch(signal) => reply.commands.push(Command::Switch(signal)),
             Event::Start => {
                 if state.settings.instead {
                     reply.commands.push(crate::bar::start());
@@ -1097,6 +1105,9 @@ impl Engine for Engines {
         }
         SERVICES.into_iter().for_each(|service| self.shell.start(service));
         if self.keeps_room && self.keys {
+            if let Some(keys) = &state.switches.keys {
+                self.shell.switch_keys(keys.clone());
+            }
             self.shell.use_notification_shortcuts(state.settings.notification_shortcuts);
             self.shell.start(Service::Keys);
         }
@@ -1302,6 +1313,12 @@ impl Engine for Engines {
                     .filter(|(_, order)| !order.windows.is_empty())
                     .collect();
                 self.shell.tidy().arrange_each(orders);
+            }
+            Command::BringHere { window, from, to } => {
+                let screen = |handle| state.tidying.monitors.iter().find(|one| one.handle == handle);
+                if let (Some(from), Some(to)) = (screen(from), screen(to)) {
+                    self.shell.tidy().bring_here(window, from.clone(), to.clone());
+                }
             }
             Command::SendTo { window, from, to } => {
                 let screen = |handle| state.tidying.monitors.iter().find(|one| one.handle == handle);

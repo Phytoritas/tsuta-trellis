@@ -2,6 +2,7 @@
 //! the pointer moves are given to the program directly. Usage, with TSUTA_HOME set to an empty folder
 //!     bench_win [demo|real] [size=2560x1600] [dpi=144] [rest=20] [repeat=1] [rounds=30] [parts=rest,sweep,changes,screens]
 //! With parts=first, only=resume opens just Resume. Without only this opens the sheet.
+//! In demo only, parts=first only=switcher measures fourteen programs with four windows.
 //! parts=sections measures Ctrl+2 through Ctrl+7 then Ctrl+1. start=10 is the initial rest in seconds.
 //! only=sheet,sound limits parts=screens to those two. The load at rest is the
 //! middle of the repeated rests, and a table tells which thread it came from and what had happened on the PC.
@@ -96,7 +97,9 @@ fn main() {
             Screen::Sheet
         } else {
             let name = option("only").unwrap_or("sheet");
-            Screen::from_name(name).filter(|screen| SCREENS.contains(screen)).expect("one screen for parts=first")
+            Screen::from_name(name)
+                .filter(|screen| SCREENS.contains(screen) || (!real && *screen == Screen::Switcher))
+                .expect("one screen for parts=first")
         };
         bench.fill(screen);
         let (start, cycles, own) = (Instant::now(), process_cycles(), own_cycles());
@@ -312,10 +315,11 @@ impl Bench {
     }
 
     fn fill(&mut self, screen: Screen) {
-        // These two are empty until the user does something.
+        // These are empty until the user does something.
         match screen {
             Screen::Drawer => demo::drawer(&mut self.host.program.borrow_mut().state),
             Screen::Moments => demo::moments(&mut self.host.program.borrow_mut().state),
+            Screen::Switcher => demo::switcher(&mut self.host.program.borrow_mut().state, 14, 4),
             _ => {}
         }
     }

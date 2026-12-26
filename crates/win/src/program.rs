@@ -1,6 +1,8 @@
 //! The rules of Tsuta Win. Which panels are open, what closes what, who gets a key and when something is painted.
 //! Windows are behind [Frames], so the examples walk through the same rules without any.
 
+mod switching;
+
 use crate::bar::Bar;
 use crate::engine::{Attention, Engine, Reply};
 use crate::panel::*;
@@ -239,6 +241,7 @@ impl<F: Frames> Program<F> {
     /// Puts a bar on each of these monitors. Open screens follow theirs, and close when it is gone.
     pub fn set_sites(&mut self, sites: Vec<Site>) {
         let before = std::mem::replace(&mut self.sites, sites);
+        self.allow_switching();
         for pane in std::mem::take(&mut self.panes) {
             let site = self.sites.iter().find(|site| site.room.monitor == pane.shown.room.monitor).copied();
             let old = before.iter().find(|site| site.room.monitor == pane.shown.room.monitor);
@@ -297,6 +300,7 @@ impl<F: Frames> Program<F> {
                     self.draw(index);
                     self.show(index);
                 }
+                (false, true) if pane.shown.screen == Some(Screen::Switcher) => {}
                 (false, true) => {
                     if pane.shown.screen == Some(Screen::Moments) {
                         self.state.moments.defer();
@@ -342,8 +346,9 @@ impl<F: Frames> Program<F> {
 
     /// Asks for the place again. Layers are made anew when the size or the resolution is another one.
     fn place(&mut self, index: usize, anew: bool) {
+        let monitor = self.panes[index].shown.room.monitor;
+        let Some(site) = self.switch_site(monitor) else { return };
         let pane = &mut self.panes[index];
-        let Some(site) = self.sites.iter().find(|site| site.room.monitor == pane.shown.room.monitor) else { return };
         let before = pane.shown.area;
         let moved = pane.shown.place(&self.state, &mut self.canvas);
         if moved || anew {
@@ -367,7 +372,14 @@ impl<F: Frames> Program<F> {
                 place = index;
             }
         }
-        let Some(site) = self.sites.get(place).or(self.sites.first()).copied() else { return };
+        let site = if screen == Screen::Switcher
+            && let Some(visit) = &self.state.switches.visit
+        {
+            self.switch_site(visit.monitor)
+        } else {
+            self.sites.get(place).or(self.sites.first()).copied()
+        };
+        let Some(site) = site else { return };
         // Nothing comes up over a program that fills the monitor.
         if screen == Screen::Moments && site.covered {
             self.state.moments.defer();
@@ -528,6 +540,7 @@ impl<F: Frames> Program<F> {
     /// The user locked the session, or came back.
     pub fn lock(&mut self, locked: bool) {
         self.locked = locked;
+        self.allow_switching();
         self.settle();
     }
 
@@ -565,7 +578,15 @@ impl<F: Frames> Program<F> {
         if (&open, melted) != (&self.state.open, self.state.melted) {
             // A preview or a menu is nothing the other screens have to paint for.
             let matters = |screens: &[Screen]| -> Vec<Screen> {
-                let small = [Screen::Handle, Screen::Moments, Screen::Preview, Screen::Menu, Screen::Volume, Screen::Notice];
+                let small = [
+                    Screen::Handle,
+                    Screen::Moments,
+                    Screen::Preview,
+                    Screen::Menu,
+                    Screen::Volume,
+                    Screen::Notice,
+                    Screen::Switcher,
+                ];
                 screens.iter().filter(|screen| !small.contains(screen)).copied().collect()
             };
             let differs = matters(&open) != matters(&self.state.open) || melted != self.state.melted;
@@ -600,6 +621,7 @@ impl<F: Frames> Program<F> {
             command = Command::Toggle(Screen::Alerts, Part::Usual);
         }
         match command {
+            Command::Switch(signal) => self.switch(signal),
             Command::Open(screen, part) => self.open(screen, part, origin),
             Command::Toggle(screen, part) => {
                 // A shortcut names no monitor. The pointer does.
@@ -732,6 +754,12 @@ impl<F: Frames> Program<F> {
     }
 
     fn tell(&mut self, what: What) {
+        if matches!(what, What::Windows | What::Settings) {
+            self.allow_switching();
+            if what == What::Windows {
+                self.refresh_switch();
+            }
+        }
         match self.work.told.iter_mut().find(|(known, _)| *known == what) {
             Some((_, count)) => *count += 1,
             None => self.work.told.push((what, 1)),
@@ -992,7 +1020,7 @@ impl<F: Frames> Program<F> {
     }
 
     pub fn waits_to_paint(&self, pane: &Pane<F::Frame>) -> bool {
-        pane.is_seen() && pane.paint.is_some() && self.is_looked_at()
+        pane.is_seen() && pane.paint.is_some() && (self.is_looked_at() || pane.shown.screen == Some(Screen::Switcher))
     }
 
     fn draw(&mut self, index: usize) {

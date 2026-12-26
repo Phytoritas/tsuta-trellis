@@ -130,6 +130,15 @@ impl Tidy {
 
     /// Moves a window to the same relative place on another screen.
     pub fn send_to(&self, window: WindowId, from: Monitor, to: Monitor) {
+        self.transfer(window, from, to, false);
+    }
+
+    /// Switch to a window on this screen. Finish its move before asking Windows to focus it.
+    pub fn bring_here(&self, window: WindowId, from: Monitor, to: Monitor) {
+        self.transfer(window, from, to, true);
+    }
+
+    fn transfer(&self, window: WindowId, from: Monitor, to: Monitor, bring: bool) {
         let (sink, before) = (self.sink.clone(), self.before.clone());
         self.errands.run(move || {
             let now = monitors();
@@ -142,7 +151,12 @@ impl Tidy {
             if crate::monitors::monitor_of(window.handle()) != source.handle {
                 return;
             }
-            let Some(frame) = crate::windows::seen_frame(window.handle()) else {
+            let frame = if bring && unsafe { IsIconic(window.handle()) }.as_bool() {
+                place::normal(window, source)
+            } else {
+                crate::windows::seen_frame(window.handle())
+            };
+            let Some(frame) = frame else {
                 return;
             };
             let moved = move_all(
@@ -150,6 +164,12 @@ impl Tidy {
                 target,
             );
             sink(Event::Tidy(moved.remembered(&before)));
+            if bring && crate::windows::bring_now(window).is_err() {
+                sink(Event::Windows(crate::windows::WindowChange::Refused {
+                    action: crate::windows::Action::Bring,
+                    window: Some(window),
+                }));
+            }
         });
     }
 

@@ -654,7 +654,7 @@ fn bar_at(monitor: &Monitor, at_bottom: bool) -> Pixels {
     Pixels::new(work.left, top, work.width(), height)
 }
 
-fn site(monitor: &Monitor, bar: Pixels, slim: bool, at_bottom: bool) -> Site {
+pub(crate) fn site(monitor: &Monitor, bar: Pixels, slim: bool, at_bottom: bool) -> Site {
     let scale = monitor.dpi as f32 / 96.0;
     let corner = (monitor.area.left, monitor.area.top);
     let units = |area: Pixels| {
