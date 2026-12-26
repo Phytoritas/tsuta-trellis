@@ -39,7 +39,7 @@ const PICKED: usize = 3;
 /// Days off that are the same in every year.
 const OFF: [(u8, u8); 8] = [(1, 1), (3, 1), (5, 5), (6, 6), (8, 15), (10, 3), (10, 9), (12, 25)];
 
-fn is_red(date: Date) -> bool {
+pub(in crate::screens) fn is_red(date: Date) -> bool {
     date.weekday() == 6 || OFF.contains(&(date.month, date.day))
 }
 
@@ -183,22 +183,22 @@ fn span(plan: &Plan, state: &State) -> String {
 }
 
 /// Days of the week before a day. Weeks begin with Sunday here.
-fn lead(date: Date) -> i64 {
+pub(in crate::screens) fn lead(date: Date) -> i64 {
     (i64::from(date.weekday()) + 1) % 7
 }
 
 /// One of seven places next to each other. The middle of the first and the last one stand at the sides of the area
 /// like the letters of a heading.
-fn across(area: Rect, index: usize, y: f32, high: f32) -> Rect {
+pub(in crate::screens) fn across(area: Rect, index: usize, y: f32, high: f32) -> Rect {
     let step = (area.w - 18.0) / 6.0;
     let wide = step.min(30.0);
     Rect::new(area.x + 9.0 + step * index as f32 - wide / 2.0, y, wide, high)
 }
 
 /// From the names of the days to their figures.
-const NAMES: f32 = 21.0;
+pub(in crate::screens) const NAMES: f32 = 21.0;
 
-fn days(month: Date, area: Rect, week: f32) -> impl Iterator<Item = (Date, Rect)> {
+pub(in crate::screens) fn days(month: Date, area: Rect, week: f32) -> impl Iterator<Item = (Date, Rect)> {
     let lead = lead(month);
     (0..i64::from(month.last_of_month().day)).map(move |day| {
         let place = (lead + day) as usize;

@@ -18,6 +18,9 @@ pub(super) enum Act {
     Vpn(VpnId),
     Brightness(Option<DisplayId>),
     Monitors,
+    Volume,
+    Mute,
+    Sounds,
     Location,
     Wifi,
     Bluetooth,
@@ -40,6 +43,9 @@ pub(super) enum Face {
     Tab(bool),
     Brightness(Option<DisplayId>, u8),
     Monitors(bool),
+    Volume(u8, bool),
+    Speaker(bool),
+    More,
     Password,
     Vpn(bool, &'static str),
     Row(Icon, String, Option<u8>, bool, bool),
@@ -85,6 +91,7 @@ impl Control {
             }
             Face::Monitors(open) => Role::Entry(*open),
             Face::Brightness(_, value) => Role::Slider(f32::from(*value) / 100.),
+            Face::Volume(value, _) => Role::Slider(f32::from(*value) / 100.),
             Face::Password => Role::Text,
             Face::Note(_) => Role::Text,
             Face::Field => Role::Field(String::new()),
@@ -203,7 +210,7 @@ impl Layout {
                 *status = error(*e);
             }
         }
-        self.line(Act::Row(target.clone()), name, face, 46.);
+        self.line(Act::Row(target.clone()), name, face, ROW);
         if expanded {
             self.problem(state, target);
         }
@@ -300,7 +307,7 @@ impl Layout {
         let mut l = Layout { width, ..Default::default() };
         let s = &state.links;
         let cable = state.network.way == Way::Cable && state.network.reach != Reach::Nothing;
-        l.quick(panel, s, canvas);
+        l.quick(panel, state, canvas);
         if cable {
             l.note(either("유선 네트워크에 연결돼 있어요", "Connected by Ethernet"), false);
         }

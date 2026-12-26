@@ -80,6 +80,20 @@ impl Connections {
                         c.slider(quick::track(r, *id), f32::from(*value) / 100., d);
                         c.text(&format!("{value}%"), inner, parts::bold(12.5).aligned(Align::Right), d.ink);
                     }
+                    Face::Volume(value, muted) => {
+                        c.slider(quick::track(r, None), if *muted { 0. } else { f32::from(*value) / 100. }, d);
+                        let ink = if *muted { d.ink_faint } else { d.ink };
+                        c.text(&format!("{value}%"), inner, parts::bold(12.5).aligned(Align::Right), ink);
+                    }
+                    Face::Speaker(muted) => {
+                        parts::touch(c, r, 8., hover, down, v);
+                        let icon = if *muted { Icon::SpeakerOff } else { Icon::Speaker };
+                        parts::sign(c, icon, r.centered(20., 20.), if *muted { d.ink_soft } else { d.ink });
+                    }
+                    Face::More => {
+                        parts::touch(c, box_area, 8., hover, down, v);
+                        parts::sign(c, Icon::Right, r.centered(15., 15.), d.ink_soft);
+                    }
                     Face::Vpn(connected, status) => {
                         parts::touch(c, box_area, 8., hover, down, v);
                         sign(c, Icon::Vpn);
@@ -116,9 +130,9 @@ impl Connections {
                         c.round(icon, 7., d.band);
                         sign(c, *i);
                         let line =
-                            Rect::new(icon.right() + 10., r.y + 4., inner.w - if battery.is_some() { 105. } else { 64. }, 20.);
+                            Rect::new(icon.right() + 10., r.y + 3., inner.w - if battery.is_some() { 105. } else { 64. }, 20.);
                         c.text(label, line, parts::strong().keeping(Keep::Ends), d.ink);
-                        c.text(info, line.moved(0., 18.), parts::small(dark), d.ink_soft);
+                        c.text(info, line.moved(0., 17.), parts::small(dark), d.ink_soft);
                         if let Some(n) = battery {
                             c.text(
                                 &format!("{n}%"),

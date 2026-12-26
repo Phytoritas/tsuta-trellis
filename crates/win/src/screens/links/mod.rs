@@ -12,6 +12,9 @@ use crate::{
     words::either,
 };
 use layout::{Act, FOOT, HEAD, Layout};
+
+/// A network or a device.
+const ROW: f32 = 42.;
 use std::time::{Duration, Instant};
 use tsuta_shell::system::links::*;
 use tsuta_ui::{
@@ -75,6 +78,7 @@ impl Connections {
                 let rect = self.at(i.rect);
                 match i.a {
                     Some(Act::Brightness(id)) => quick::track(rect, id).inset(-8., 0.).contains(at),
+                    Some(Act::Volume) => quick::track(rect, None).inset(-8., 0.).contains(at),
                     _ => rect.contains(at),
                 }
             })
@@ -129,6 +133,8 @@ impl Connections {
                 Act::Close
                     | Act::Settings
                     | Act::Page(_)
+                    | Act::Mute
+                    | Act::Sounds
                     | Act::Password
                     | Act::Monitors
                     | Act::Accept
@@ -146,6 +152,9 @@ impl Connections {
                 cx.orders.close();
                 return;
             }
+            Act::Volume => return,
+            Act::Mute => return cx.send(Command::Mute(!cx.view.state.sounds.muted)),
+            Act::Sounds => return cx.send(Command::Toggle(crate::screens::Screen::Sound, Part::Usual)),
             Act::Settings | Act::Page(_) | Act::Location | Act::System => {
                 cx.send(match act {
                     Act::Location => Command::LocationSettings,
@@ -332,7 +341,7 @@ impl Panel for Connections {
         let free = room.free();
         let width = (free.w - 16.).clamp(1., 372.);
         self.layout = Layout::new(self, state, width, canvas);
-        let height = (HEAD + FOOT + self.layout.y).min((free.h - 16.).clamp(1., 620.));
+        let height = (HEAD + FOOT + self.layout.y).min((free.h - 16.).clamp(1., 680.));
         let mut p = room.beside_bar(width, height, tsuta_ui::desk::BELOW_BAR);
         let right = room.anchor.map_or(free.right() - 8., |a| a.right());
         p.x = (right - width).min(free.right() - width - 8.).max(free.x + 8.);
@@ -390,7 +399,7 @@ impl Panel for Connections {
         Duration::from_millis(130)
     }
     fn changed(&mut self, what: What, cx: &mut Cx) {
-        if matches!(what, What::Network | What::Language) {
+        if matches!(what, What::Network | What::Sounds | What::Language) {
             self.sync(cx);
         }
     }
@@ -432,7 +441,7 @@ impl Panel for Connections {
         let at = match ptr {
             Pointer::Down(p, ..) | Pointer::Up(p, _) | Pointer::Move(p) => p,
             Pointer::Wheel(_, delta) => {
-                self.scroll = (self.scroll - 46. * delta).clamp(0., self.limit());
+                self.scroll = (self.scroll - ROW * delta).clamp(0., self.limit());
                 self.hover = None;
                 self.pressed = None;
                 cx.orders.repaint();
@@ -461,12 +470,12 @@ impl Panel for Connections {
                 self.drag(at, cx);
                 cx.orders.repaint();
             }
-            Pointer::Move(_) if matches!(self.pressed, Some(Act::Brightness(_))) => self.drag(at, cx),
+            Pointer::Move(_) if matches!(self.pressed, Some(Act::Brightness(_) | Act::Volume)) => self.drag(at, cx),
             Pointer::Up(_, Button::Left) => {
                 self.drag(at, cx);
                 let was = self.pressed.take();
                 if hit == was
-                    && !matches!(hit, Some(Act::Brightness(_)))
+                    && !matches!(hit, Some(Act::Brightness(_) | Act::Volume))
                     && let Some(a) = hit
                 {
                     self.activate(a, cx);

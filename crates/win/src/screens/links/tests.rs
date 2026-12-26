@@ -152,7 +152,8 @@ fn discovery_pairing_challenge_and_close_are_scoped_to_the_open_pane() {
 fn brightness_has_one_master_and_stable_per_screen_keyboard_targets() {
     let _turn = crate::words::speak(Language::Korean);
     let mut w = Walk::new(Part::Usual, 850.);
-    let sliders = |w: &Walk| w.names().into_iter().filter(|n| matches!(n.role, Role::Slider(_))).count();
+    let level = |n: &Named| matches!(n.role, Role::Slider(_)) && n.name != "음량";
+    let sliders = |w: &Walk| w.names().into_iter().filter(level).count();
     assert_eq!(sliders(&w), 1);
     w.click("화면별 밝기");
     assert_eq!(sliders(&w), 4);
@@ -169,6 +170,31 @@ fn brightness_has_one_master_and_stable_per_screen_keyboard_targets() {
     w.state.links.brightness.clear();
     w.refresh();
     assert_eq!(sliders(&w), 0);
+}
+
+#[test]
+fn the_volume_moves_with_the_pointer_and_the_keys_and_ends_the_silence() {
+    let _turn = crate::words::speak(Language::Korean);
+    let mut w = Walk::new(Part::Usual, 850.);
+    w.state.sounds.muted = true;
+    w.refresh();
+    let slider = w.names().into_iter().find(|n| n.name == "음량").unwrap().area;
+    let end = Point { x: quick::track(slider, None).right(), y: slider.center().y };
+    w.pointer(Pointer::Down(end, Button::Left, 1));
+    w.pointer(Pointer::Up(end, Button::Left));
+    assert!(matches!(&w.pane.orders.commands[..], [Command::Mute(false), Command::Volume(1.0)]));
+    w.pane.orders.commands.clear();
+    (w.state.sounds.muted, w.state.sounds.volume) = (false, 0.42);
+    w.refresh();
+    w.key(Key::Left);
+    assert!(matches!(w.pane.orders.commands.pop(), Some(Command::Volume(v)) if (v - 0.41).abs() < 0.001));
+    w.click("소리 끄기");
+    assert!(matches!(w.pane.orders.commands.pop(), Some(Command::Mute(true))));
+    w.click("소리 창 열기");
+    assert!(matches!(w.pane.orders.commands.pop(), Some(Command::Toggle(Screen::Sound, Part::Usual))));
+    w.state.sounds.output = None;
+    w.refresh();
+    assert!(w.names().iter().all(|n| n.name != "음량"));
 }
 
 #[test]

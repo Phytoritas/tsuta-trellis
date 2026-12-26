@@ -1,4 +1,5 @@
 //! A visit to Windows notifications. Geometry is shared by drawing, keyboard navigation and accessibility.
+mod month;
 mod paint;
 #[cfg(test)]
 mod tests;
@@ -40,6 +41,12 @@ enum Act {
     Remove(Id),
     /// Everything of the app that this one belongs to.
     Group(Id),
+    /// The calendar goes on or back by so many months.
+    Turn(i64),
+    Today,
+    Day(tsuta_index::Date),
+    /// The appointments of the chosen day.
+    Plans,
 }
 
 impl Act {
@@ -61,6 +68,10 @@ impl Act {
             Self::Remove(_) => either("알림 지우기", "Dismiss notification"),
             Self::Group(_) => either("이 앱 알림 모두 지우기", "Clear all from this app"),
             Self::Open(_) => either("앱 열기", "Open app"),
+            Self::Turn(..0) => either("이전 달", "Previous month"),
+            Self::Turn(_) => either("다음 달", "Next month"),
+            Self::Today => words::today(),
+            Self::Day(_) | Self::Plans => words::calendar(),
         }
     }
 }
@@ -81,7 +92,10 @@ struct Row {
 
 #[derive(Default)]
 pub struct Alerts {
+    /// All of it, and the part with the notifications.
+    whole: Rect,
     pane: Rect,
+    month: month::Month,
     rows: Vec<Row>,
     dy: f32,
     scroll: f32,
@@ -200,6 +214,9 @@ impl Alerts {
     }
 
     fn hit(&self, s: &State, at: Point) -> Option<Act> {
+        if let Some(act) = self.month.hit(s, at) {
+            return Some(act);
+        }
         if let Some((a, _)) = self.buttons(s).into_iter().find(|(_, r)| r.contains(at)) {
             return Some(a);
         }
@@ -229,6 +246,19 @@ impl Alerts {
         }
         let keys = |wanted: &dyn Fn(&Alert) -> bool| inbox.rows.iter().filter(|a| wanted(a)).map(|a| a.key).collect();
         let command = match a {
+            Act::Turn(_) | Act::Today | Act::Day(_) => {
+                match a {
+                    Act::Turn(months) => {
+                        let month = self.month.turn(months, cx.state);
+                        cx.send(Command::Calendar(crate::calendars::Action::Month(month)));
+                    }
+                    Act::Day(date) => self.month.pick(date, cx.state),
+                    _ => self.month.forget(),
+                }
+                cx.orders.place_again();
+                return cx.orders.repaint();
+            }
+            Act::Plans => Command::Open(crate::screens::Screen::Sheet, crate::state::Part::Calendar),
             Act::Quiet => Command::AlertSettings,
             Act::Clear => Command::DismissAlerts(keys(&|_| true)),
             Act::Open(id) => Command::Alert(Wish::Open(id, None)),
@@ -287,12 +317,17 @@ impl Panel for Alerts {
             });
         }
         let foot = if self.note.is_some() { FOOT } else { 0. };
-        let h = (y + 64. + foot).clamp(106., 504.).min(free.h - 16.);
+        // A low monitor has room for the notifications only.
+        let below = Some(self.month.height(s)).filter(|below| free.h - 16. - below >= 260.).unwrap_or(0.);
+        let upper = (y + 64. + foot).clamp(106., 504.).min(free.h - 16. - below);
+        let h = upper + below;
         let mut frame = room.beside_bar(w, h, BELOW_BAR);
         frame.x = (room.anchor.map_or(free.right(), |r| r.right()).min(free.right() - 8.) - w).max(free.x + 8.);
         self.dy = if room.at_bottom { 8. } else { -8. };
         let window = parts::around(frame);
-        self.pane = parts::inner(Rect { x: 0., y: 0., ..window });
+        self.whole = parts::inner(Rect { x: 0., y: 0., ..window });
+        self.pane = Rect { h: self.whole.h - below, ..self.whole };
+        self.month.area = Rect { y: self.pane.bottom(), h: below, ..self.whole };
         self.limit = (y - self.list().h).max(0.);
         self.scroll = self.scroll.min(self.limit);
         self.reveal();
@@ -303,7 +338,7 @@ impl Panel for Alerts {
         window
     }
     fn holds(&self, at: Point) -> bool {
-        self.pane.contains(at)
+        self.whole.contains(at)
     }
     fn backdrop(&self, v: &View) -> Backdrop {
         parts::pane_backdrop(v)
@@ -316,6 +351,7 @@ impl Panel for Alerts {
         self.at = None;
         (self.held, self.due) = (0, None);
         self.scroll = 0.;
+        self.month.forget();
         if !self.begun || cx.stage.all.opacity(cx.now) < 0.001 {
             cx.stage.all.move_to(Point { x: 0., y: self.dy }, Motion::AT_ONCE);
             cx.stage.all.fade_to(0., Motion::AT_ONCE);
@@ -369,12 +405,21 @@ impl Panel for Alerts {
                 cx.orders.place_again();
                 cx.orders.repaint();
             }
-            What::Quiet | What::Icons | What::Clock => cx.orders.repaint(),
+            What::Notes | What::Calendars | What::Clock => {
+                cx.orders.place_again();
+                cx.orders.repaint();
+            }
+            What::Quiet | What::Icons => cx.orders.repaint(),
             _ => {}
         }
     }
     fn paint(&mut self, c: &mut Canvas, _: Rect, v: &View) {
-        self.draw(c, v)
+        self.draw(c, v);
+        let over = |act| {
+            let hover = self.hover == Some(act);
+            (hover, hover && self.pressed == Some(act), self.focus == Some(act))
+        };
+        self.month.draw(c, v, over);
     }
     fn woke(&mut self, cx: &mut Cx) {
         let Some(due) = self.due else { return };
@@ -441,6 +486,7 @@ impl Panel for Alerts {
             }
             controls.extend(undo);
         }
+        controls.extend(self.month.controls(cx.state).into_iter().map(|(a, _)| a));
         let at = controls.iter().position(|a| Some(*a) == self.focus);
         let n = controls.len();
         let chosen = self.focus.and_then(Act::row).and_then(|key| self.rows.iter().position(|r| r.key == key));
@@ -494,6 +540,8 @@ impl Panel for Alerts {
         true
     }
     fn names(&self, v: &View) -> Vec<Named> {
-        self.descriptions(v)
+        let mut names = self.descriptions(v);
+        names.extend(self.month.names(v.state));
+        names
     }
 }

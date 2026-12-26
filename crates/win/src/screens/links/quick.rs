@@ -1,4 +1,5 @@
 use super::*;
+use crate::state::Sounds;
 use layout::Face;
 
 pub(super) fn track(row: Rect, id: Option<DisplayId>) -> Rect {
@@ -7,7 +8,8 @@ pub(super) fn track(row: Rect, id: Option<DisplayId>) -> Rect {
 }
 
 impl Layout {
-    pub(super) fn quick(&mut self, panel: &Connections, s: &Links, canvas: &mut Canvas) {
+    pub(super) fn quick(&mut self, panel: &Connections, state: &State, canvas: &mut Canvas) {
+        let s = &state.links;
         let mut switches = vec![];
         if let Some(on) = s.wifi {
             switches.push((Act::Wifi, "Wi-Fi", Icon::Wifi, on));
@@ -35,6 +37,7 @@ impl Layout {
             self.y += 68.;
         }
         self.levels(panel, s);
+        self.volume(&state.sounds);
         if let Some(spot) = s.hotspot.as_ref().filter(|s| s.on) {
             let clients = spot.clients;
             let count = if crate::words::is_korean() { format!("{clients}대 연결") } else { format!("{clients} connected") };
@@ -103,6 +106,23 @@ impl Layout {
             }
         }
     }
+    fn volume(&mut self, sounds: &Sounds) {
+        if sounds.output.is_none() {
+            return;
+        }
+        let (percent, muted) = (percent(sounds), sounds.muted);
+        let mute = if muted { either("소리 켜기", "Unmute") } else { either("소리 끄기", "Mute") };
+        self.add(Some(Act::Mute), mute, Face::Speaker(muted), Rect::new(13., self.y + 2., 34., 34.));
+        let line = Rect::new(8., self.y, self.width - 52., 38.);
+        self.add(Some(Act::Volume), either("음량", "Volume"), Face::Volume(percent, muted), line);
+        let more = Rect::new(self.width - 42., self.y + 3., 32., 32.);
+        self.add(Some(Act::Sounds), either("소리 창 열기", "Open the sound pane"), Face::More, more);
+        self.y += 38.;
+    }
+}
+
+fn percent(sounds: &Sounds) -> u8 {
+    crate::words::percent(sounds.volume).min(100) as u8
 }
 
 fn average(levels: &[Level]) -> Option<u8> {
@@ -112,6 +132,12 @@ fn average(levels: &[Level]) -> Option<u8> {
 }
 
 impl Connections {
+    fn set_volume(percent: u8, cx: &mut Cx) {
+        if cx.state.sounds.muted && percent > 0 {
+            cx.send(Command::Mute(false));
+        }
+        cx.send(Command::Volume(f32::from(percent) / 100.));
+    }
     pub(super) fn foot(&self) -> [(Act, Icon, &'static str, Rect); 4] {
         let y = self.pane.bottom() - FOOT + 4.;
         let left = self.pane.x + 8.;
@@ -130,23 +156,30 @@ impl Connections {
         ]
     }
     pub(super) fn drag(&mut self, at: Point, cx: &mut Cx) {
-        if let Some(Act::Brightness(id)) = self.pressed
-            && let Some(item) = self.layout.items.iter().find(|i| i.a == self.pressed)
-        {
+        let id = match self.pressed {
+            Some(Act::Brightness(id)) => id,
+            Some(Act::Volume) => None,
+            _ => return,
+        };
+        if let Some(item) = self.layout.items.iter().find(|i| i.a == self.pressed) {
             let area = track(self.at(item.rect), id);
             let value = (((at.x - area.x) / area.w).clamp(0., 1.) * 100.).round() as u8;
             if self.dragged != Some(value) {
                 self.dragged = Some(value);
-                cx.send(Command::Link(Wish::Brightness(id, value)));
+                match self.pressed {
+                    Some(Act::Volume) => Self::set_volume(value, cx),
+                    _ => cx.send(Command::Link(Wish::Brightness(id, value))),
+                }
             }
         }
     }
     pub(super) fn adjust(&self, key: Key, cx: &mut Cx) -> bool {
-        let Some(Act::Brightness(id)) = self.focus else { return false };
         let levels = &cx.state.links.brightness;
-        let current = match id {
-            Some(id) => levels.iter().find(|l| l.id == id).map(|l| l.percent),
-            None => average(levels),
+        let current = match self.focus {
+            Some(Act::Brightness(Some(id))) => levels.iter().find(|l| l.id == id).map(|l| l.percent),
+            Some(Act::Brightness(None)) => average(levels),
+            Some(Act::Volume) => Some(percent(&cx.state.sounds)),
+            _ => return false,
         };
         let Some(current) = current else { return false };
         let value = match key {
@@ -158,7 +191,10 @@ impl Connections {
             Key::PageUp => (current + 10).min(100),
             _ => return false,
         };
-        cx.send(Command::Link(Wish::Brightness(id, value)));
+        match self.focus {
+            Some(Act::Brightness(id)) => cx.send(Command::Link(Wish::Brightness(id, value))),
+            _ => Self::set_volume(value, cx),
+        }
         true
     }
 }

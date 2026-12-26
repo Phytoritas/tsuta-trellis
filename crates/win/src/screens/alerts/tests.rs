@@ -48,6 +48,31 @@ fn names_and_actions_disappear_during_screen_sharing() {
 }
 
 #[test]
+fn the_calendar_below_turns_and_shows_the_chosen_day() {
+    let _turn = crate::words::speak(Language::Korean);
+    let (mut shown, mut canvas, mut state) = panel();
+    let today = state.now.date;
+    let day = today.first_of_month().plus_months(1).plus(8);
+    state.notes.add_plan(day, Some(600), 60, "모종 심기");
+    let mut press = |shown: &mut Shown, state: &State, name: &str| {
+        let at = area(shown, state, name).unwrap().center();
+        shown.pointer(state, &mut canvas, Pointer::Down(at, Button::Left, 1), Mods::default());
+        shown.pointer(state, &mut canvas, Pointer::Up(at, Button::Left), Mods::default());
+        shown.place(state, &mut canvas);
+        std::mem::take(&mut shown.orders.commands)
+    };
+    assert!(area(&shown, &state, "모종 심기").is_none());
+    let sent = press(&mut shown, &state, "다음 달");
+    assert!(matches!(&sent[..], [Command::Calendar(crate::calendars::Action::Month(month))] if *month == day.first_of_month()));
+    assert!(press(&mut shown, &state, &words::day_long(day)).is_empty());
+    let sent = press(&mut shown, &state, "모종 심기");
+    assert!(matches!(&sent[..], [Command::Open(Screen::Sheet, Part::Calendar)]));
+    press(&mut shown, &state, words::today());
+    assert!(area(&shown, &state, &words::day_long(today)).is_some());
+    assert!(shown.panel.names(&shown.view(&state)).iter().all(|n| n.name != words::today()));
+}
+
+#[test]
 fn a_long_list_scrolls_by_key_and_actions_keep_their_identity() {
     let _turn = crate::words::speak(Language::Korean);
     let (mut shown, mut canvas, mut state) = panel();

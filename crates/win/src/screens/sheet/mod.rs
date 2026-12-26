@@ -14,7 +14,7 @@ mod names;
 mod notes;
 pub(crate) mod pen;
 mod places;
-mod plans;
+pub(super) mod plans;
 mod player;
 mod press;
 mod rail;
