@@ -479,6 +479,8 @@ pub enum What {
 pub enum Part {
     #[default]
     Usual,
+    Search,
+    Run,
     Bluetooth,
     Weather,
     Music,
@@ -493,6 +495,7 @@ pub enum Part {
 #[derive(Clone, Debug)]
 pub enum Command {
     // Screens.
+    Shortcut(tsuta_shell::Shortcut),
     Open(Screen, Part),
     /// Closes it when it shows this part already.
     Toggle(Screen, Part),

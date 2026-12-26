@@ -391,6 +391,11 @@ pub trait Panel {
         false
     }
 
+    /// A program on the bar can be pressed even while another window has the focus.
+    fn shortcut(&mut self, _action: tsuta_shell::WinKey, _cx: &mut Cx) -> bool {
+        false
+    }
+
     /// The field that takes letters now. The host does typing, Korean composition, clipboard and moving the caret.
     /// Set its area and stops while painting, see [crate::parts::edit].
     fn field(&mut self) -> Option<&mut TextField> {

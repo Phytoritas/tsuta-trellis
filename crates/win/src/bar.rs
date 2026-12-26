@@ -875,6 +875,25 @@ fn work_piece(state: &State, spots: &[Spot], run: &crate::moments::Running) -> P
 }
 
 impl Panel for Bar {
+    fn shortcut(&mut self, action: tsuta_shell::WinKey, cx: &mut Cx) -> bool {
+        use tsuta_shell::WinKey;
+        let (index, button) = match action {
+            WinKey::Program(i) => (i, Button::Left),
+            WinKey::NewWindow(i) => (i, Button::Middle),
+            WinKey::Menu(i) => (i, Button::Right),
+            _ => return false,
+        };
+        let Some(app) = self.apps(&cx.view).get(index).copied() else { return false };
+        let piece = Piece::App(app.key.clone());
+        if self.spot(&piece).is_none()
+            && let Some(area) = self.spot(&Piece::Rest)
+        {
+            cx.orders.from(area);
+        }
+        self.click(&piece, button, 1, cx);
+        true
+    }
+
     fn place(&mut self, room: &Room, _: &State, _: &mut Canvas) -> Rect {
         room.bar
     }
@@ -1377,6 +1396,35 @@ mod tests {
         }
         state.starts = None;
         assert!(!own_menu(&state).items.iter().any(|item| item.text == words::windows_colours()));
+    }
+
+    #[test]
+    fn number_shortcuts_use_the_same_app_and_menu_anchor_as_a_click() {
+        let _turn = words::speak(Language::Korean);
+        use tsuta_shell::WinKey;
+        let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
+        let state = demo::state(false);
+        let (spots, _) = laid_out(&state, 1920.0, false, &mut canvas);
+        let mut shown = shown(&state, 1920.0, false, &mut canvas);
+        assert!(state.apps.len() >= 10);
+        for (index, app) in state.apps.iter().take(10).enumerate() {
+            let piece = Piece::App(app.key.clone());
+            let at = spots.iter().find(|spot| spot.piece == piece).unwrap().body.center();
+            for (action, button) in [
+                (WinKey::Program(index), Button::Left),
+                (WinKey::NewWindow(index), Button::Middle),
+                (WinKey::Menu(index), Button::Right),
+            ] {
+                shown.orders = Orders::default();
+                shown.pointer(&state, &mut canvas, Pointer::Down(at, button, 1), Mods::default());
+                shown.pointer(&state, &mut canvas, Pointer::Up(at, button), Mods::default());
+                let clicked = std::mem::take(&mut shown.orders);
+                assert!(shown.ask(&state, &mut canvas, |panel, cx| panel.shortcut(action, cx)));
+                assert_eq!(clicked.anchor, shown.orders.anchor);
+                assert_eq!(format!("{:?}", clicked.commands), format!("{:?}", shown.orders.commands));
+            }
+        }
+        assert!(!shown.ask(&state, &mut canvas, |panel, cx| panel.shortcut(WinKey::Program(state.apps.len()), cx)));
     }
 
     #[test]

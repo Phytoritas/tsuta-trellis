@@ -178,6 +178,8 @@ fn main() -> Result<()> {
 fn part_of(name: &str) -> Part {
     match name {
         "weather" => Part::Weather,
+        "search" => Part::Search,
+        "run" => Part::Run,
         "music" => Part::Music,
         "clips" => Part::Clips,
         "notes" => Part::Notes,

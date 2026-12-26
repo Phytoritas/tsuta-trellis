@@ -9,6 +9,7 @@ mod foot;
 mod icons;
 mod line;
 mod rows;
+mod run;
 mod side;
 
 use crate::panel::*;
@@ -259,7 +260,8 @@ struct Later {
 
 #[derive(Default)]
 pub(super) struct Find {
-    pub(super) field: TextField,
+    field: TextField,
+    run: Option<run::Run>,
     places: Places,
     /// Also true for the recent files and open windows, reached with Down.
     pub(super) showing: bool,
@@ -862,6 +864,9 @@ impl Find {
     pub(super) fn layers(&mut self, pane: Rect, cx: &mut Cx) {
         self.places = Places::of(pane);
         self.field.area = self.places.field();
+        if let Some(run) = &mut self.run {
+            run.resize(self.places);
+        }
         self.layers = None;
         self.live = None;
         self.thumbnails.clear();
@@ -883,6 +888,20 @@ impl Find {
 
     pub(super) fn closing(&mut self) {
         self.live = None;
+        if let Some(run) = &mut self.run {
+            run.closing();
+        }
+    }
+
+    pub(super) fn field(&mut self) -> &mut TextField {
+        self.run.as_mut().map_or(&mut self.field, |run| &mut run.field)
+    }
+
+    pub(super) fn run(&mut self, cx: &mut Cx) {
+        let text = self.field.text().strip_prefix('>').unwrap_or_default().trim_start().to_owned();
+        self.clear(cx);
+        self.showing = true;
+        self.run = Some(run::Run::new(self.places, &text, cx));
     }
 
     pub(super) fn reset(&mut self, cx: &mut Cx) {
@@ -907,6 +926,9 @@ impl Find {
     }
 
     pub(super) fn paint(&mut self, canvas: &mut Canvas, area: Rect, view: &View) {
+        if let Some(run) = &mut self.run {
+            return run.paint(canvas, view);
+        }
         let places = self.places;
         if overlap(area, places.line()) {
             self.paint_line(canvas, &places, view);
@@ -923,6 +945,9 @@ impl Find {
     }
 
     pub(super) fn pointer(&mut self, pointer: Pointer, cx: &mut Cx) {
+        if let Some(run) = &mut self.run {
+            return run.pointer(pointer, cx);
+        }
         match pointer {
             Pointer::Move(at) => {
                 if self.held.is_some() {
@@ -970,6 +995,13 @@ impl Find {
     }
 
     pub(super) fn key(&mut self, key: Key, mods: Mods, cx: &mut Cx) -> bool {
+        if let Some(run) = &mut self.run {
+            if key == Key::Backspace && run.field.text().is_empty() {
+                self.clear(cx);
+                return true;
+            }
+            return run.key(key, mods, cx);
+        }
         let page = (self.places.list.h / (L.row + L.row_apart)).floor().max(1.0) as isize;
         match key {
             Key::Enter => match self.focus.filter(|_| !mods.ctrl) {
@@ -1001,6 +1033,12 @@ impl Find {
     }
 
     pub(super) fn edited(&mut self, cx: &mut Cx) {
+        if let Some(run) = &mut self.run {
+            return run.edited(cx);
+        }
+        if self.field.text().starts_with('>') {
+            return self.run(cx);
+        }
         if self.focus.is_some() {
             self.mark(self.over, None, cx);
         }
@@ -1026,6 +1064,9 @@ impl Find {
     }
 
     pub(super) fn changed(&mut self, what: What, cx: &mut Cx) {
+        if self.run.is_some() {
+            return;
+        }
         match what {
             What::Find => {
                 let find = &cx.state.find;
@@ -1075,6 +1116,9 @@ impl Find {
     }
 
     pub(super) fn woke(&mut self, cx: &mut Cx) {
+        if let Some(run) = &mut self.run {
+            return run.woke(cx);
+        }
         let now = cx.now;
         let due = |time: &mut Option<Instant>| time.take_if(|time| *time <= now).is_some();
         if due(&mut self.later.line) {
@@ -1100,6 +1144,9 @@ impl Find {
     }
 
     pub(super) fn done(&mut self, result: Box<dyn Any + Send>, cx: &mut Cx) {
+        if let Some(run) = &mut self.run {
+            return run.done(result, cx);
+        }
         if let Ok(read) = result.downcast::<icons::Read>() {
             self.icons.take(*read);
             self.show_rows(cx);
@@ -1108,6 +1155,9 @@ impl Find {
     }
 
     pub(super) fn names(&self, view: &View) -> Vec<Named> {
+        if let Some(run) = &self.run {
+            return run.names();
+        }
         let places = self.places;
         let named = |area, name: &str, role| Named { area, name: name.to_owned(), role };
         let mut names = vec![named(self.field.area, words::find_line(), Role::Field(self.field.text().to_owned()))];
@@ -1139,6 +1189,9 @@ impl Find {
 
     /// many:5000 repeats the hits, scroll:400 goes to a place in the list.
     pub(super) fn demo(&mut self, step: &str, cx: &mut Cx) -> bool {
+        if let Some(run) = &mut self.run {
+            return run.demo(step, cx);
+        }
         let Some((name, number)) = step.split_once(':') else { return false };
         let Ok(number) = number.parse::<usize>() else { return false };
         match (name, self.answer.as_deref()) {

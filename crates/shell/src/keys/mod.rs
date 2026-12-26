@@ -5,6 +5,7 @@ mod press;
 mod switch;
 
 pub use alt::SwitchKeys;
+pub use press::{Shortcut, WinKey};
 pub use switch::{Switch, SwitchAction};
 
 use crate::bars::Mode;
@@ -243,7 +244,7 @@ fn choices(program: &str, read: impl Fn(&str, &str) -> Option<String>) -> (bool,
     (folders, shortcut)
 }
 
-fn value(key: &str, name: &str) -> Option<String> {
+pub(crate) fn value(key: &str, name: &str) -> Option<String> {
     let (key, name) = (HSTRING::from(key), HSTRING::from(name));
     let read = |data, size| unsafe {
         RegGetValueW(

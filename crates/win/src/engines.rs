@@ -791,6 +791,8 @@ impl Engines {
                 reply.change(What::Desks);
             }
             Event::Switch(signal) => reply.commands.push(Command::Switch(signal)),
+            Event::Shortcut(shortcut) => reply.commands.push(Command::Shortcut(shortcut)),
+            Event::Desktop(_number) => {}
             Event::Start => {
                 if state.settings.instead {
                     reply.commands.push(crate::bar::start());

@@ -1,6 +1,6 @@
 //! This thread has no other work. In particular it never waits for Explorer or Trellis.
 use super::alt;
-use super::press::{Act, Press, Take, clicked_since_down};
+use super::press::{Act, Press, Shortcut, Take, clicked_since_down};
 use crate::pump::{Ear, Listener, Pump, WM_OWN, WM_SEEN, Watch};
 use crate::{Event, Sink, WindowId};
 use std::cell::Cell;
@@ -9,6 +9,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::RemoteDesktop::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::Result;
 
@@ -19,6 +20,10 @@ const EXPLORER: u32 = WM_OWN + 3;
 const INTERRUPTED: u32 = WM_OWN + 4;
 const NOTIFICATIONS: u32 = WM_OWN + 5;
 const QUICK_SETTINGS: u32 = WM_OWN + 6;
+// Alt+Tab uses 7 through 10.
+const CHECK_BAR: u32 = WM_OWN + 11;
+const BAR: u32 = WM_OWN + 12;
+pub(super) const RETURN_KEY: u32 = WM_OWN + 13;
 const UNUSED: VIRTUAL_KEY = VIRTUAL_KEY(0xe8);
 /// Marks our own input. Keyboard tools, remote sessions and the screen keyboard send keys as well, and those count.
 const OWN: usize = 0x7473_7574;
@@ -35,6 +40,44 @@ thread_local! {
     static STATE: Cell<Option<State>> = const { Cell::new(None) };
     /// Windows already saw a chord during this press, so its own Start stays closed.
     static MASKED: Cell<bool> = const { Cell::new(false) };
+    static CHECKED: Cell<Option<HWND>> = const { Cell::new(None) };
+}
+
+/// Ask Windows between Win down and the letter, outside the low-level callback.
+fn check_front() {
+    let front = unsafe { GetForegroundWindow() };
+    let allowed = !front.is_invalid()
+        && unsafe { SHQueryUserNotificationState() }
+            .is_ok_and(|state| state != QUNS_RUNNING_D3D_FULL_SCREEN)
+        && !crate::tidy::is_held(front.into());
+    CHECKED.set(allowed.then_some(front));
+}
+
+fn same_front() -> bool {
+    CHECKED.get() == Some(unsafe { GetForegroundWindow() })
+}
+
+fn ask_bar(window: HWND, shortcut: Shortcut) -> bool {
+    same_front()
+        && alt::bar_ready(Some(shortcut.action))
+        && unsafe {
+            PostMessageW(
+                Some(window),
+                BAR,
+                WPARAM(shortcut.code()),
+                LPARAM(shortcut.time as isize),
+            )
+            .is_ok()
+        }
+}
+
+fn return_key(key: VIRTUAL_KEY, time: u32) {
+    if let Some(state) = STATE.get()
+        && same_front()
+        && state.press.still_held(key, time, |k| read(k) < 0)
+    {
+        emit(key);
+    }
 }
 
 pub(super) fn read(key: VIRTUAL_KEY) -> i16 {
@@ -66,6 +109,10 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             let post = |message| unsafe {
                 PostMessageW(Some(state.window), message, WPARAM(0), LPARAM(0)).is_ok()
             };
+            if state.take.panels && down && matches!(key, VK_LWIN | VK_RWIN) && read(key) >= 0 {
+                CHECKED.set(None);
+                post(CHECK_BAR);
+            }
             match act {
                 Act::Mask => {
                     MASKED.set(false);
@@ -82,9 +129,29 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     post(EXPLORER);
                 }
                 Act::Trellis if post(TRELLIS) => return LRESULT(1),
-                Act::Notifications if post(NOTIFICATIONS) => return LRESULT(1),
-                Act::QuickSettings if post(QUICK_SETTINGS) => return LRESULT(1),
-                Act::Trellis | Act::Notifications | Act::QuickSettings => {
+                Act::Notifications
+                    if same_front() && alt::bar_ready(None) && post(NOTIFICATIONS) =>
+                {
+                    return LRESULT(1);
+                }
+                Act::QuickSettings
+                    if same_front() && alt::bar_ready(None) && post(QUICK_SETTINGS) =>
+                {
+                    return LRESULT(1);
+                }
+                Act::Shortcut(action)
+                    if ask_bar(
+                        state.window,
+                        Shortcut {
+                            action,
+                            key,
+                            time: event.time,
+                        },
+                    ) =>
+                {
+                    return LRESULT(1);
+                }
+                Act::Trellis | Act::Notifications | Act::QuickSettings | Act::Shortcut(_) => {
                     state.press.pass(key);
                     STATE.set(Some(state));
                     post(INTERRUPTED);
@@ -155,6 +222,7 @@ pub(super) struct Hook {
     keyboard: Option<HHOOK>,
     mouse: Option<HHOOK>,
     waiting: Option<u32>,
+    shortcut: Option<Shortcut>,
     switches: Option<alt::SwitchKeys>,
     alt: alt::Watch,
     _desktop: Watch,
@@ -178,6 +246,7 @@ impl Hook {
                 keyboard: None,
                 mouse: None,
                 waiting: None,
+                shortcut: None,
                 switches,
                 alt: alt::Watch::default(),
                 sink,
@@ -198,6 +267,7 @@ impl Hook {
     fn stop(&mut self) {
         self.alt.reset(self.window, &self.sink);
         STATE.set(None);
+        CHECKED.set(None);
         MASKED.set(false);
         self.cancel();
         self.stop_mouse();
@@ -287,13 +357,18 @@ impl Hook {
 
     /// A registered shortcut makes this process the recipient of the input. The hook alone does not.
     /// Only borrow the unused key for the duration of this press.
-    fn activate(&mut self, action: u32) {
+    fn activate(&mut self, action: u32, shortcut: Option<Shortcut>) {
         self.deliver();
+        self.shortcut = shortcut;
         let win = unsafe {
             GetAsyncKeyState(VK_LWIN.0.into()) < 0 || GetAsyncKeyState(VK_RWIN.0.into()) < 0
         };
-        let modifiers = if action == alt::ARM {
-            let mut held = HOT_KEY_MODIFIERS::default();
+        let modifiers = if action == alt::ARM || action == BAR {
+            let mut held = if win {
+                MOD_WIN
+            } else {
+                HOT_KEY_MODIFIERS::default()
+            };
             for (key, flag) in [
                 (VK_MENU, MOD_ALT),
                 (VK_CONTROL, MOD_CONTROL),
@@ -327,6 +402,13 @@ impl Hook {
 
     fn deliver(&mut self) {
         match self.cancel() {
+            Some(BAR) => {
+                if let Some(shortcut) = self.shortcut.take()
+                    && (!alt::bar_ready(Some(shortcut.action)) || !alt::send_shortcut(shortcut))
+                {
+                    return_key(shortcut.key, shortcut.time);
+                }
+            }
             Some(START) => (self.sink)(Event::Start),
             Some(NOTIFICATIONS) => (self.sink)(Event::Notifications),
             Some(QUICK_SETTINGS) => (self.sink)(Event::QuickSettings),
@@ -348,11 +430,18 @@ impl Hook {
 impl Listener for Hook {
     fn message(&mut self, _: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
         match message {
+            CHECK_BAR if self.take.panels => check_front(),
+            BAR => {
+                self.stop_mouse();
+                self.activate(BAR, Shortcut::from_code(w.0, l.0 as u32));
+                MASKED.set(false);
+            }
+            RETURN_KEY => return_key(VIRTUAL_KEY(w.0 as u16), l.0 as u32),
             alt::CHECK => alt::check(),
             alt::ARM => {
                 self.alt
                     .arm(self.window, &self.sink, w.0 as u32, l.0 as u32);
-                self.activate(alt::ARM);
+                self.activate(alt::ARM, None);
             }
             alt::CANCEL => self.alt.cancel(self.window, &self.sink, w.0 as u32),
             alt::DISARM => self.alt.disarm(self.window, w.0 as u32, l.0 != 0),
@@ -361,7 +450,7 @@ impl Listener for Hook {
             START => {
                 self.stop_mouse();
                 if MASKED.take() {
-                    self.activate(START);
+                    self.activate(START, None);
                 }
             }
             INTERRUPTED => self.stop_mouse(),
@@ -381,7 +470,7 @@ impl Listener for Hook {
                     || (message != TRELLIS && self.take.panels) =>
             {
                 self.stop_mouse();
-                self.activate(message);
+                self.activate(message, None);
                 MASKED.set(false);
             }
             WM_TIMER if w.0 == RELEASE && self.mouse.is_some() => {
