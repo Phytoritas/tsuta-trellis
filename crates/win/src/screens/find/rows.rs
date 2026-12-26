@@ -410,7 +410,7 @@ pub fn face(row: &Row, answer: Option<&Answer>, icons: &Icons, view: &View) -> F
         },
         Row::Window { app, id } => {
             let app = state.app(app);
-            let icon = app.and_then(|app| app.icon.clone()).map_or(Sign::Line(Icon::Program), Sign::Icon);
+            let icon = app.and_then(|app| app.icon.clone()).map_or(Sign::Line(Icon::App), Sign::Icon);
             let icon = if app.is_some_and(|app| app.is_trellis()) { Sign::Folder } else { icon };
             (state.title(*id).to_owned(), app.map_or(String::new(), |app| app.name.clone()), icon)
         }
@@ -520,7 +520,7 @@ pub fn line_icon(kind: Kind) -> Icon {
     match kind {
         Kind::Other => Icon::Page,
         Kind::Folder => Icon::Folder,
-        Kind::App | Kind::Program => Icon::Program,
+        Kind::App | Kind::Program => Icon::App,
         Kind::Picture => Icon::Photo,
         Kind::Movie => Icon::Movie,
         Kind::Music => Icon::Note,

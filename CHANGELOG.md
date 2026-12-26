@@ -20,6 +20,8 @@
 - The bar stands at the upper edge when the taskbar of Windows is there too.
 - Tray icons show the picture the program shows right now, with its dot for unread messages, also on Windows 11 26H2. Clicks and double clicks reach the program directly.
 - Win+E and new folder windows open in Trellis on Windows 11 26H2.
+- Shortcuts also work with an on-screen keyboard and with programs that remap keys.
+- The sound list shows the icon of a program that plays without a window.
 
 ## 0.2.0
 

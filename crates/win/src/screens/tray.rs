@@ -15,7 +15,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 
 impl TrayIcon {
     pub(crate) fn initial(&self) -> Option<char> {
-        matches!(self.look, Look::Icon(Icon::Program)).then(|| self.name.chars().find(|c| c.is_alphanumeric()).unwrap_or('?'))
+        matches!(self.look, Look::Icon(Icon::App)).then(|| self.name.chars().find(|c| c.is_alphanumeric()).unwrap_or('?'))
     }
 
     /// The same picture on the bar and in the list, aligned to the pixel grid.

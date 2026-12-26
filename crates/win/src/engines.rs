@@ -462,6 +462,18 @@ impl Engines {
 
     // Sound.
 
+    /// Programs without a window can be heard as well, and no window brings their icon.
+    fn look_at_voices(&mut self, state: &State) {
+        let paths: Vec<_> = self.sound.programs.iter().filter_map(|program| program.path.clone()).collect();
+        for path in paths {
+            let key = path.to_string_lossy().to_lowercase();
+            if !state.icons.contains_key(&key) && !self.asked.contains(&key) {
+                self.programs.entry(key.clone()).or_insert_with(|| Arc::new(Program::new(Some(path), None)));
+                self.ask_look(&key, None);
+            }
+        }
+    }
+
     fn hear(&self, state: &mut State) {
         let own = std::process::id();
         let voice = |program: &tsuta_shell::system::sound::ProgramSound| {
@@ -475,7 +487,7 @@ impl Engines {
             } else {
                 let icon = key.as_ref().and_then(|key| state.icons.get(key).cloned());
                 let name = known.unwrap_or_else(|| if program.name.is_empty() { short() } else { program.name.clone() });
-                (name, icon.map_or(Look::Icon(Icon::Program), Look::Picture))
+                (name, icon.map_or(Look::Icon(Icon::App), Look::Picture))
             };
             let (volume, muted, sounding) = (program.volume, program.muted, program.sounding);
             Voice { id: program.id.clone(), name, look, volume, muted, sounding }
@@ -664,6 +676,7 @@ impl Engines {
             }
             Event::Sound(sound) => {
                 self.sound = sound;
+                self.look_at_voices(state);
                 self.hear(state);
                 reply.change(What::Sounds);
             }
@@ -789,7 +802,7 @@ impl Engines {
         let look = match (known, &icon.picture) {
             (Some(known), _) => known.look.clone(),
             (None, Some(picture)) => Look::Picture(shared(picture)),
-            (None, None) => Look::Icon(Icon::Program),
+            (None, None) => Look::Icon(Icon::App),
         };
         TrayIcon {
             id: icon.id.clone(),

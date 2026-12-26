@@ -289,7 +289,7 @@ pub fn icon(canvas: &mut Canvas, face: &Face, area: Rect, desk: &Desk) {
         Kind::Notes => Icon::Edit,
         Kind::Code => Icon::Code,
         Kind::Paper | Kind::Table | Kind::Slides => Icon::Document,
-        _ => Icon::Program,
+        _ => Icon::App,
     };
     let ink = if face.kind == Kind::Code { SCREEN_INK } else { desk.ink };
     sign(canvas, icon, area.inset(area.w * 0.06, area.h * 0.06), ink);

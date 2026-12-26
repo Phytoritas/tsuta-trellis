@@ -459,7 +459,7 @@ fn sounds() -> Sounds {
         muted: false,
         voices: vec![
             voice("music", either("음악", "Music"), Look::Icon(Icon::Note), 0.62),
-            voice("edge", either("Edge", "Browser"), Look::Icon(Icon::Program), 0.35),
+            voice("edge", either("Edge", "Browser"), Look::Icon(Icon::App), 0.35),
             voice("alerts", either("알림", "Notifications"), Look::Icon(Icon::Bell), 0.48),
             voice("scenery", either("배경음", "Scenery"), Look::Icon(Icon::Waves), 0.24),
         ],

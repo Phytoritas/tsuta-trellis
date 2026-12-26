@@ -64,7 +64,7 @@ impl Alerts {
                     if let Some(pic) = s.icon(&a.app).or_else(|| s.alerts.icons.get(&a.app).and_then(Option::as_ref)) {
                         c.picture(pic, chip.centered(20., 20.), 3., 1.);
                     } else {
-                        let icon = s.alerts.symbols.get(&a.app).copied().unwrap_or(Icon::Program);
+                        let icon = s.alerts.symbols.get(&a.app).copied().unwrap_or(Icon::App);
                         parts::sign(c, icon, chip.centered(16., 16.), d.ink);
                     }
                     c.text(app(a), Rect::new(chip.right() + 9., chip.y, p.w - 75., 28.), parts::bold(13.), d.ink_soft);

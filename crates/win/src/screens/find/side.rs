@@ -278,7 +278,7 @@ impl Find {
                 None if known.is_some_and(|app| app.is_trellis()) => {
                     canvas.emblem(FOLDER, area.centered(L.see_icon, L.see_icon), 1.0)
                 }
-                None => parts::sign(canvas, Icon::Program, area.centered(L.see_sign, L.see_sign), view.desk.ink_soft),
+                None => parts::sign(canvas, Icon::App, area.centered(L.see_sign, L.see_sign), view.desk.ink_soft),
             }
         }
         let mut facts = vec![known.map(|app| app.name.clone()).unwrap_or_default()];

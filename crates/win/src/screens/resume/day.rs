@@ -569,7 +569,7 @@ impl Day {
             }
             Some(picture) => canvas.picture(picture, icon, 0.0, 1.0),
             None if faces::is_explorer(&work.app) => canvas.emblem(Emblem::Folder(Tone::Ginkgo), icon, 1.0),
-            None => sign(canvas, Icon::Program, icon.inset(1.0, 1.0), ink),
+            None => sign(canvas, Icon::App, icon.inset(1.0, 1.0), ink),
         }
         if shows {
             canvas.text(&work.label, grid.area(words), style, ink);

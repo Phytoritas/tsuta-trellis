@@ -198,7 +198,7 @@ impl App {
         if let Some(picture) = picture {
             canvas.picture(&picture, icon, 0.0, 1.0);
         } else {
-            canvas.icon(Icon::Program, icon.inset(2.0, 2.0), 1.6, theme.accent);
+            canvas.icon(Icon::App, icon.inset(2.0, 2.0), 1.6, theme.accent);
         }
         let heading = Rect::new(icon.right() + 12.0, icon.y, area.w - 52.0, 38.0);
         canvas.text(&title, heading, LABEL, theme.ink);

@@ -780,7 +780,7 @@ pub fn icon_of(
                 Kind::Slides => Icon::Slides,
                 Kind::Code => Icon::Code,
                 Kind::Page => Icon::Page,
-                _ => Icon::Program,
+                _ => Icon::App,
             };
             sign(canvas, icon, area.inset(area.w * 0.06, area.h * 0.06), desk.ink_soft);
         }

@@ -59,6 +59,7 @@ pub enum Icon {
     Paste,
     Pencil,
     Terminal,
+    App,
     Info,
     Windows,
     Tab,
@@ -245,6 +246,10 @@ pub fn shape(icon: Icon) -> (&'static str, bool) {
             false,
         ),
         Info => ("M12 4 A8 8 0 1 1 12 20 A8 8 0 1 1 12 4 M12 11 V16 M12 8 V8.2", false),
+        App => (
+            "M6 4.5 H18 A2 2 0 0 1 20 6.5 V17.5 A2 2 0 0 1 18 19.5 H6 A2 2 0 0 1 4 17.5 V6.5 A2 2 0 0 1 6 4.5 Z M4 9 H20 M7 6.8 H7.1 M9.6 6.8 H9.7",
+            false,
+        ),
         Windows => (
             "M4.5 5 H11.2 V11.2 H4.5 Z M12.8 5 H19.5 V11.2 H12.8 Z M4.5 12.8 H11.2 V19 H4.5 Z M12.8 12.8 H19.5 V19 H12.8 Z",
             false,

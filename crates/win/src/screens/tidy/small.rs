@@ -106,7 +106,7 @@ pub fn icon(canvas: &mut Canvas, state: &State, window: WindowId, area: Rect, in
     match app_of(state, window) {
         Some(app) if app.is_trellis() => canvas.emblem(Emblem::Folder(Tone::Jade), area, 1.0),
         Some(App { icon: Some(picture), .. }) => canvas.picture(picture, area, 0.0, 1.0),
-        _ => parts::sign(canvas, Icon::Program, area, ink),
+        _ => parts::sign(canvas, Icon::App, area, ink),
     }
 }
 

@@ -58,6 +58,25 @@ pub(super) fn show(windows: &[HWND], on: bool) {
     }
 }
 
+/// Explorer shows the taskbars of the other monitors once more after the work area changed. A change of the
+/// colours would keep it too busy to hide them again, so this waits until they have been gone for a moment.
+pub(super) fn stay_hidden(active: impl Fn() -> bool) {
+    const STEP: Duration = Duration::from_millis(40);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut gone_since = Instant::now();
+    while active() && Instant::now() < deadline && gone_since.elapsed() < STEP * 10 {
+        let windows = windows_of_taskbar();
+        if windows
+            .iter()
+            .any(|window| unsafe { IsWindowVisible(*window) }.as_bool())
+        {
+            show(&windows, false);
+            gone_since = Instant::now();
+        }
+        std::thread::sleep(STEP);
+    }
+}
+
 fn state() -> u32 {
     let mut about = APPBARDATA {
         cbSize: size_of::<APPBARDATA>() as u32,

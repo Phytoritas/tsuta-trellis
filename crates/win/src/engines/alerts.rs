@@ -1,6 +1,17 @@
 use super::*;
 use tsuta_shell::system::alerts::{Change, Problem, Wish};
 
+/// Parts of Windows sign their notifications with names that no app has. These are the apps they belong to.
+fn shown_as(app: &str) -> &str {
+    if app.starts_with("Windows.Defender") {
+        "Microsoft.SecHealthUI_8wekyb3d8bbwe!SecHealthUI"
+    } else if app.starts_with("Windows.SystemToast") || app.starts_with("Windows.ActionCenter") {
+        "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel"
+    } else {
+        app
+    }
+}
+
 impl Engines {
     pub(super) fn request_alert_access(&self, state: &mut State, reply: &mut Reply) {
         if !state.is_open(Screen::Alerts) || state.tidying.sharing || state.alerts.pending.is_some() {
@@ -105,7 +116,7 @@ impl Engines {
                         }
                         let app = row.app.clone();
                         inbox.icons.insert(app.clone(), None);
-                        let program = Program::new(None, Some(app.clone()));
+                        let program = Program::new(None, Some(shown_as(&app).to_owned()));
                         let post = self.post.clone();
                         windows.look(Arc::new(program), None, self.side, move |look| {
                             post.put(News::AlertIcon(visit, app, look.icon.as_ref().map(shared)));

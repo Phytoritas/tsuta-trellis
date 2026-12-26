@@ -18,6 +18,8 @@ const INTERRUPTED: u32 = WM_OWN + 4;
 const NOTIFICATIONS: u32 = WM_OWN + 5;
 const QUICK_SETTINGS: u32 = WM_OWN + 6;
 const UNUSED: VIRTUAL_KEY = VIRTUAL_KEY(0xe8);
+/// Marks our own input. Keyboard tools, remote sessions and the screen keyboard send keys as well, and those count.
+const OWN: usize = 0x7473_7574;
 const ACTIVATE: i32 = 1;
 const RELEASE: usize = 2;
 
@@ -49,7 +51,8 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     {
         let event = unsafe { &*(l.0 as *const KBDLLHOOKSTRUCT) };
         let key = VIRTUAL_KEY(event.vkCode as u16);
-        if !event.flags.contains(LLKHF_INJECTED) {
+        // Other tools use the same unused key to keep Start closed.
+        if event.dwExtraInfo != OWN && key != UNUSED {
             let down = !event.flags.contains(LLKHF_UP);
             let alone = state.press.alone().is_some();
             let act = state
@@ -83,8 +86,6 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 }
                 Act::Pass => {}
             }
-        } else if key != UNUSED {
-            interrupt(state);
         }
     }
     unsafe { CallNextHookEx(None, code, w, l) }
@@ -118,6 +119,7 @@ fn mask() -> bool {
             ki: KEYBDINPUT {
                 wVk: UNUSED,
                 dwFlags: flags,
+                dwExtraInfo: OWN,
                 ..Default::default()
             },
         },

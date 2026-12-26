@@ -233,6 +233,47 @@ fn kind(d: &DeviceInformation) -> Kind {
 }
 
 type Inventory = BTreeMap<String, DeviceInformation>;
+
+/// A phone or a headset can have a classic and a low energy endpoint, and Windows keeps both in one container.
+/// The classic one comes first, its id sorts before the other, and it is the one that carries sound.
+fn joined(rows: impl IntoIterator<Item = (Option<GUID>, Device)>) -> Vec<Device> {
+    let mut homes: Vec<(Option<GUID>, Device)> = Vec::new();
+    for (home, device) in rows {
+        let same = homes
+            .iter_mut()
+            .find(|(known, row)| home.is_some() && *known == home && row.name == device.name);
+        let Some((_, row)) = same else {
+            homes.push((home, device));
+            continue;
+        };
+        if row.kind == Kind::Other {
+            row.kind = device.kind;
+        }
+        // Sound needs the classic link, whatever the other endpoint does.
+        row.connected |= device.connected && row.kind != Kind::Audio;
+        row.battery = row.battery.or(device.battery);
+    }
+    homes.into_iter().map(|(_, device)| device).collect()
+}
+
+fn linked(d: &DeviceInformation) -> bool {
+    property(d, CONNECTED)
+        .and_then(|p| p.GetBoolean().ok())
+        .unwrap_or(false)
+}
+
+fn unpair(d: &DeviceInformation) -> bool {
+    let status = d
+        .Pairing()
+        .and_then(|p| p.UnpairAsync())
+        .and_then(|a| a.join())
+        .and_then(|r| r.Status());
+    matches!(
+        status,
+        Ok(DeviceUnpairingResultStatus::Unpaired | DeviceUnpairingResultStatus::AlreadyUnpaired)
+    )
+}
+
 pub(super) struct Bluetooth {
     tell: Teller<News>,
     radios: Vec<Adapter>,
@@ -424,20 +465,10 @@ impl Bluetooth {
                 }
             }
             Wish::Unpair(id) => {
-                let result = self
-                    .paired
-                    .get(&id)
-                    .and_then(|d| d.Pairing().ok())
-                    .and_then(|p| p.UnpairAsync().ok())
-                    .and_then(|a| a.join().ok())
-                    .and_then(|r| r.Status().ok());
-                if !matches!(
-                    result,
-                    Some(
-                        DeviceUnpairingResultStatus::Unpaired
-                            | DeviceUnpairingResultStatus::AlreadyUnpaired
-                    )
-                ) {
+                let ends = self.endpoints(&id);
+                // Try every endpoint, also after one of them failed.
+                let failed = ends.iter().filter(|d| !unpair(d)).count();
+                if ends.is_empty() || failed > 0 {
                     s.problem = Some((Target::Device(id), Problem::Pair));
                 }
             }
@@ -455,14 +486,25 @@ impl Bluetooth {
             _ => {}
         }
     }
+    /// Everything that is shown as the one device with this id.
+    fn endpoints(&self, id: &str) -> Vec<DeviceInformation> {
+        let Some(device) = self.paired.get(id) else {
+            return Vec::new();
+        };
+        let home = |d: &DeviceInformation| Some((container(d, CONTAINER)?, d.Name().ok()?));
+        let own = home(device);
+        let twins = self
+            .paired
+            .iter()
+            .filter(|(known, d)| *known != id && own.is_some() && home(d) == own)
+            .map(|(_, d)| d.clone());
+        std::iter::once(device.clone()).chain(twins).collect()
+    }
     fn device(&self, id: &str, d: &DeviceInformation) -> Option<Device> {
         let name = d.Name().ok()?.to_string_lossy();
         if name.trim().is_empty() {
             return None;
         }
-        let connected = property(d, CONNECTED)
-            .and_then(|p| p.GetBoolean().ok())
-            .unwrap_or(false);
         let battery = container(d, CONTAINER).and_then(|c| {
             self.nodes
                 .values()
@@ -473,7 +515,7 @@ impl Bluetooth {
             id: id.into(),
             name,
             kind: kind(d),
-            connected,
+            connected: linked(d),
             battery,
         })
     }
@@ -486,11 +528,11 @@ impl Bluetooth {
         if s.bluetooth != Some(true) && s.discovering {
             self.close(s);
         }
-        s.paired = self
-            .paired
-            .iter()
-            .filter_map(|(id, d)| self.device(id, d))
-            .collect();
+        s.paired = joined(
+            self.paired
+                .iter()
+                .filter_map(|(id, d)| Some((container(d, CONTAINER), self.device(id, d)?))),
+        );
         s.paired
             .sort_by_key(|d| (!d.connected, d.name.to_lowercase()));
         // Some drivers remove an endpoint from the CanPair query as
@@ -515,10 +557,60 @@ impl Bluetooth {
             s.nearby.push(d);
         }
         if let Some((id, on)) = &self.audio
-            && s.paired.iter().any(|d| &d.id == id && d.connected == *on)
+            && self.paired.get(id).is_some_and(|d| linked(d) == *on)
         {
             self.audio = None;
             s.waiting = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_endpoints_of_a_phone_are_one_row_and_different_devices_stay_apart() {
+        let device = |id: &str, name: &str, kind, connected, battery| Device {
+            id: id.into(),
+            name: name.into(),
+            kind,
+            connected,
+            battery,
+        };
+        let home = |n| Some(GUID::from_u128(n));
+        let rows = joined([
+            (
+                home(1),
+                device("Bluetooth#1", "Phone", Kind::Phone, false, None),
+            ),
+            (
+                home(2),
+                device("Bluetooth#2", "Buds", Kind::Audio, false, Some(64)),
+            ),
+            (
+                home(1),
+                device("BluetoothLE#1", "Phone", Kind::Other, true, Some(80)),
+            ),
+            (
+                home(2),
+                device("BluetoothLE#2", "Buds", Kind::Other, true, None),
+            ),
+            (
+                home(3),
+                device("BluetoothLE#3", "Buds", Kind::Other, false, None),
+            ),
+            (
+                None,
+                device("BluetoothLE#4", "Tag", Kind::Other, false, None),
+            ),
+            (
+                None,
+                device("BluetoothLE#5", "Tag", Kind::Other, false, None),
+            ),
+        ]);
+        assert_eq!(rows.len(), 5);
+        assert!(rows[0] == device("Bluetooth#1", "Phone", Kind::Phone, true, Some(80)));
+        assert!(rows[1] == device("Bluetooth#2", "Buds", Kind::Audio, false, Some(64)));
     }
 }

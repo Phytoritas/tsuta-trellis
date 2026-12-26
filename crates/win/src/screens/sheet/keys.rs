@@ -62,7 +62,8 @@ impl Sheet {
             Key::Delete => return self.remove(cx),
             Key::Backspace => self.back(cx),
             Key::Escape if self.editing => self.go_to_choice(cx),
-            Key::Escape if self.section != Section::Glance => {
+            // Whoever came straight here from the bar leaves with one press.
+            Key::Escape if ![Section::Glance, super::section_for(cx.view.part)].contains(&self.section) => {
                 self.open(Section::Glance, cx);
                 self.focus = None;
             }
@@ -100,6 +101,7 @@ impl Sheet {
                     *self.line(line) = TextField::default();
                     self.repaint(Zone::List, cx);
                 }
+                Line::NewTodo | Line::NewPlan if self.section == super::section_for(cx.view.part) => return false,
                 _ => self.go_to_choice(cx),
             },
             Key::Tab | Key::Up | Key::Down if self.fields().contains(&line) => {

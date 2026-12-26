@@ -162,6 +162,9 @@ impl Keeper {
         };
         keeper.set_mode(mode);
         keeper.follow_monitors();
+        if keeper.replacing() {
+            taskbar::stay_hidden(|| keeper.replacing());
+        }
         keeper.tell(BarChange::Ready);
         Ok(keeper)
     }

@@ -312,8 +312,13 @@ fn escape_goes_back_one_step_after_the_other() {
     let _turn = words::speak(Language::Korean);
     let mut table = Table::new(Part::Notes, 1600.0, 900.0);
     table.write("화분");
-    // First the line is empty, then the keys are in the list, then everything is there at a glance.
-    table.keys(&[Key::Escape, Key::Escape]);
+    // The bar opened this part. First the line is empty, then the pane goes.
+    table.keys(&[Key::Escape]);
+    assert_eq!(table.key(Key::Escape), Pressed::Leave);
+
+    // From another part the way leads over everything at a glance.
+    let mut table = Table::new(Part::Usual, 1600.0, 900.0);
+    table.press_name("메모 열기");
     assert!(table.shown.caret().is_none());
     assert_eq!(table.chosen()[0], Section::Notes.name());
     table.keys(&[Key::Escape]);
