@@ -15,6 +15,7 @@
 - Change the wallpaper from the bar. Click the picture icon to choose a scene, or turn the wheel over it to go to the next one. The last tile brings back your previous wallpaper.
 - A scene brings its sounds along. Play or pause them with the button beside the picture icon, and turn the wheel over it to change their volume. Once you pause them, other scenes stay silent too.
 - The scenes are now drawn in 4K.
+- Alt+Tab groups the windows by app, with live previews and a small map of the monitors. A quick tap goes back to the app before. While you hold Alt, choose a window with the arrow keys or its number, bring it to this monitor with Shift+Enter or close it with Delete. Alt+` goes through the windows of the app in front. The menu of the leaf turns this off.
 - Turn on **Use this theme in Windows** to give Explorer, Settings and title bars the colors of Tsuta Win. Turn it off to restore your previous colors.
 - The bar is lower and clearer, has round corners and leaves more space between icons.
 - A click on the bar closes an open pane, as a click anywhere else does.
@@ -26,6 +27,7 @@
 - Each tray icon appears once, with its own picture and pin, and its menu opens even if Explorer was busy when Tsuta Win started.
 - Win+E and new folder windows open in Trellis on Windows 11 26H2.
 - Shortcuts also work with an on-screen keyboard and with programs that remap keys.
+- Programs that ask Windows whether they may show a notification get an answer again.
 - The sound list shows the icon of a program that plays without a window.
 
 ## 0.2.0

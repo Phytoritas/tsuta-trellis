@@ -42,7 +42,9 @@ Direct2D와 Windows Composition으로 직접 그려 메모리를 적게 씁니�
 | 도구 | 이렇게 써 보세요 |
 | --- | --- |
 | 가득 펼침 | 담쟁이잎을 누르세요. 복사한 내용을 고정하거나 붙여넣고, 할 일에 시간을 정하거나 짧은 메모를 남깁니다. |
-| 풍경 소리 | 스피커를 눌러 언덕에서 들리는 새와 파도, 전차 소리를 섞어 보세요. **배경화면으로 쓰기**를 켜면 모든 모니터에 고른 풍경이 나타나고, 끄면 이전 배경화면이 돌아옵니다. [다섯 곳의 소리 듣기](https://phytoritas.github.io/tsuta-win/ko/#listen) |
+| 풍경 소리 | 스피커를 눌러 언덕에서 들리는 새와 파도, 전차 소리를 섞어 보세요. [다섯 곳의 소리 듣기](https://phytoritas.github.io/tsuta-win/ko/#listen) |
+| 배경화면 | 표시줄의 그림 아이콘을 눌러 다섯 풍경 중 하나를 모든 모니터에 깝니다. 그 풍경의 소리도 함께 들리고, 옆의 단추로 재생하거나 멈춥니다. 마지막 칸을 누르면 이전 배경화면이 돌아옵니다. |
+| 창 전환 | <kbd>Alt</kbd>를 누른 채 <kbd>Tab</kbd>을 누르세요. 창이 앱별로 묶이고, 창마다 실시간 미리보기와 놓인 모니터가 보입니다. |
 | 한 줄 찾기 | <kbd>Alt</kbd>+<kbd>Space</kbd>로 파일을 찾고 앱을 엽니다. 계산을 하거나 일정도 추가할 수 있습니다. |
 | 작업 이어하기 | 지금 쓰는 책상을 메모와 함께 저장했다가 폴더와 창을 다시 엽니다. 활동 기록을 켜면 오늘 한 일을 돌아볼 수도 있습니다. |
 | 창 정리 | 잎을 오른쪽 버튼으로 눌러 모니터 하나 또는 모든 모니터의 창을 반씩 나누거나 세 칸에 배치합니다. 주로 쓰는 창의 너비를 바꾸거나 배치를 되돌려 보세요. |
@@ -192,7 +194,7 @@ gh attestation verify .\Tsuta-Win-Setup.exe --repo Phytoritas/tsuta-win
 
 `tsuta-win.exe`와 `tsuta-trellis.exe`를 같은 폴더에 두고 `tsuta-win.exe`를 실행하세요. 첫 화면에서 Windows와 함께 켜기, 작업 표시줄 대신 쓰기, 배경화면으로 쓰기, Windows 창에도 테마 적용, 폴더와 <kbd>Win</kbd>+<kbd>E</kbd>를 Trellis로 열기를 고릅니다. 모두 꺼 두면 Windows 작업 표시줄과 나란히 써 볼 수 있습니다. Trellis만 따로 실행해도 됩니다.
 
-- **작업 표시줄.** 잎을 오른쪽 버튼으로 누르고 **Windows 작업 표시줄 대신 쓰기**를 끄세요. **Tsuta Win 끝내기**로 종료해도 작업 표시줄이 돌아옵니다. 바탕화면은 계속 Windows 탐색기가 맡습니다. **Windows를 켤 때 함께 켜기**도 같은 메뉴에 있습니다. 작업 표시줄을 대신하는 동안에는 <kbd>Win</kbd> 키가 지금 한눈에를, <kbd>Win</kbd>+<kbd>N</kbd>이 알림을, <kbd>Win</kbd>+<kbd>A</kbd>가 연결 창을 엽니다.
+- **작업 표시줄.** 잎을 오른쪽 버튼으로 누르고 **Windows 작업 표시줄 대신 쓰기**를 끄세요. **Tsuta Win 끝내기**로 종료해도 작업 표시줄이 돌아옵니다. 바탕화면은 계속 Windows 탐색기가 맡습니다. **Windows를 켤 때 함께 켜기**도 같은 메뉴에 있습니다. 작업 표시줄을 대신하는 동안에는 <kbd>Win</kbd> 키가 지금 한눈에를, <kbd>Win</kbd>+<kbd>N</kbd>이 알림을, <kbd>Win</kbd>+<kbd>A</kbd>가 연결 창을 엽니다. <kbd>Alt</kbd>+<kbd>Tab</kbd>은 창을 앱별로 묶어 보여 줍니다. 두 가지 모두 같은 메뉴에서 끌 수 있습니다.
 - **테마.** 같은 메뉴의 **Windows 창에도 테마 적용**을 켜면 탐색기와 설정, 제목 표시줄이 Tsuta Win의 색을 씁니다. 제목 표시줄을 직접 그리는 앱은 원래 모습 그대로입니다. 끄거나 Tsuta Win을 끝내면 이전 색으로 돌아갑니다.
 - **폴더 열기.** Trellis에서 <kbd>Ctrl</kbd>+<kbd>,</kbd>를 누르고 **켜기와 닫기**로 가세요. **폴더를 Trellis로 열기**와 **Win+E로 Trellis 열기**를 따로 끌 수 있습니다. 그동안 다른 프로그램에서 바꾸지 않은 연결은 이전 설정으로 돌아갑니다.
 - **적용 범위.** 폴더나 드라이브 하나를 열 때 적용합니다. 내 PC, 휴지통, 네트워크, 바탕화면, 압축 폴더는 Windows 탐색기가 맡습니다. 일부 Windows 11에서는 폴더와 <kbd>Win</kbd>+<kbd>E</kbd>가 탐색기로 열립니다. Tsuta Win이 켜져 있으면 Trellis로 넘겨주므로 탐색기 창이 잠깐 보일 수 있습니다. Tsuta Win 없이 쓸 때는 Trellis 실행 중에 <kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>E</kbd>를 쓰세요. 해당 단축키를 켜고 다른 프로그램이 쓰지 않을 때 작동합니다.
@@ -228,6 +230,9 @@ gh attestation verify .\Tsuta-Win-Setup.exe --repo Phytoritas/tsuta-win
 | 메모 | <kbd>Space</kbd>, <kbd>Enter</kbd> | 고른 할 일의 완료 여부 바꾸기, 수정 또는 저장 |
 | 한 줄 찾기 | <kbd>↑</kbd>, <kbd>↓</kbd>, <kbd>Enter</kbd> | 결과를 골라 열기 |
 | 파일 검색 결과 | <kbd>Ctrl</kbd>+<kbd>Enter</kbd>, <kbd>Ctrl</kbd>+<kbd>C</kbd>, <kbd>Ctrl</kbd>+<kbd>D</kbd> | 폴더 열기, 선택한 글이 없을 때 경로 복사, 서랍에 담기 |
+| 어디서나 | <kbd>Alt</kbd>+<kbd>Tab</kbd>, <kbd>Alt</kbd>+<kbd>`</kbd> | 다음 앱으로 가기, 같은 앱의 다음 창으로 가기 |
+| <kbd>Alt</kbd>를 누르는 동안 | <kbd>↑</kbd>, <kbd>↓</kbd>, <kbd>1</kbd>–<kbd>9</kbd> | 그 앱의 창 고르기 |
+| <kbd>Alt</kbd>를 누르는 동안 | <kbd>Space</kbd>, <kbd>Shift</kbd>+<kbd>Enter</kbd>, <kbd>Delete</kbd> | 모든 모니터나 이 모니터만 보기, 창을 이 모니터로 가져오기, 창 닫기 |
 | 풍경 소리 | <kbd>Ctrl</kbd>+<kbd>1</kbd>–<kbd>Ctrl</kbd>+<kbd>5</kbd>, <kbd>Space</kbd> | 풍경 고르기, 재생하거나 고른 버튼 누르기 |
 | 소리 크기 조절 | 방향키, <kbd>Page Up</kbd>, <kbd>Page Down</kbd>, <kbd>Home</kbd>, <kbd>End</kbd> | 조금씩 조절, 크게 조절, 최소와 최대 |
 | 작업 이어하기 | <kbd>Ctrl</kbd>+<kbd>Tab</kbd>, <kbd>Ctrl</kbd>+<kbd>N</kbd>, <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | 책상과 하루 사이를 전환, 책상 화면에서 새 책상 만들기, 저장 |

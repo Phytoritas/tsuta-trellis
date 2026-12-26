@@ -42,7 +42,9 @@ Install both programs for your account without administrator rights. Windows Exp
 | Part | What to try |
 | --- | --- |
 | Full sheet | Click the leaf. Pin a clip, paste an earlier one, set a due time or jot down a memo. |
-| Scenery sounds | Click the speaker and mix birds, waves and a passing tram on the hill. Turn on **Use as wallpaper** to show the selected scene on every monitor. Turn it off to restore your previous wallpaper. [Listen to all five places](https://phytoritas.github.io/tsuta-win/#listen) |
+| Scenery sounds | Click the speaker and mix birds, waves and a passing tram on the hill. [Listen to all five places](https://phytoritas.github.io/tsuta-win/#listen) |
+| Wallpaper | Click the picture icon on the bar to put one of the five places on every monitor. Its sounds come along, and the button beside the icon plays or pauses them. The last tile brings back your previous wallpaper. |
+| Switch windows | Hold <kbd>Alt</kbd> and press <kbd>Tab</kbd>. The windows stand together by app, with live previews and the monitor each one is on. |
 | Find in one line | Press <kbd>Alt</kbd>+<kbd>Space</kbd> to search for a file, launch an app, calculate a result or add an appointment. |
 | Pick up work | Save the current desk with a note and reopen its folders and windows later. An optional record helps you retrace the day. |
 | Tidy windows | Right-click the leaf to place windows in halves or columns, on one monitor or on all of them. Change the width of your main window or undo the layout. |
@@ -192,7 +194,7 @@ To upgrade an installed Tsuta Trellis 0.1.x, finish file operations and run the 
 
 Start `tsuta-win.exe` with `tsuta-trellis.exe` beside it. The welcome screen lets you start Tsuta Win with Windows, replace the taskbar, use a scene as wallpaper, give Windows the same theme, or open folders and <kbd>Win</kbd>+<kbd>E</kbd> in Trellis. Leave them all off to try the bar alongside Windows. You can run Trellis on its own.
 
-- **Taskbar.** Right-click the leaf. Turn off **Replace the Windows taskbar** to bring it back, or choose **Quit Tsuta Win**. The taskbar returns when Tsuta Win exits. Windows Explorer continues to draw the desktop. **Start with Windows** is in the same menu. While the taskbar is replaced, the <kbd>Win</kbd> key opens At a glance, <kbd>Win</kbd>+<kbd>N</kbd> the notifications and <kbd>Win</kbd>+<kbd>A</kbd> the connections.
+- **Taskbar.** Right-click the leaf. Turn off **Replace the Windows taskbar** to bring it back, or choose **Quit Tsuta Win**. The taskbar returns when Tsuta Win exits. Windows Explorer continues to draw the desktop. **Start with Windows** is in the same menu. While the taskbar is replaced, the <kbd>Win</kbd> key opens At a glance, <kbd>Win</kbd>+<kbd>N</kbd> the notifications and <kbd>Win</kbd>+<kbd>A</kbd> the connections. <kbd>Alt</kbd>+<kbd>Tab</kbd> groups the windows by app. The same menu turns both off.
 - **Theme.** **Use this theme in Windows** in the same menu gives Explorer, Settings and title bars the colors of Tsuta Win. Apps that draw their own title bar keep their look. Your previous colors return when you turn it off or quit Tsuta Win.
 - **Folders.** In Trellis, press <kbd>Ctrl</kbd>+<kbd>,</kbd> and go to **Startup and exit**. Turn off **Open folders in Trellis** and **Open Trellis with Win+E** separately. Trellis restores the previous settings for entries that still point to it.
 - **Limits.** The folder setting covers individual folders and drives. This PC, Recycle Bin, Network, Desktop and compressed folders stay with Windows Explorer. Some versions of Windows 11 open folders and <kbd>Win</kbd>+<kbd>E</kbd> in Explorer regardless. While Tsuta Win is running it passes them on to Trellis, so an Explorer window can appear for a moment. Without Tsuta Win, use <kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>E</kbd> while Trellis is running if that shortcut is enabled and available.
@@ -228,6 +230,9 @@ To send folders back to Windows Explorer, use <kbd>Win</kbd>+<kbd>R</kbd> to ope
 | Notes | <kbd>Space</kbd>, <kbd>Enter</kbd> | Mark a selected task done or reopen it, edit or save |
 | Find in one line | <kbd>↑</kbd>, <kbd>↓</kbd>, <kbd>Enter</kbd> | Select a result and open it |
 | File result | <kbd>Ctrl</kbd>+<kbd>Enter</kbd>, <kbd>Ctrl</kbd>+<kbd>C</kbd>, <kbd>Ctrl</kbd>+<kbd>D</kbd> | Open its folder, copy its path when no text is selected, add it to Drawer |
+| Anywhere | <kbd>Alt</kbd>+<kbd>Tab</kbd>, <kbd>Alt</kbd>+<kbd>`</kbd> | Go to the next app, or to the next window of this app |
+| While <kbd>Alt</kbd> is held | <kbd>↑</kbd>, <kbd>↓</kbd>, <kbd>1</kbd>–<kbd>9</kbd> | Choose a window of the app |
+| While <kbd>Alt</kbd> is held | <kbd>Space</kbd>, <kbd>Shift</kbd>+<kbd>Enter</kbd>, <kbd>Delete</kbd> | Show all monitors or only this one, bring the window to this monitor, close it |
 | Scenery sounds | <kbd>Ctrl</kbd>+<kbd>1</kbd>–<kbd>Ctrl</kbd>+<kbd>5</kbd>, <kbd>Space</kbd> | Choose a landscape, toggle playback or the focused control |
 | Volume controls | Arrow keys, <kbd>Page Up</kbd>, <kbd>Page Down</kbd>, <kbd>Home</kbd>, <kbd>End</kbd> | Small steps, large steps, minimum and maximum |
 | Pick up work | <kbd>Ctrl</kbd>+<kbd>Tab</kbd>, <kbd>Ctrl</kbd>+<kbd>N</kbd>, <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | Switch between desks and the day, start a new desk in the desks view, save it |
