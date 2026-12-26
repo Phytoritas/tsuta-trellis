@@ -592,6 +592,7 @@ impl<F: Frames> Program<F> {
             let differs = matters(&open) != matters(&self.state.open) || melted != self.state.melted;
             (self.state.open, self.state.melted) = (open, melted);
             if differs {
+                self.engine.screens(&self.state);
                 self.tell(What::Screens);
             }
         }
@@ -949,6 +950,9 @@ impl<F: Frames> Program<F> {
         let site = self.sites.iter().position(|site| site.room.monitor == monitor).unwrap_or(0);
         for job in orders.jobs {
             self.frames.work(number, job);
+        }
+        if orders.paste && pane.is_open() && pane.shown.request_paste() {
+            self.frames.paste(number);
         }
         if orders.moved && pane.is_open() {
             self.place(index, false);

@@ -177,6 +177,12 @@ impl Shown {
         self.ask(state, canvas, |panel, cx| panel.edited(cx));
     }
 
+    pub(crate) fn request_paste(&mut self) -> bool {
+        let Some(field) = self.writes_in() else { return false };
+        self.pasting.push_back(field);
+        true
+    }
+
     pub fn key(&mut self, state: &State, canvas: &mut Canvas, key: Key, mods: Mods) -> Pressed {
         if self.ask(state, canvas, |panel, cx| panel.key(key, mods, cx)) {
             return Pressed::Done;
@@ -227,7 +233,11 @@ impl Shown {
     /// The text of the clipboard, for the field that asked for it.
     pub fn paste(&mut self, state: &State, canvas: &mut Canvas, letters: &str) -> bool {
         let asked = self.pasting.pop_front();
-        asked.is_some() && asked == self.writes_in() && self.letters(state, canvas, letters)
+        if asked.is_none() || asked != self.writes_in() {
+            return false;
+        }
+        self.ask(state, canvas, |panel, cx| panel.pasted(letters, cx));
+        self.letters(state, canvas, letters)
     }
 
     /// The syllable the input method is working on. Empty when it was called off.

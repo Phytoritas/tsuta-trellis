@@ -113,7 +113,7 @@ impl Connections {
                     Face::Field => {
                         c.round(r, BUTTON_RADIUS, d.fill);
                         c.outline(r, BUTTON_RADIUS, 1., d.line);
-                        secret(c, &mut self.secret, r.inset(8., 0.), label, self.show, focus, v);
+                        parts::credential(c, &mut self.secret, r.inset(8., 0.), label, self.show, focus, v);
                     }
                     Face::Eye => {
                         if self.show {
@@ -141,36 +141,4 @@ impl Connections {
             c.outline(r, 7., 1.4, v.desk.accent);
         }
     }
-}
-
-// The field indexes UTF-8 byte boundaries. The dots have different lengths,
-// so use the original character offsets with the painted advances.
-fn secret(c: &mut Canvas, field: &mut TextField, r: Rect, hint: &str, show: bool, focused: bool, v: &View) {
-    let style = parts::body(v.desk.theme.dark);
-    let text = if show { field.text().to_owned() } else { "•".repeat(field.text().chars().count()) };
-    field.area = r;
-    let mut stops = c.stops_of(&text, style);
-    for ((offset, _), (i, ch)) in stops.iter_mut().skip(1).zip(field.text().char_indices()) {
-        *offset = i + ch.len_utf8();
-    }
-    field.stops = stops;
-    field.follow_caret();
-    let left = r.x - field.scroll;
-    c.clipped(r, |c| {
-        if focused {
-            let range = field.selection();
-            let from = field.x_of(range.start);
-            let width = field.x_of(range.end) - from;
-            if width > 0. {
-                c.round(Rect::new(left + from, r.y + 5., width, r.h - 10.), 3., v.desk.band);
-            }
-            c.fill(Rect::new(left + field.caret_x(), r.y + 6., 1.3, r.h - 12.), v.desk.accent);
-        }
-        if text.is_empty() {
-            c.text(hint, r, style, v.desk.ink_faint);
-        } else {
-            let width = c.width(&text, style) + 4.;
-            c.text(&text, Rect { x: left, w: width, ..r }, style, v.desk.ink);
-        }
-    });
 }

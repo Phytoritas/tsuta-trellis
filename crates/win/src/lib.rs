@@ -5,6 +5,7 @@ pub mod aloud;
 pub mod apply;
 pub mod assets;
 pub mod bar;
+pub mod calendars;
 pub mod deeds;
 pub mod demo;
 pub mod drawer;

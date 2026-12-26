@@ -205,7 +205,7 @@ impl Sheet {
         let now = view.state.now;
         self.paint_head(canvas, view, Section::Plans, self.head(2, true), "");
         let shown = plans::coming(view.state, self.frame.rows_below(ROW_HEIGHT).min(5));
-        let next = shown.iter().position(|plan| !plans::is_over(plan, now));
+        let next = shown.iter().position(|plan| !plans::started(plan, now));
         if shown.is_empty() {
             let column = self.frame.glance[2];
             let room = Rect::new(column.x, self.frame.second() + UNDER, column.w, ROW_HEIGHT);
@@ -216,7 +216,7 @@ impl Sheet {
                 continue;
             };
             let row = place.inset(BAND, 0.0);
-            let (is_next, over) = (next == Some(index), plans::is_over(plan, now));
+            let (is_next, over) = (next == Some(index), plans::is_over(plan, view.state));
             if is_next {
                 canvas.round(place.inset(0.0, INSET), 8.0, desk.theme.open);
             } else if index > 0 && next != Some(index - 1) {
@@ -225,7 +225,13 @@ impl Sheet {
             let (ink, soft) = if over { (desk.ink_faint, desk.ink_faint) } else { (desk.ink, desk.ink_soft) };
             pen::digits(canvas, &plans::when(plan, now.date), Rect { w: WHEN - 4.0, ..row }, pen::fact(view), soft);
             let style = if is_next { parts::strong() } else { Style { size: 13.0, ..pen::body(view) } };
-            pen::label(canvas, &plan.title, Rect::new(row.x + WHEN, row.y, row.w - WHEN, row.h), style, ink);
+            let mut title = Rect::new(row.x + WHEN, row.y, row.w - WHEN, row.h);
+            if view.state.calendars.connected() {
+                canvas.circle(Point { x: title.x + 3., y: title.center().y }, 3., view.state.calendars.mark(plan.id, desk));
+                title.x += 12.;
+                title.w -= 12.;
+            }
+            pen::label(canvas, &plan.title, title, style, ink);
         }
     }
 

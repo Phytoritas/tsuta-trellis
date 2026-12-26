@@ -209,6 +209,8 @@ pub struct Orders {
     pub anchor: Option<Rect>,
     pub jobs: Vec<Job>,
     pub keyboard: bool,
+    /// Paste into the active field through the same route as Ctrl+V.
+    pub paste: bool,
 }
 
 /// Comes to [Panel::done] when something from another program is dragged over the window, and when it goes again.
@@ -394,6 +396,9 @@ pub trait Panel {
     fn field(&mut self) -> Option<&mut TextField> {
         None
     }
+
+    /// A paste reached the field that asked for it.
+    fn pasted(&mut self, _text: &str, _cx: &mut Cx) {}
 
     /// The text or the caret of the field changed.
     fn edited(&mut self, cx: &mut Cx) {

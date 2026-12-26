@@ -2,6 +2,7 @@
 //! the state. Nothing in this file waits for a disk, a network or another program.
 
 mod alerts;
+mod calendars;
 mod colours;
 mod personal;
 mod tasks;
@@ -80,6 +81,7 @@ const SERVICES: [Service; 11] = [
 
 /// News of everything that is no service of the shell.
 enum News {
+    Calendar(tsuta_agenda::News),
     Index(tsuta_index::Event),
     Scenery(tsuta_audio::Event),
     Wallpaper(usize, Result<bool, ()>),
@@ -174,6 +176,9 @@ pub struct Engines {
     wall_busy: bool,
     wall_pending: bool,
     colours: colours::Colours,
+    agenda: Option<tsuta_agenda::Agenda>,
+    key_clips: calendars::KeyClips,
+    attending: bool,
     finder: Option<Finder>,
     files: Option<Files>,
     preview: Option<PreviewId>,
@@ -271,6 +276,9 @@ impl Engines {
             wall_busy: false,
             wall_pending: personal::allowed(keeps_room) && wallpaper::pending(home),
             colours,
+            agenda: None,
+            key_clips: calendars::KeyClips::default(),
+            attending: false,
             finder: None,
             files: None,
             preview: None,
@@ -295,6 +303,9 @@ impl Engines {
             startup,
         };
         state.day.recording = state.settings.record_day;
+        if home.join("agenda.dat").is_file() {
+            engines.start_agenda();
+        }
         engines.list_apps(&mut state);
         engines.see_weather(&mut state);
         Ok((engines, state))
@@ -700,6 +711,13 @@ impl Engines {
                 reply.change(What::Network);
             }
             Event::Network(network) => {
+                use tsuta_shell::system::network::Reach;
+                if network.reach == Reach::Internet
+                    && state.network.reach != Reach::Internet
+                    && let Some(agenda) = &self.agenda
+                {
+                    agenda.refresh();
+                }
                 state.network = network;
                 reply.change(What::Network);
             }
@@ -726,7 +744,12 @@ impl Engines {
                 reply.change(What::Load);
             }
             Event::Clipboard(clips) => {
-                state.clips = clips.iter().map(|clip| self.clip(clip)).collect();
+                if self.key_clips.taking {
+                    self.key_clips.waiting = Some(clips);
+                    return;
+                }
+                state.clips =
+                    clips.iter().filter(|clip| self.key_clips.shows(&clip.content)).map(|clip| self.clip(clip)).collect();
                 state.clips.sort_by_key(|clip| !clip.pinned);
                 reply.change(What::Clips);
             }
@@ -895,6 +918,15 @@ impl Engines {
 
     fn other_news(&mut self, state: &mut State, news: News, reply: &mut Reply) {
         match news {
+            News::Calendar(news) => {
+                let had_target = state.settings.calendar.is_some();
+                if state.calendar_news(news, reply) {
+                    self.kept.keep_notes(&state.notes);
+                }
+                if had_target && state.settings.calendar.is_none() {
+                    self.kept.keep_settings(&state.settings);
+                }
+            }
             News::Index(tsuta_index::Event::Answer(answer)) => {
                 state.find.answer = Some(Arc::from(answer));
                 reply.change(What::Find);
@@ -1155,6 +1187,14 @@ impl Engine for Engines {
             reply.say(words::wallpaper_trial());
             return reply;
         }
+        if let Command::Calendar(action) = command {
+            self.calendar_action(action, state, &mut reply);
+            return reply;
+        }
+        if let Some(delivery) = state.delivery(&command, &mut reply) {
+            self.deliver(delivery);
+            return reply;
+        }
         if let Some(what) = state.apply(&command) {
             reply.change(what);
         }
@@ -1292,7 +1332,7 @@ impl Engine for Engines {
             Command::ClearClips => self.shell.clipboard().into_iter().for_each(|clipboard| clipboard.clear()),
 
             Command::AddTodo(_) if !state.is_open(Screen::Sheet) => reply.say(words::noted()),
-            Command::AddPlan { .. } if !state.is_open(Screen::Sheet) => reply.say(words::planned()),
+            Command::AddPlan { .. } if reply.commands.is_empty() && !state.is_open(Screen::Sheet) => reply.say(words::planned()),
 
             Command::City(city) => {
                 self.weather_wanted = city.is_some();
@@ -1546,6 +1586,19 @@ impl Engine for Engines {
         reply
     }
 
+    fn screens(&mut self, state: &State) {
+        if state.is_open(Screen::Calendars) {
+            self.start_agenda();
+        }
+        let near = state.is_open(Screen::Calendars) || state.is_open(Screen::Sheet);
+        if let Some(agenda) = &self.agenda
+            && near != self.attending
+        {
+            self.attending = near;
+            agenda.attend(near);
+        }
+    }
+
     fn attend(&mut self, attention: Attention) {
         self.away = attention == Attention::Away;
         if attention == Attention::Near && self.shell.is_running(Service::Tray) {
@@ -1603,7 +1656,10 @@ impl Engine for Engines {
         self.colours.stay = state.starts == Some(true);
     }
 
-    fn finish(&mut self, _: &State) {
+    fn finish(&mut self, state: &State) {
+        if let Some(notes) = state.unfinished() {
+            self.kept.keep_notes(&notes);
+        }
         self.shell.finish_bars();
         self.kept.finish();
         let colours = self.end_colours();

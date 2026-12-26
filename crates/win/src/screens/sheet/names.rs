@@ -12,7 +12,15 @@ impl Sheet {
         let voice = |id: &String| sounds.voices.iter().find(|voice| voice.id == *id);
         let clip = |id: &u64| state.clips.iter().find(|clip| clip.id == *id);
         let todo = |id: &u64| state.notes.todos.iter().find(|todo| todo.id == *id);
-        let plan = |id: &u64| state.notes.plans.iter().find(|plan| plan.id == *id);
+        let plan = |id: &u64| state.plan(*id);
+        let appointment = |plan: &crate::notes::Plan| {
+            if !state.calendars.connected() {
+                return plan.title.clone();
+            }
+            let owner = state.calendars.label(plan.id);
+            let note = state.calendars.explanation(plan.id).unwrap_or_default();
+            format!("{}  {owner}  {note}", plan.title)
+        };
         let button = |name: &str| Some((name.to_owned(), Role::Button));
         let slider = |name: &str| Some((name.to_owned(), Role::Slider(self.slider_part(spot, view))));
         let remove = |name: &str| Some((format!("{} {name}", either("지우기", "Remove")), Role::Button));
@@ -61,10 +69,12 @@ impl Sheet {
                 button(if *step < 0 { either("지난달", "Previous month") } else { either("다음 달", "Next month") })
             }
             Spot::Day(date) => Some((words::day_long(*date), Role::Entry(Some(*date) == self.picked.or(self.today)))),
+            Spot::Calendars => button(words::calendars()),
+            Spot::Destination => button(&state.destination_label()),
             Spot::Plan(id) => {
                 let plan = plan(id)?;
                 let time = plan.begin.map_or(words::all_day().to_owned(), words::clock);
-                Some((format!("{time} {}", plan.title), Role::Button))
+                Some((format!("{time} {}", appointment(plan)), Role::Button))
             }
             Spot::Branch(index) => {
                 let branch = self.branches.get(*index)?;
@@ -80,7 +90,7 @@ impl Sheet {
                         if memo.title.is_empty() { memo.text.clone() } else { memo.title.clone() }
                     }
                     Section::Notes => todo(key)?.text.clone(),
-                    Section::Plans => plan(key)?.title.clone(),
+                    Section::Plans => appointment(plan(key)?),
                     Section::Sky => {
                         let hour = state.weather.as_ref()?.hours.get(*key as usize)?;
                         format!("{} {}° {}", super::sky::hour_name(*key as usize, hour), hour.degrees, hour.sky.name())

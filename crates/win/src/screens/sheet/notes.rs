@@ -90,28 +90,17 @@ impl Sheet {
     /// Something that was just written is chosen as soon as it is there. It has the largest number.
     pub(super) fn wanted_entry(&mut self, view: &View) -> Option<u64> {
         let before = self.wanted.filter(|_| matches!(self.section, Section::Notes | Section::Plans))?;
-        let notes = &view.state.notes;
-        let ids = notes
-            .todos
-            .iter()
-            .map(|todo| todo.id)
-            .chain(notes.plans.iter().map(|plan| plan.id))
-            .chain(notes.memos.iter().map(|memo| memo.id));
-        let newest = ids.max().filter(|id| *id > before)?;
+        let newest = view.state.notes.last_number();
+        if newest <= before {
+            return None;
+        }
         self.wanted = None;
         Some(newest).filter(|id| self.entries.contains(id))
     }
 
     /// Remembers what is there, so that the next new entry is found.
     pub(super) fn want_new(&mut self, view: &View) {
-        let notes = &view.state.notes;
-        let ids = notes
-            .todos
-            .iter()
-            .map(|todo| todo.id)
-            .chain(notes.plans.iter().map(|plan| plan.id))
-            .chain(notes.memos.iter().map(|memo| memo.id));
-        self.wanted = Some(ids.max().unwrap_or(0));
+        self.wanted = Some(view.state.notes.last_number());
     }
 
     /// Puts the words of the chosen task into their line, unless they are being changed.

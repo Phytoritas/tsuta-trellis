@@ -87,6 +87,8 @@ pub enum Spot {
     Month(i8),
     Day(Date),
     Plan(u64),
+    Calendars,
+    Destination,
 
     /// A row of the first column.
     Branch(usize),

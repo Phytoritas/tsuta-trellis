@@ -36,7 +36,7 @@ pub struct Content {
 enum Subject {
     File(Hit),
     Window(tsuta_shell::WindowId, Face, bool, bool),
-    Plan(Appointment, Vec<crate::notes::Plan>),
+    Plan(Appointment, Vec<(crate::notes::Plan, Option<Color>)>, Option<(String, Color)>),
     Result(Reading, String),
     Action(Row),
 }
@@ -98,7 +98,15 @@ impl Find {
             }
             Some(Row::Plan) => {
                 let Some(plan) = self.answer.as_deref().and_then(rows::appointment) else { return content };
-                Subject::Plan(plan.clone(), state.notes.plans_of(plan.date).cloned().collect())
+                let existing = state
+                    .day_plans(plan.date)
+                    .into_iter()
+                    .map(|p| {
+                        let mark = state.calendars.connected().then(|| state.calendars.mark(p.id, view.desk));
+                        (p, mark)
+                    })
+                    .collect();
+                Subject::Plan(plan.clone(), existing, target(view))
             }
             Some(row @ (Row::Deed(_) | Row::Todo(_) | Row::Words { .. } | Row::Web(_))) => Subject::Action(row.clone()),
             _ => {
@@ -221,6 +229,14 @@ impl Find {
             }
             self.paint_focus(canvas, Spot::Act(act), area, L.button_radius, view);
             self.buttons.push((act, area));
+        }
+        if matches!(self.row(), Some(Row::Plan))
+            && let Some((name, mark)) = target(view)
+            && side.right() - x >= 50.
+        {
+            let room = Rect::new(x + 15., side.bottom() - L.button, side.right() - x - 15., L.button);
+            canvas.circle(Point { x: x + 5., y: room.center().y }, 3.3, mark);
+            canvas.text(&name, room, parts::small(desk.theme.dark), desk.ink_soft);
         }
     }
 
@@ -502,17 +518,32 @@ fn paint_result(canvas: &mut Canvas, area: Rect, question: &str, result: &str, w
     canvas.text(result, place, style(size).keeping(Keep::Ends), desk.ink);
 }
 
+fn target(view: &View) -> Option<(String, Color)> {
+    let state = view.state;
+    if !state.calendars.connected() {
+        return None;
+    }
+    let mark = state.destination().map_or(view.desk.ink_faint, |(_, c)| crate::calendars::colour(view.desk, c.colour));
+    Some((state.destination_label(), mark))
+}
+
+// Use the exact end for collisions. Two five-minute appointments may be back to back.
+fn span(begin: u16, length: u16) -> (f32, f32) {
+    let start = f32::from(begin);
+    (start / 60., (start + f32::from(length.max(1))) / 60.)
+}
+
 /// The day of an appointment with what is in it already.
 fn paint_day(canvas: &mut Canvas, area: Rect, plan: &Appointment, view: &View) {
     let desk = view.desk;
-    let span = |begin: u16, length: u16| (f32::from(begin) / 60.0, f32::from(begin) / 60.0 + f32::from(length.max(20)) / 60.0);
     let new = plan.begin.map(|begin| span(begin, plan.length));
     let touches = |(from, to): (f32, f32)| new.is_some_and(|new| from < new.1 && to > new.0);
     let (mut others, mut whole) = (Vec::new(), Vec::new());
-    for known in view.state.notes.plans_of(plan.date) {
+    let existing = view.state.day_plans(plan.date);
+    for known in &existing {
         match known.begin {
-            Some(begin) => others.push((span(begin, known.length), &known.title[..])),
-            None => whole.push(&known.title[..]),
+            Some(begin) => others.push((span(begin, known.length), known)),
+            None => whole.push(known),
         }
     }
     let busy = others.iter().any(|(span, _)| touches(*span));
@@ -529,12 +560,22 @@ fn paint_day(canvas: &mut Canvas, area: Rect, plan: &Appointment, view: &View) {
     let weekday = if words::is_korean() { format!("{weekday}요일") } else { weekday.to_owned() };
     canvas.text(&weekday, column(below, line), small, desk.ink);
     let mut y = below + letters * 1.68;
-    for title in whole.into_iter().take(3) {
-        canvas.text(title, column(y, line), Style { size: 12.0, ..parts::strong() }, desk.ink_soft);
+    for known in whole.into_iter().take(3) {
+        let mut place = column(y, line);
+        if view.state.calendars.connected() {
+            canvas.circle(
+                tsuta_ui::geometry::Point { x: place.x + 3., y: place.center().y },
+                3.,
+                view.state.calendars.mark(known.id, desk),
+            );
+            place.x += 11.;
+            place.w -= 11.;
+        }
+        canvas.text(&known.title, place, Style { size: 12.0, ..parts::strong() }, desk.ink_soft);
         y += letters * 1.26;
     }
     if busy {
-        let words = either("겹치는 일정이 있어요", "Overlaps with another plan");
+        let words = either("시간이 겹쳐요", "Overlaps with another plan");
         canvas.paragraph(words, column(y, 3.0 * line), Style { size: 12.0, ..parts::strong() }, desk.warm);
     }
 
@@ -563,16 +604,31 @@ fn paint_day(canvas: &mut Canvas, area: Rect, plan: &Appointment, view: &View) {
         }
         let (left, room) = (hours.x + L.hour_left, hours.w - L.hour_left);
         let middle = left + room / 2.0;
-        for (index, (time, title)) in others.iter().enumerate() {
+        for (index, (time, known)) in others.iter().enumerate() {
+            if time.1 <= begin || place(time.0) >= hours.bottom() {
+                continue;
+            }
             // Plans at the same time stand side by side.
-            let meets = |other: &((f32, f32), &str)| other.0.0 < time.1 && other.0.1 > time.0;
+            let meets = |other: &((f32, f32), &crate::notes::Plan)| other.0.0 < time.1 && other.0.1 > time.0;
             let before = others[..index].iter().filter(|other| meets(other)).count() as f32;
             let all = others.iter().filter(|other| meets(other)).count().max(1) as f32;
             let room = if touches(*time) { room / 2.0 - 2.0 } else { room };
-            let width = room / all;
-            let tall = (time.1 - time.0) * L.hour - 4.0;
-            let block = Rect::new(left + before * width, place(time.0) + 2.0, width - if all > 1.0 { 4.0 } else { 0.0 }, tall);
-            paint_plan(canvas, block, title, "", false, view);
+            let column = room / all;
+            let tall = ((time.1 - time.0) * L.hour - 4.).max(3.);
+            let width = if all > 1. { (column - 4.).max(1.) } else { column };
+            let block = Rect::new(left + before * column, place(time.0) + 2., width, tall).overlap(hours);
+            if block.is_empty() {
+                continue;
+            }
+            paint_plan(canvas, block, &known.title, "", false, view);
+            if view.state.calendars.connected() && block.w >= 12. {
+                let bar = if block.h < 10. {
+                    Rect { w: block.w.min(18.), ..block }
+                } else {
+                    Rect::new(block.x + 3., block.y + 3., 3., block.h - 6.)
+                };
+                canvas.round(bar, 1.5, view.state.calendars.mark(known.id, desk));
+            }
         }
         if let (Some(time), Some(start)) = (new, plan.begin) {
             let left = if busy { middle + 2.0 } else { left };
@@ -588,7 +644,9 @@ fn paint_plan(canvas: &mut Canvas, area: Rect, title: &str, time: &str, new: boo
     canvas.round(area, 6.0, if new { desk.theme.open } else { desk.fill_strong });
     let line = |y: f32, h: f32| Rect::new(area.x + 10.0, area.y + y, area.w - 15.0, h);
     if !new {
-        canvas.text(title, line(0.0, area.h.min(26.0)), parts::fact(desk.theme.dark), desk.ink);
+        if area.h >= 14. && area.w > 18. {
+            canvas.text(title, line(0., area.h.min(26.)), parts::fact(desk.theme.dark), desk.ink);
+        }
         return;
     }
     let both = area.h >= 34.0 && !time.is_empty();
@@ -622,6 +680,13 @@ fn from_to(begin: u16, length: u16, short: bool) -> String {
 mod tests {
     use super::*;
     use trellis_words::Language;
+
+    #[test]
+    fn the_end_of_one_five_minute_slot_is_the_start_of_the_next() {
+        for start in (0..1440).step_by(5) {
+            assert_eq!(span(start, 5).1, span(start + 5, 5).0);
+        }
+    }
 
     #[test]
     fn times_name_the_half_of_the_day_once() {

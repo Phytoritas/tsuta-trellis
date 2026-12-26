@@ -80,6 +80,11 @@ impl Sheet {
             Spot::Entry(key) => self.choose(*key, cx),
             Spot::Seek | Spot::Volume | Spot::Voice(_) | Spot::SceneryVolume | Spot::Sound(_) => {}
 
+            Spot::Calendars => cx.send(Command::Open(Screen::Calendars, Part::Usual)),
+            Spot::Destination => {
+                cx.orders.from(area);
+                cx.send(Command::Menu(super::plans::destinations(state)));
+            }
             Spot::Gear => {
                 cx.orders.from(area);
                 cx.send(Command::Menu(crate::bar::own_menu(state)));
@@ -179,7 +184,7 @@ impl Sheet {
             (Section::Plans, Deed::Edit, Some(id)) => self.change_plan(id, cx),
             (Section::Plans, Deed::Save, Some(id)) => self.keep_plan(id, cx),
             (Section::Plans, Deed::Cancel, _) => self.go_to_choice(cx),
-            (Section::Plans, Deed::Remove, Some(id)) => cx.send(Command::RemovePlan(id)),
+            (Section::Plans, Deed::Remove, Some(id)) if state.calendars.editable(id) => cx.send(Command::RemovePlan(id)),
 
             (Section::Sky, Deed::Again, _) => {
                 cx.send(Command::City(state.settings.city.clone()));

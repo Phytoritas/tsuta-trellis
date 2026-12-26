@@ -1,6 +1,7 @@
 //! The table of all panels. A new screen gets a line in [Screen], one in [Screen::panel] and a file here.
 
 pub mod alerts;
+mod calendars;
 pub mod drawer;
 mod edge;
 pub mod find;
@@ -34,6 +35,7 @@ pub enum Screen {
     Drawer,
     Alerts,
     Connections,
+    Calendars,
     Switcher,
     Moments,
     Handle,
@@ -52,7 +54,7 @@ pub enum Screen {
 }
 
 impl Screen {
-    pub const ALL: [Screen; 19] = [
+    pub const ALL: [Screen; 20] = [
         Screen::Sheet,
         Screen::Sound,
         Screen::Tidy,
@@ -61,6 +63,7 @@ impl Screen {
         Screen::Drawer,
         Screen::Alerts,
         Screen::Connections,
+        Screen::Calendars,
         Screen::Switcher,
         Screen::Moments,
         Screen::Handle,
@@ -83,6 +86,7 @@ impl Screen {
             Screen::Drawer => Box::new(drawer::Drawer::default()),
             Screen::Alerts => Box::new(alerts::Alerts::default()),
             Screen::Connections => Box::new(links::Connections::default()),
+            Screen::Calendars => Box::new(calendars::Pane::default()),
             Screen::Switcher => Box::new(switcher::Switcher::default()),
             Screen::Moments => Box::new(moments::Moments::default()),
             Screen::Handle => Box::new(edge::Handle),
@@ -109,6 +113,7 @@ impl Screen {
             Screen::Drawer => "drawer",
             Screen::Alerts => "alerts",
             Screen::Connections => "connections",
+            Screen::Calendars => "calendars",
             Screen::Switcher => "switcher",
             Screen::Moments => "moments",
             Screen::Handle => "handle",
