@@ -6,6 +6,7 @@ mod apps;
 mod calendars;
 mod colours;
 mod folders;
+mod links;
 mod personal;
 mod tasks;
 mod wallpaper;
@@ -720,6 +721,7 @@ impl Engines {
                 reply.change(What::Sounds);
             }
             Event::Links(links) => {
+                self.link_result(state, &links, reply);
                 state.links = *links;
                 reply.change(What::Network);
             }
@@ -1477,7 +1479,7 @@ impl Engine for Engines {
             Command::BluetoothSettings => self.open_address(w!("ms-settings:bluetooth")),
             Command::LocationSettings => self.open_address(w!("ms-settings:privacy-location")),
             Command::WindowsSettings => self.open_address(w!("ms-settings:")),
-            Command::Link(wish) => self.shell.link(wish),
+            Command::Link(wish) => self.link(state, wish, &mut reply),
             Command::NetworkSettings => self.open_address(w!("ms-settings:network")),
             Command::SoundSettings => self.open_address(w!("ms-settings:sound")),
             Command::WatchLoad(on) => {

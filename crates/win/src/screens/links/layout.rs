@@ -9,6 +9,15 @@ pub(super) const FOOT: f32 = 42.;
 pub(super) enum Act {
     Close,
     Settings,
+    Page(Page),
+    Hotspot,
+    Password,
+    Airplane,
+    Profiles,
+    List(bool),
+    Vpn(VpnId),
+    Brightness(Option<DisplayId>),
+    Monitors,
     Location,
     Wifi,
     Bluetooth,
@@ -27,7 +36,12 @@ pub(super) enum Act {
 }
 pub(super) enum Face {
     Action(Icon),
-    Switch(bool),
+    Quick(Icon, bool),
+    Tab(bool),
+    Brightness(Option<DisplayId>, u8),
+    Monitors(bool),
+    Password,
+    Vpn(bool, &'static str),
     Row(Icon, String, Option<u8>, bool, bool),
     Note(bool),
     Button(bool),
@@ -52,7 +66,26 @@ impl Control {
                 }
                 Role::Entry(*open)
             }
-            Face::Switch(on) | Face::Tick(on) => Role::Switch(*on),
+            Face::Quick(Icon::Vpn, on) => {
+                if *on {
+                    name.push_str(either(" 연결됨", " connected"));
+                }
+                Role::Button
+            }
+            Face::Tab(chosen) => {
+                if *chosen {
+                    name.push_str(either(" 선택됨", " selected"));
+                }
+                Role::Button
+            }
+            Face::Quick(_, on) | Face::Tick(on) => Role::Switch(*on),
+            Face::Vpn(on, status) => {
+                name.push_str(&format!("  {status}"));
+                Role::Switch(*on)
+            }
+            Face::Monitors(open) => Role::Entry(*open),
+            Face::Brightness(_, value) => Role::Slider(f32::from(*value) / 100.),
+            Face::Password => Role::Text,
             Face::Note(_) => Role::Text,
             Face::Field => Role::Field(String::new()),
             _ => Role::Button,
@@ -65,10 +98,13 @@ pub(super) struct Layout {
     pub items: Vec<Control>,
     pub y: f32,
     pub width: f32,
-    pub bluetooth: f32,
 }
-fn error(reason: Problem) -> String {
+pub(super) fn error(reason: Problem) -> String {
     match reason {
+        Problem::Brightness => either("화면 밝기를 바꿀 수 없어요", "Couldn’t change brightness"),
+        Problem::Hotspot => either("모바일 핫스팟을 확인해 주세요", "Check the mobile hotspot"),
+        Problem::Vpn => either("VPN 연결을 확인해 주세요", "Check the VPN connection"),
+        Problem::VpnSignIn => either("Windows 설정에서 로그인해 주세요", "Sign in through Windows Settings"),
         Problem::Denied => either("Windows에서 권한을 허용해 주세요", "Check permissions in Windows"),
         Problem::Password => either("암호를 확인해 주세요", "Check the password"),
         Problem::TimedOut => either("응답이 없어요. 다시 시도해 주세요", "No response. Please try again"),
@@ -106,18 +142,18 @@ fn network_info(n: &Network) -> String {
     notes.join("  ·  ")
 }
 impl Layout {
-    fn add(&mut self, a: Option<Act>, label: impl Into<String>, face: Face, rect: Rect) {
+    pub(super) fn add(&mut self, a: Option<Act>, label: impl Into<String>, face: Face, rect: Rect) {
         self.items.push(Control { a, label: label.into(), face, rect });
     }
-    fn line(&mut self, a: Act, label: &str, face: Face, h: f32) {
+    pub(super) fn line(&mut self, a: Act, label: &str, face: Face, h: f32) {
         self.add(Some(a), label, face, Rect::new(8., self.y, self.width - 16., h));
         self.y += h;
     }
-    fn note(&mut self, text: impl Into<String>, alert: bool) {
+    pub(super) fn note(&mut self, text: impl Into<String>, alert: bool) {
         self.add(None, text, Face::Note(alert), Rect::new(16., self.y, self.width - 32., 26.));
         self.y += 26.;
     }
-    fn problem(&mut self, state: &Links, t: &Target) {
+    pub(super) fn problem(&mut self, state: &Links, t: &Target) {
         if let Some((target, e)) = &state.problem
             && target == t
         {
@@ -260,18 +296,28 @@ impl Layout {
             self.buttons(Some(Self::forget(p)), main);
         }
     }
-    pub fn new(panel: &Connections, state: &State, width: f32) -> Self {
+    pub fn new(panel: &Connections, state: &State, width: f32, canvas: &mut Canvas) -> Self {
         let mut l = Layout { width, ..Default::default() };
         let s = &state.links;
         let cable = state.network.way == Way::Cable && state.network.reach != Reach::Nothing;
-        if let Some(on) = s.wifi {
-            l.line(Act::Wifi, "Wi-Fi", Face::Switch(on), 40.);
-        }
+        l.quick(panel, s, canvas);
         if cable {
             l.note(either("유선 네트워크에 연결돼 있어요", "Connected by Ethernet"), false);
         }
         l.problem(s, &Target::Wifi);
-        if s.wifi == Some(true) {
+        l.problem(s, &Target::Bluetooth);
+        let both = s.wifi == Some(true) && s.bluetooth == Some(true);
+        if both {
+            let width = (width - 28.) / 2.;
+            for (bt, title) in
+                [(false, either("무선 네트워크", "Wi-Fi networks")), (true, either("Bluetooth 기기", "Bluetooth devices"))]
+            {
+                let x = if bt { 16. + width } else { 12. };
+                l.add(Some(Act::List(bt)), title, Face::Tab(panel.bluetooth == bt), Rect::new(x, l.y, width, 32.));
+            }
+            l.y += 39.;
+        }
+        if s.wifi == Some(true) && (!both || !panel.bluetooth) {
             if s.location {
                 l.note(either("Wi-Fi 목록을 보려면 위치 권한이 필요해요", "Allow location access to see Wi-Fi networks"), false);
                 l.buttons(None, Some((Act::Location, either("위치 설정", "Location settings"))));
@@ -283,33 +329,32 @@ impl Layout {
             }
             l.y += 6.;
         }
-        l.bluetooth = l.y;
-        if let Some(on) = s.bluetooth {
-            l.line(Act::Bluetooth, "Bluetooth", Face::Switch(on), 40.);
-            l.problem(s, &Target::Bluetooth);
-            if on {
-                for d in &s.paired {
-                    l.device(panel, s, d, false);
-                }
-                let (icon, label) = if s.discovering {
-                    (Icon::Close, either("검색 중지", "Stop searching"))
-                } else {
-                    (Icon::Plus, either("새 기기 찾기", "Find new devices"))
-                };
-                l.line(Act::Discover, label, Face::Action(icon), 38.);
-                if s.discovering {
-                    if s.nearby.is_empty() {
-                        l.note(either("페어링할 기기를 찾고 있어요", "Looking for devices to pair…"), false);
-                    }
-                    for d in &s.nearby {
-                        l.device(panel, s, d, true);
-                    }
-                }
-                l.y += 4.;
+        if s.bluetooth == Some(true) && (!both || panel.bluetooth) {
+            for d in &s.paired {
+                l.device(panel, s, d, false);
             }
+            let (icon, label) = if s.discovering {
+                (Icon::Close, either("검색 중지", "Stop searching"))
+            } else {
+                (Icon::Plus, either("새 기기 찾기", "Find new devices"))
+            };
+            l.line(Act::Discover, label, Face::Action(icon), 38.);
+            if s.discovering {
+                if s.nearby.is_empty() {
+                    l.note(either("페어링할 기기를 찾고 있어요", "Looking for devices to pair…"), false);
+                }
+                for d in &s.nearby {
+                    l.device(panel, s, d, true);
+                }
+            }
+            l.y += 4.;
         }
-        if s.bluetooth.is_none() && s.wifi.is_none() && !cable {
+        if s.bluetooth.is_none() && s.wifi.is_none() && s.hotspot.is_none() && s.vpns.is_empty() && !cable {
+            if s.brightness.is_empty() && s.airplane.is_none() {
+                l.y = 8.;
+            }
             l.note(either("사용할 수 있는 연결이 없어요", "No connections available"), false);
+            l.y += 8.;
         }
         l
     }

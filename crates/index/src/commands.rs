@@ -29,7 +29,7 @@ struct Known {
 
 /// The commands of the program.
 #[derive(Default)]
-pub struct Commands(Vec<Known>);
+pub struct Commands(Vec<Known>, Vec<(CommandId, &'static [&'static str])>);
 
 /// Endings that belong to the sentence and not to the name.
 const ENDINGS: [&str; 8] = ["으로", "로", "을", "를", "에", "은", "는", "도"];
@@ -39,6 +39,32 @@ fn letters(keys: &[u8]) -> usize {
 }
 
 impl Commands {
+    /// A name and an exact percentage. Reserve 101 consecutive IDs starting at zero_percent.
+    pub fn add_percent(&mut self, zero_percent: CommandId, names: &'static [&'static str]) {
+        self.1.push((zero_percent, names));
+    }
+
+    fn percent(&self, line: &str) -> Option<Called> {
+        let line = line.trim();
+        let (prefix, number) = line.rsplit_once(char::is_whitespace)?;
+        let digits = number.strip_suffix('%').unwrap_or(number);
+        if !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let value = digits.parse::<u32>().ok().filter(|n| *n <= 100)?;
+        self.1.iter().find_map(|(base, names)| {
+            let name = names
+                .iter()
+                .position(|s| s.eq_ignore_ascii_case(prefix.trim_end()))?;
+            Some(Called {
+                id: base.checked_add(value)?,
+                name,
+                points: 1100,
+                sure: true,
+            })
+        })
+    }
+
     /// Names say what happens, like "어두운 테마로 바꾸기" and "Switch to the dark theme".
     pub fn add(&mut self, id: CommandId, names: &[&str]) {
         for (name, text) in names.iter().enumerate() {
@@ -58,6 +84,9 @@ impl Commands {
 
     /// Commands that hold every word of the line, best first and each only once.
     pub(crate) fn find(&self, line: &str) -> Vec<Called> {
+        if let Some(exact) = self.percent(line) {
+            return vec![exact];
+        }
         // Each word as it is, and without its ending.
         let words: Vec<Vec<(Word, usize)>> = line
             .split_whitespace()

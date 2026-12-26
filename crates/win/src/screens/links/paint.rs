@@ -1,6 +1,9 @@
 use super::*;
 use layout::Face;
-use tsuta_ui::{canvas::Align, desk::BUTTON_RADIUS};
+use tsuta_ui::{
+    canvas::{Align, Keep},
+    desk::BUTTON_RADIUS,
+};
 
 impl Connections {
     pub(super) fn draw(&mut self, c: &mut Canvas, v: &View) {
@@ -9,14 +12,19 @@ impl Connections {
         let d = v.desk;
         let dark = d.theme.dark;
         let head = Rect::new(p.x + 16., p.y, p.w - 32., HEAD);
-        c.text(either("연결", "Connections"), head, parts::bold(16.), d.ink);
+        c.text(either("빠른 설정", "Quick settings"), head, parts::bold(16.), d.ink);
         let close = self.close_button();
         self.touch(c, v, &Act::Close, close);
         parts::sign(c, Icon::Close, close.centered(14., 14.), d.ink_soft);
-        let footer = self.settings();
-        self.touch(c, v, &Act::Settings, footer);
-        parts::sign(c, Icon::Gear, Rect::new(footer.x + 13., footer.center().y - 9., 18., 18.), d.ink_soft);
-        c.text(either("Windows 설정", "Windows Settings"), footer.inset(46., 0.), parts::strong(), d.ink_soft);
+        for (act, sign, label, area) in self.foot() {
+            self.touch(c, v, &act, area);
+            if act == Act::Settings {
+                parts::sign(c, sign, area.centered(17., 17.), d.ink_soft);
+            } else {
+                parts::sign(c, sign, Rect::new(area.x + 8., area.center().y - 8., 16., 16.), d.ink_soft);
+                c.text(label, Rect { x: area.x + 30., w: area.w - 32., ..area }, parts::fact(dark), d.ink_soft);
+            }
+        }
         let body = self.body();
         for y in [body.y - 1., body.bottom()] {
             c.fill(Rect::new(head.x, y, head.w, 1.), d.line);
@@ -38,13 +46,62 @@ impl Connections {
                 let sign = |c: &mut Canvas, i| parts::sign(c, i, icon.centered(17., 17.), d.ink);
                 let box_area = r.inset(0., 1.);
                 match &item.face {
-                    Face::Switch(on) => {
-                        if item.a == Some(Act::Bluetooth) && item.rect.y > 0. {
-                            c.fill(Rect::new(inner.x, r.y, inner.w, 1.), d.line);
+                    Face::Quick(i, on) => {
+                        let disk = Rect::new(r.center().x - 20., r.y + 2., 40., 40.);
+                        c.round(disk, 20., if *on { d.chosen } else { d.fill });
+                        if !on {
+                            c.outline(disk, 20., 0.9, d.line);
                         }
+                        parts::touch(c, disk, 20., hover, down, v);
+                        parts::sign(c, *i, disk.centered(20., 20.), if *on { d.chosen_ink } else { d.ink_soft });
+                        let caption = Rect::new(r.x, r.y + 44., r.w, 20.);
+                        c.text(label, caption, parts::small(dark).aligned(Align::Center), d.ink);
+                        if *i == Icon::Vpn {
+                            let arrow = if self.profiles { Icon::Up } else { Icon::Down };
+                            parts::sign(c, arrow, caption.centered(10., 10.).moved(19., 0.), d.ink_soft);
+                        }
+                    }
+                    Face::Monitors(open) => {
                         parts::touch(c, box_area, 8., hover, down, v);
-                        c.text(label, inner, parts::bold(14.5), d.ink);
-                        c.switch(right, u8::from(*on) as f32, d);
+                        parts::sign(c, if *open { Icon::Up } else { Icon::Down }, r.centered(15., 15.), d.ink_soft);
+                    }
+                    Face::Tab(selected) => {
+                        c.round(r, BUTTON_RADIUS, if *selected { d.band } else { d.fill });
+                        parts::touch(c, r, BUTTON_RADIUS, hover, down, v);
+                        c.text(label, r, parts::bold(12.5).aligned(Align::Center), if *selected { d.accent } else { d.ink_soft });
+                    }
+                    Face::Brightness(id, value) => {
+                        if let Some(id) = id {
+                            let map = Rect::new(inner.x, r.center().y - 9., 52., 18.);
+                            crate::screens::switcher::monitors(c, &v.state.tidying.monitors, id.handle, map, d.accent);
+                        } else {
+                            parts::sign(c, Icon::Sun, icon.centered(20., 20.), d.ink);
+                        }
+                        c.slider(quick::track(r, *id), f32::from(*value) / 100., d);
+                        c.text(&format!("{value}%"), inner, parts::bold(12.5).aligned(Align::Right), d.ink);
+                    }
+                    Face::Vpn(connected, status) => {
+                        parts::touch(c, box_area, 8., hover, down, v);
+                        sign(c, Icon::Vpn);
+                        c.text(
+                            label,
+                            Rect::new(icon.right() + 8., r.y, inner.w - 138., r.h),
+                            parts::strong().keeping(Keep::Ends),
+                            d.ink,
+                        );
+                        c.text(
+                            status,
+                            inner,
+                            parts::fact(dark).aligned(Align::Right),
+                            if *connected { d.accent } else { d.ink_soft },
+                        );
+                    }
+                    Face::Password => {
+                        if self.reveal_for.is_some()
+                            && let Some(key) = v.state.links.hotspot.as_ref().and_then(|spot| spot.password.as_deref())
+                        {
+                            c.paragraph(key, r, parts::text(13.5).fixed(), d.ink);
+                        }
                     }
                     Face::Action(i) => {
                         parts::touch(c, box_area, 8., hover, down, v);
@@ -60,7 +117,7 @@ impl Connections {
                         sign(c, *i);
                         let line =
                             Rect::new(icon.right() + 10., r.y + 4., inner.w - if battery.is_some() { 105. } else { 64. }, 20.);
-                        c.text(label, line, parts::strong(), d.ink);
+                        c.text(label, line, parts::strong().keeping(Keep::Ends), d.ink);
                         c.text(info, line.moved(0., 18.), parts::small(dark), d.ink_soft);
                         if let Some(n) = battery {
                             c.text(

@@ -192,7 +192,7 @@ impl Shell {
             Service::Windows => self.windows = Some(Windows::start(sink, trouble)?),
             Service::Media => self.media = Some(Media::start(sink, trouble)?),
             Service::Sound => self.sound = Some(Sound::start(sink, trouble)?),
-            Service::Network => self.network = Some(Network::start(sink, trouble)?),
+            Service::Network => self.network = Some(Network::start(sink, trouble, &self.home)?),
             Service::Power => self.power = Some(Power::start(sink, trouble)?),
             Service::Input => self.input = Some(Input::start(sink, trouble)?),
             Service::Clipboard if self.trial.is_some() => {}

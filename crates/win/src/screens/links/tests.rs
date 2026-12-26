@@ -100,8 +100,7 @@ fn monitor_anchor_and_keyboard_navigation_survive_a_short_monitor() {
     assert!(w.names().iter().any(|n| n.name == "Bluetooth"));
     assert!(matches!(w.key(Key::Home), Pressed::Done));
     assert!(w.names().iter().any(|n| n.name == "Wi-Fi"));
-    w.state.links.wifi = None;
-    w.state.links.bluetooth = None;
+    w.state.links = Links::default();
     w.refresh();
     assert!(w.names().iter().all(|n| !matches!(n.role, Role::Switch(_))));
     w.state.links.wifi = Some(true);
@@ -147,4 +146,64 @@ fn discovery_pairing_challenge_and_close_are_scoped_to_the_open_pane() {
     assert!(matches!(w.pane.orders.commands.last(), Some(Command::Link(Wish::Open(false)))));
     w.apply();
     assert!(!w.state.links.discovering);
+}
+
+#[test]
+fn brightness_has_one_master_and_stable_per_screen_keyboard_targets() {
+    let _turn = crate::words::speak(Language::Korean);
+    let mut w = Walk::new(Part::Usual, 850.);
+    let sliders = |w: &Walk| w.names().into_iter().filter(|n| matches!(n.role, Role::Slider(_))).count();
+    assert_eq!(sliders(&w), 1);
+    w.click("화면별 밝기");
+    assert_eq!(sliders(&w), 4);
+    w.click("화면 2");
+    w.apply();
+    assert!(matches!(w.key(Key::End), Pressed::Done));
+    w.apply();
+    assert_eq!(w.state.links.brightness.iter().map(|l| l.percent).collect::<Vec<_>>(), [54, 100, 56]);
+    w.click("화면 밝기");
+    w.apply();
+    w.key(Key::Home);
+    w.apply();
+    assert!(w.state.links.brightness.iter().all(|l| l.percent == 0));
+    w.state.links.brightness.clear();
+    w.refresh();
+    assert_eq!(sliders(&w), 0);
+}
+
+#[test]
+fn vpn_and_hotspot_follow_the_profile_and_password_visibility() {
+    let _turn = crate::words::speak(Language::Korean);
+    let mut w = Walk::new(Part::Usual, 850.);
+    w.click("VPN");
+    w.click("연구실");
+    w.apply();
+    assert!(w.state.links.vpns[0].state == VpnState::Connected);
+    w.click("연구실");
+    w.apply();
+    assert!(w.state.links.vpns[0].state == VpnState::Disconnected);
+    let mut shared = w.state.links.vpns[0].clone();
+    shared.id.all_users = true;
+    w.state.links.vpns.push(shared);
+    w.refresh();
+    w.click("연구실 · 모든 사용자");
+    w.apply();
+    assert!(w.state.links.vpns[0].state == VpnState::Disconnected);
+    assert!(w.state.links.vpns[2].state == VpnState::Connected);
+    w.state.links.vpns.clear();
+    w.refresh();
+    assert!(!w.names().iter().any(|n| n.name.contains("VPN")));
+    w.click("핫스팟");
+    w.apply();
+    assert!(w.state.links.hotspot.as_ref().unwrap().password.is_none());
+    w.click("암호 보기");
+    w.apply();
+    let key = w.state.links.hotspot.as_ref().unwrap().password.as_ref().unwrap();
+    assert!(!w.names().iter().any(|n| n.name.contains(key)));
+    assert!(!format!("{:?}", w.state.links).contains(key));
+    w.click("암호 가리기");
+    w.apply();
+    assert!(w.state.links.hotspot.as_ref().unwrap().password.is_none());
+    w.click("야간 모드");
+    assert!(matches!(w.pane.orders.commands.pop(), Some(Command::Link(Wish::Settings(Page::Night)))));
 }

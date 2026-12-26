@@ -23,7 +23,7 @@ fn icon(canvas: &mut Canvas, view: &View, app: &App, area: Rect) {
 }
 
 /// Side-by-side, stacked, portrait and mixed displays all share one physical coordinate system.
-fn monitors(canvas: &Canvas, screens: &[Monitor], window: isize, area: Rect, ink: Color) {
+pub(in crate::screens) fn monitors(canvas: &Canvas, screens: &[Monitor], window: isize, area: Rect, ink: Color) {
     let Some(first) = screens.first() else { return };
     let whole = screens.iter().fold(first.area, |mut all, m| {
         all.left = all.left.min(m.area.left);
