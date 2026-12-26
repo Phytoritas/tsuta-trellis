@@ -19,6 +19,7 @@
 - Alt+Tab groups the windows by app, with live previews and a small map of the monitors. A quick tap goes back to the app before. While you hold Alt, choose a window with the arrow keys or its number, bring it to this monitor with Shift+Enter or close it with Delete. Alt+` goes through the windows of the app in front. The menu of the leaf turns this off.
 - Turn on **Use this theme in Windows** to give Explorer, Settings and title bars the colors of Tsuta Win. Turn it off to restore your previous colors.
 - The bar is lower and clearer, has round corners and leaves more space between icons.
+- Pinned tray icons stand closer together, so more of them fit on the bar.
 - A click on the bar closes an open pane, as a click anywhere else does.
 
 ### Fixed

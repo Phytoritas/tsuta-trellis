@@ -83,6 +83,9 @@ const NEXT: f32 = 10.0;
 /// Small signs, and from the middle of one to the next.
 const SIGN: f32 = 15.5;
 const PITCH: f32 = 29.0;
+/// The icons of programs stand closer together, since there may be many of them.
+const TRAY: f32 = 16.0;
+const TRAY_PITCH: f32 = 22.0;
 /// Programs. The steps between them shrink before one is left out.
 const APP: f32 = 22.0;
 const APP_TOP: f32 = 6.0;
@@ -212,7 +215,7 @@ impl Bar {
                 let needed = begin + lead + apps.len().min(SEEN).saturating_sub(1) as f32 * APP_PITCH.0;
                 let missing = needed - edge(&right);
                 if missing > 0.0 && !icons.is_empty() {
-                    let keep = icons.len().saturating_sub((missing / PITCH).ceil() as usize);
+                    let keep = icons.len().saturating_sub((missing / TRAY_PITCH).ceil() as usize);
                     right = self.right(canvas, view, less, &icons[..keep]);
                 }
             }
@@ -287,8 +290,11 @@ impl Bar {
         }
         x -= 4.0;
         for icon in icons.iter().rev() {
-            parts.push((Piece::Tray(icon.id.clone()), around(x, 16.0)));
-            x -= PITCH;
+            parts.push((Piece::Tray(icon.id.clone()), around(x, TRAY)));
+            x -= TRAY_PITCH;
+        }
+        if !icons.is_empty() {
+            x -= 2.0;
         }
         // The group before begins a little behind the last sign.
         x += PITCH / 2.0;
@@ -368,6 +374,7 @@ impl Bar {
         let beside = match spot.piece {
             Piece::App(_) | Piece::Start | Piece::Rest => 3.0,
             Piece::Clock | Piece::PlayPause | Piece::Scenery => 0.0,
+            Piece::Tray(_) => (TRAY_PITCH - TRAY) / 2.0,
             Piece::Processor | Piece::Memory | Piece::Graphics => 4.0,
             _ => 6.0,
         };
@@ -787,7 +794,7 @@ impl Bar {
             }
             Piece::Tray(id) => {
                 if let Some(icon) = tray(state, id) {
-                    icon.draw(canvas, body.centered(16.0, 16.0), view);
+                    icon.draw(canvas, body.centered(TRAY, TRAY), view);
                 }
             }
             Piece::Typing => {
