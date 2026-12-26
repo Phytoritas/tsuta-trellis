@@ -256,6 +256,7 @@ pub struct State {
     pub hides_icons: bool,
     pub song: Option<Song>,
     pub sounds: Sounds,
+    pub links: tsuta_shell::system::links::Links,
     pub network: NetworkState,
     pub power: Option<PowerState>,
     pub input: Option<InputState>,
@@ -332,6 +333,7 @@ impl State {
             hides_icons: false,
             song: None,
             sounds: Sounds::default(),
+            links: Default::default(),
             network: NetworkState::default(),
             power: None,
             input: None,
@@ -433,6 +435,7 @@ pub enum What {
 pub enum Part {
     #[default]
     Usual,
+    Bluetooth,
     Weather,
     Music,
     Clips,
@@ -635,6 +638,10 @@ pub enum Command {
     VisitAlerts(bool),
     Alert(tsuta_shell::system::alerts::Wish),
     NetworkSettings,
+    BluetoothSettings,
+    LocationSettings,
+    WindowsSettings,
+    Link(tsuta_shell::system::links::Wish),
     SoundSettings,
 
     Theme(ThemeChoice),

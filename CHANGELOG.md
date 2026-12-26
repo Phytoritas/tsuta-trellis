@@ -4,6 +4,7 @@
 
 - Turn on **Use as wallpaper** to show the selected scene on every monitor. Turn it off to restore your previous wallpaper.
 - Click the bell to read notifications by app, open the app or clear notifications. Screen sharing hides the messages.
+- Click the network or Bluetooth icon on the bar to join Wi-Fi, pair devices and connect headphones.
 
 ## 0.2.0
 

@@ -1,0 +1,434 @@
+//! A single flyout for both connections. Identity is stable across scans and
+//! sorting. A press never transfers to the device that moved under the pointer.
+mod layout;
+mod paint;
+#[cfg(test)]
+mod tests;
+use crate::{
+    panel::*,
+    parts,
+    state::{Command, Part, State, What},
+    words::either,
+};
+use layout::{Act, FOOT, HEAD, Layout};
+use std::time::{Duration, Instant};
+use tsuta_shell::system::links::*;
+use tsuta_ui::{
+    canvas::Canvas,
+    geometry::{Point, Rect},
+    icons::Icon,
+    layers::Motion,
+    motion::Curve,
+    text_field::TextField,
+};
+
+#[derive(Default)]
+pub struct Connections {
+    pane: Rect,
+    layout: Layout,
+    expanded: Option<Target>,
+    focus: Option<Act>,
+    pressed: Option<Act>,
+    hover: Option<Act>,
+    secret: TextField,
+    show: bool,
+    confirm: bool,
+    auto: bool,
+    scroll: f32,
+    follow: bool,
+    jump: bool,
+    begun: bool,
+    timeout: Option<(Target, Instant)>,
+}
+impl Connections {
+    fn body(&self) -> Rect {
+        Rect::new(self.pane.x, self.pane.y + HEAD, self.pane.w, (self.pane.h - HEAD - FOOT).max(0.))
+    }
+    fn close_button(&self) -> Rect {
+        Rect::new(self.pane.right() - 37., self.pane.y + 6., 30., 30.)
+    }
+    fn settings(&self) -> Rect {
+        Rect::new(self.pane.x + 8., self.pane.bottom() - FOOT + 4., self.pane.w - 16., FOOT - 8.)
+    }
+    fn at(&self, r: Rect) -> Rect {
+        r.moved(self.pane.x, self.body().y - self.scroll)
+    }
+    fn hit(&self, at: Point) -> Option<Act> {
+        if self.close_button().contains(at) {
+            return Some(Act::Close);
+        }
+        if self.settings().contains(at) {
+            return Some(Act::Settings);
+        }
+        if !self.body().contains(at) {
+            return None;
+        }
+        self.layout.items.iter().find(|i| self.at(i.rect).contains(at)).and_then(|i| i.a.clone())
+    }
+    fn limit(&self) -> f32 {
+        (self.layout.y - self.body().h).max(0.)
+    }
+    fn reveal(&mut self) {
+        if let Some(focus) = &self.focus
+            && let Some(i) = self.layout.items.iter().find(|i| i.a.as_ref() == Some(focus))
+        {
+            self.scroll = self.scroll.max(i.rect.bottom() - self.body().h).min(i.rect.y);
+        }
+        // An expanded row near the bottom should reveal its controls too.
+        if let Some(t) = &self.expanded
+            && self.focus.as_ref() == Some(&Act::Row(t.clone()))
+            && let Some(index) = self.layout.items.iter().position(|i| i.a == self.focus)
+        {
+            let top = self.layout.items[index].rect.y;
+            let bottom = self.layout.items[index + 1..]
+                .iter()
+                .take_while(|i| !matches!(i.a, Some(Act::Row(_) | Act::Discover | Act::Bluetooth)))
+                .map(|i| i.rect.bottom())
+                .last();
+            if let Some(bottom) = bottom {
+                self.scroll = self.scroll.max(bottom - self.body().h).min(top);
+            }
+        }
+        self.scroll = self.scroll.clamp(0., self.limit());
+    }
+    fn clear(&mut self) {
+        self.expanded = None;
+        self.secret = TextField::default();
+        self.show = false;
+        self.confirm = false;
+        self.auto = false;
+    }
+    fn activate(&mut self, act: Act, cx: &mut Cx) {
+        let s = &cx.view.state.links;
+        let expanded = self.expanded.clone();
+        let net = match &expanded {
+            Some(Target::Network(id)) => s.networks.iter().find(|n| n.id == *id),
+            _ => None,
+        };
+        if act != Act::Forget {
+            self.confirm = false;
+        }
+        if s.waiting.is_some()
+            && !matches!(
+                act,
+                Act::Close | Act::Settings | Act::Accept | Act::Cancel | Act::Show | Act::Field | Act::Row(_) | Act::Discover
+            )
+        {
+            return;
+        }
+        let wish = match act {
+            Act::Close => {
+                cx.orders.close();
+                return;
+            }
+            Act::Settings | Act::Location | Act::System => {
+                cx.send(match act {
+                    Act::Location => Command::LocationSettings,
+                    Act::System => Command::NetworkSettings,
+                    _ => Command::WindowsSettings,
+                });
+                cx.orders.close();
+                return;
+            }
+            Act::Wifi => Some(Wish::Wifi(s.wifi != Some(true))),
+            Act::Bluetooth => Some(Wish::Bluetooth(s.bluetooth != Some(true))),
+            Act::Discover => {
+                self.clear();
+                Some(Wish::Discover(!s.discovering))
+            }
+            Act::Row(target) => {
+                if s.challenge.is_some() {
+                    return;
+                }
+                self.clear();
+                self.focus = Some(Act::Row(target.clone()));
+                if expanded.as_ref() != Some(&target) {
+                    if let Target::Network(id) = &target
+                        && let Some(n) = s.networks.iter().find(|n| n.id == *id)
+                    {
+                        self.auto = n.auto;
+                        if !n.connected && !n.settings && !n.saved && n.secure {
+                            self.focus = Some(Act::Field);
+                        }
+                    }
+                    self.expanded = Some(target);
+                }
+                None
+            }
+            Act::Show => {
+                self.show = !self.show;
+                self.focus = Some(Act::Field);
+                None
+            }
+            Act::Field => {
+                self.focus = Some(Act::Field);
+                None
+            }
+            Act::Auto => {
+                self.auto = !self.auto;
+                net.filter(|n| n.connected).map(|n| Wish::Auto(n.id.clone(), !n.auto))
+            }
+            Act::Forget if !self.confirm => {
+                self.confirm = true;
+                None
+            }
+            Act::Forget => {
+                self.confirm = false;
+                match expanded {
+                    Some(Target::Network(id)) => Some(Wish::Forget(id)),
+                    Some(Target::Device(id)) => Some(Wish::Unpair(id)),
+                    _ => None,
+                }
+            }
+            Act::Connect | Act::Disconnect => match expanded {
+                Some(Target::Network(id)) if act == Act::Connect => Some(Wish::Connect(id, self.auto, self.secret.text().into())),
+                Some(Target::Network(id)) => Some(Wish::Disconnect(id)),
+                Some(Target::Device(id)) => Some(Wish::Audio(id, act == Act::Connect)),
+                _ => None,
+            },
+            Act::Pair | Act::Accept | Act::Cancel => match expanded {
+                Some(Target::Device(id)) if act == Act::Pair => Some(Wish::Pair(id)),
+                Some(Target::Device(id)) => Some(Wish::Respond(id, (act == Act::Accept).then(|| self.secret.text().into()))),
+                _ => None,
+            },
+        };
+        if let Some(wish) = wish {
+            if matches!(wish, Wish::Connect(..) | Wish::Respond(..) | Wish::Forget(_) | Wish::Unpair(_)) {
+                self.secret = TextField::default();
+                self.show = false;
+            }
+            cx.send(Command::Link(wish));
+        }
+        self.follow = true;
+        cx.orders.place_again();
+        cx.orders.repaint();
+    }
+    fn sync(&mut self, cx: &mut Cx) {
+        let s = &cx.state.links;
+        if let Some(target) = &s.waiting {
+            if self.timeout.as_ref().is_none_or(|(t, _)| t != target) {
+                let end = cx.now + Duration::from_secs(60);
+                self.timeout = Some((target.clone(), end));
+                cx.orders.wake_at(end);
+            }
+            if s.challenge.is_some() && self.expanded.as_ref() != Some(target) {
+                self.clear();
+                self.expanded = Some(target.clone());
+                self.follow = true;
+            }
+            if matches!(s.challenge, Some(Challenge::Compare(_) | Challenge::Display(_)))
+                && !self.layout.items.iter().any(|i| i.a == Some(Act::Cancel))
+            {
+                self.focus = Some(Act::Cancel);
+                self.follow = true;
+            }
+            if s.challenge == Some(Challenge::Enter)
+                && self.focus != Some(Act::Field)
+                && !self.layout.items.iter().any(|i| i.a == Some(Act::Field))
+            {
+                self.focus = Some(Act::Field);
+                self.follow = true;
+            }
+        } else {
+            self.timeout = None;
+        }
+        let gone = match &self.expanded {
+            Some(Target::Network(id)) => !s.networks.iter().any(|n| &n.id == id),
+            Some(Target::Device(id)) => s.bluetooth != Some(true) || !s.paired.iter().chain(&s.nearby).any(|d| &d.id == id),
+            _ => false,
+        };
+        if gone {
+            self.clear();
+            self.focus = None;
+        }
+        cx.orders.place_again();
+        cx.orders.repaint();
+    }
+    fn offset(&self, cx: &Cx) -> Point {
+        Point { x: 0., y: if cx.room.at_bottom { 8. } else { -8. } }
+    }
+}
+impl Panel for Connections {
+    fn place(&mut self, room: &Room, state: &State, _: &mut Canvas) -> Rect {
+        let free = room.free();
+        let width = (free.w - 16.).clamp(1., 348.);
+        self.layout = Layout::new(self, state, width);
+        let height = (HEAD + FOOT + self.layout.y).min((free.h - 16.).clamp(1., 660.));
+        let mut p = room.beside_bar(width, height, tsuta_ui::desk::BELOW_BAR);
+        let right = room.anchor.map_or(free.right() - 8., |a| a.right());
+        p.x = (right - width).min(free.right() - width - 8.).max(free.x + 8.);
+        let window = parts::around(p);
+        self.pane = parts::inner(Rect { x: 0., y: 0., ..window });
+        if self.jump {
+            self.scroll = self.layout.bluetooth;
+        }
+        if self.follow {
+            self.reveal();
+            self.follow = false;
+        }
+        self.scroll = self.scroll.clamp(0., self.limit());
+        if self.focus == Some(Act::Field) && !self.layout.items.iter().any(|i| i.a == self.focus) {
+            self.focus = self.expanded.clone().map(Act::Row);
+            self.secret = TextField::default();
+            self.show = false;
+        }
+        window
+    }
+    fn holds(&self, at: Point) -> bool {
+        self.pane.contains(at)
+    }
+    fn backdrop(&self, v: &View) -> Backdrop {
+        parts::pane_backdrop(v)
+    }
+    fn opened(&mut self, cx: &mut Cx) {
+        self.clear();
+        self.scroll = 0.;
+        self.jump = cx.part == Part::Bluetooth;
+        self.focus = self.jump.then_some(Act::Bluetooth);
+        if !self.begun || cx.stage.all.opacity(cx.now) < 0.001 {
+            cx.stage.all.move_to(self.offset(cx), Motion::AT_ONCE);
+            cx.stage.all.fade_to(0., Motion::AT_ONCE);
+        }
+        self.begun = true;
+        let arrive = Motion::new(180, Curve::SETTLE);
+        cx.stage.all.move_to(Point::default(), arrive);
+        cx.stage.all.fade_to(1., arrive);
+        cx.send(Command::Link(Wish::Open(true)));
+        self.sync(cx);
+    }
+    fn closing(&mut self, cx: &mut Cx) -> Duration {
+        self.clear();
+        self.focus = None;
+        self.hover = None;
+        self.pressed = None;
+        self.timeout = None;
+        cx.send(Command::Link(Wish::Open(false)));
+        let leave = Motion::new(130, Curve::LEAVE);
+        cx.stage.all.move_to(self.offset(cx), leave);
+        cx.stage.all.fade_to(0., leave);
+        Duration::from_millis(130)
+    }
+    fn changed(&mut self, what: What, cx: &mut Cx) {
+        if matches!(what, What::Network | What::Language) {
+            self.sync(cx);
+        }
+    }
+    fn woke(&mut self, cx: &mut Cx) {
+        if let Some((t, end)) = &self.timeout {
+            if cx.now >= *end {
+                cx.send(Command::Link(Wish::Timeout(t.clone())));
+                self.timeout = None;
+            } else {
+                cx.orders.wake_at(*end);
+            }
+        }
+    }
+    fn field(&mut self) -> Option<&mut TextField> {
+        (self.focus == Some(Act::Field)).then_some(&mut self.secret)
+    }
+    fn paint(&mut self, c: &mut Canvas, _: Rect, v: &View) {
+        self.draw(c, v);
+    }
+    fn names(&self, _: &View) -> Vec<Named> {
+        let mut names = vec![Named { area: self.close_button(), name: either("닫기", "Close").into(), role: Role::Button }];
+        for item in &self.layout.items {
+            let r = self.at(item.rect).overlap(self.body());
+            if !r.is_empty() {
+                names.push(item.name(r));
+            }
+        }
+        names
+            .push(Named { area: self.settings(), name: either("Windows 설정", "Windows Settings").into(), role: Role::Button });
+        names
+    }
+    fn pointer(&mut self, ptr: Pointer, _: Mods, cx: &mut Cx) {
+        let at = match ptr {
+            Pointer::Down(p, ..) | Pointer::Up(p, _) | Pointer::Move(p) => p,
+            Pointer::Wheel(_, delta) => {
+                self.jump = false;
+                self.scroll = (self.scroll - 46. * delta).clamp(0., self.limit());
+                self.hover = None;
+                self.pressed = None;
+                cx.orders.repaint();
+                return;
+            }
+            Pointer::Leave => {
+                self.hover = None;
+                self.pressed = None;
+                cx.orders.repaint();
+                return;
+            }
+        };
+        let hit = self.hit(at);
+        if hit.is_some() {
+            cx.orders.cursor(if hit == Some(Act::Field) { Cursor::Text } else { Cursor::Hand });
+        }
+        if hit != self.hover {
+            self.hover = hit.clone();
+            cx.orders.repaint();
+        }
+        match ptr {
+            Pointer::Down(_, Button::Left, _) => {
+                self.jump = false;
+                self.pressed = hit.clone();
+                self.focus = hit;
+                cx.orders.repaint();
+            }
+            Pointer::Up(_, Button::Left) => {
+                let was = self.pressed.take();
+                if hit == was
+                    && let Some(a) = hit
+                {
+                    self.activate(a, cx);
+                }
+                cx.orders.repaint();
+            }
+            _ => {}
+        }
+    }
+    fn key(&mut self, key: Key, m: Mods, cx: &mut Cx) -> bool {
+        self.jump = false;
+        if self.focus == Some(Act::Field) {
+            match key {
+                Key::Enter => {
+                    if self.secret.composing().is_some() {
+                        return false;
+                    }
+                    self.activate(if cx.state.links.challenge.is_some() { Act::Accept } else { Act::Connect }, cx);
+                    return true;
+                }
+                Key::Letter('C' | 'X') if m.ctrl => return true,
+                Key::Tab | Key::Up | Key::Down => {}
+                _ => return false,
+            }
+        }
+        let mut order: Vec<_> = self.layout.items.iter().filter_map(|i| i.a.clone()).collect();
+        order.extend([Act::Settings, Act::Close]);
+        let index = order.iter().position(|a| Some(a) == self.focus.as_ref());
+        let last = order.len() - 1;
+        let next = match key {
+            Key::Tab | Key::Down | Key::Up | Key::Left | Key::Right => {
+                if matches!(key, Key::Up | Key::Left) || (key == Key::Tab && m.shift) {
+                    index.filter(|n| *n > 0).map_or(last, |n| n - 1)
+                } else {
+                    index.filter(|n| *n < last).map_or(0, |n| n + 1)
+                }
+            }
+            Key::Home => 0,
+            Key::End => last - 1,
+            Key::PageUp => index.unwrap_or(0).saturating_sub(6),
+            Key::PageDown => (index.unwrap_or(0) + 6).min(last - 1),
+            Key::Enter | Key::Space => {
+                if let Some(n) = index {
+                    self.activate(order[n].clone(), cx);
+                }
+                return true;
+            }
+            _ => return false,
+        };
+        self.focus = Some(order[next].clone());
+        self.reveal();
+        cx.orders.repaint();
+        true
+    }
+}

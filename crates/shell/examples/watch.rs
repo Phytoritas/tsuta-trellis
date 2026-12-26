@@ -113,6 +113,7 @@ fn kind(event: &Event) -> String {
         Event::Media(MediaChange::Progress(_)) => "Media progress",
         Event::Sound(_) => "Sound",
         Event::Network(_) => "Network",
+        Event::Links(_) => "Connections",
         Event::Power(_) => "Power",
         Event::Input(_) => "Input",
         Event::Load(_) => "Load",

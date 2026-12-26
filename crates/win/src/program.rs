@@ -455,6 +455,10 @@ impl<F: Frames> Program<F> {
     }
 
     fn drop_pane(&mut self, mut pane: Pane<F::Frame>) {
+        if pane.is_open() && pane.shown.screen == Some(Screen::Connections) {
+            // Removing a monitor bypasses the usual closing animation.
+            self.queue.push_back((Command::Link(tsuta_shell::system::links::Wish::Open(false)), None));
+        }
         self.frames.hide(&mut pane.frame);
         self.warm = Cooldown::new(SHARED_RESTS);
         self.warm.rest(layers::now());
@@ -562,7 +566,16 @@ impl<F: Frames> Program<F> {
         match command {
             Command::Open(screen, part) => self.open(screen, part, origin),
             Command::Toggle(screen, part) => {
-                let shown = self.screen(screen).filter(|pane| pane.is_open()).map(|pane| pane.shown.part);
+                let shown = self
+                    .screen(screen)
+                    .filter(|pane| pane.is_open())
+                    .filter(|pane| {
+                        screen != Screen::Connections
+                            || origin
+                                .and_then(|o| self.sites.get(o.site))
+                                .is_none_or(|site| site.room.monitor == pane.shown.room.monitor)
+                    })
+                    .map(|pane| pane.shown.part);
                 if shown == Some(part) { self.close(screen) } else { self.open(screen, part, origin) }
             }
             Command::Close(screen) => self.close(screen),
@@ -726,6 +739,9 @@ impl<F: Frames> Program<F> {
         self.canvas = assets::canvas(device)?;
         self.trouble = false;
         // Layers cannot change their device, so the windows are made again. Open screens close.
+        if self.state.is_open(Screen::Connections) {
+            self.queue.push_back((Command::Link(tsuta_shell::system::links::Wish::Open(false)), None));
+        }
         self.panes.clear();
         let sites = std::mem::take(&mut self.sites);
         self.set_sites(sites);

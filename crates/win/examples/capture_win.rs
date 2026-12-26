@@ -171,6 +171,7 @@ fn part_of(name: &str) -> Part {
         "calendar" => Part::Calendar,
         "desks" => Part::Desks,
         "day" => Part::Day,
+        "bluetooth" => Part::Bluetooth,
         _ => Part::Usual,
     }
 }
