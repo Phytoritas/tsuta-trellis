@@ -108,7 +108,9 @@ impl Find {
                     .collect();
                 Subject::Plan(plan.clone(), existing, target(view))
             }
-            Some(row @ (Row::Deed(_) | Row::Todo(_) | Row::Words { .. } | Row::Web(_))) => Subject::Action(row.clone()),
+            Some(row @ (Row::Deed(_) | Row::End(_) | Row::Todo(_) | Row::Words { .. } | Row::Web(_))) => {
+                Subject::Action(row.clone())
+            }
             _ => {
                 let Some(reading) = self.answer.as_deref().map(rows::meant) else { return content };
                 Subject::Result(reading.clone(), self.answered.clone())
@@ -161,7 +163,19 @@ impl Find {
         match (self.row(), reading) {
             (Some(Row::Hit(_)), _) => self.paint_hit(canvas, side, dirty, view),
             (Some(Row::Window { app, id }), _) => self.paint_window(canvas, side, app, *id, view),
-            (Some(Row::Deed(id)), _) => paint_deed(canvas, side, *id, view),
+            (Some(Row::End(program)), _) => {
+                let about = self.review.about().unwrap_or_else(|| program.count());
+                paint_large(canvas, side, Icon::Close, &program.title(), &about, view);
+            }
+            (Some(Row::Deed(id)), _) => {
+                if let Some(about) = self.review.about()
+                    && let Some(deed) = deeds::deed(*id)
+                {
+                    paint_large(canvas, side, deed.icon, deed.name(), &about, view);
+                } else {
+                    paint_deed(canvas, side, *id, view);
+                }
+            }
             (Some(Row::Plan), Some(Reading::When(plan))) => paint_day(canvas, above, plan, view),
             (Some(Row::Todo(text)), _) => paint_note(canvas, above, text, view),
             (Some(Row::Words { name, icon, .. }), _) => paint_large(canvas, side, *icon, name, "", view),

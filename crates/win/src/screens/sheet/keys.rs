@@ -328,8 +328,15 @@ impl Sheet {
     /// The rows of the rail open while the keys go over them.
     fn step_rail(&mut self, step: i64, cx: &mut Cx) {
         let rows = Section::ALL.len() as i64;
-        let here = if self.focus == Some(Spot::Gear) { rows } else { self.section.index() as i64 };
-        let to = (here + step).clamp(0, rows);
+        let here = match self.focus {
+            Some(Spot::Power) => rows + 1,
+            Some(Spot::Gear) => rows,
+            _ => self.section.index() as i64,
+        };
+        let to = (here + step).clamp(0, rows + 1);
+        if to == rows + 1 {
+            return self.go_to(Spot::Power, cx);
+        }
         if to == rows {
             return self.go_to(Spot::Gear, cx);
         }

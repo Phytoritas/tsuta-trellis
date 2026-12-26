@@ -21,7 +21,7 @@ const NOTIFICATIONS: u32 = WM_OWN + 5;
 const QUICK_SETTINGS: u32 = WM_OWN + 6;
 const UNUSED: VIRTUAL_KEY = VIRTUAL_KEY(0xe8);
 /// Marks our own input. Keyboard tools, remote sessions and the screen keyboard send keys as well, and those count.
-const OWN: usize = 0x7473_7574;
+pub(crate) const OWN: usize = 0x7473_7574;
 const ACTIVATE: i32 = 1;
 const RELEASE: usize = 2;
 

@@ -115,6 +115,17 @@ impl Word {
                 );
             }
         }
+        Self::from_patterns(patterns)
+    }
+
+    /// The command reader already tries both keyboard layouts at equal weight.
+    pub fn one_layout(text: &str) -> Word {
+        let mut patterns = Vec::new();
+        push_patterns(text, 0, &mut patterns);
+        Self::from_patterns(patterns)
+    }
+
+    fn from_patterns(patterns: Vec<Pattern>) -> Word {
         let mask = |way: usize| patterns.get(way).map_or(u64::MAX, |pattern| pattern.mask);
         Word {
             masks: [mask(0), mask(1)],

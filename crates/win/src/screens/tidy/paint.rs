@@ -15,6 +15,7 @@ impl Tidy {
     pub fn paint_pane(&self, canvas: &mut Canvas, view: &View) {
         let (desk, plan) = (view.desk, plan(view));
         parts::floating(canvas, view);
+        self.paint_desktops(canvas, view);
         self.paint_monitors(canvas, view);
         canvas.fill(plan.rule(), desk.line);
         if self.windows.is_empty() {
@@ -29,7 +30,9 @@ impl Tidy {
         }
         self.paint_row(canvas, 0, view);
         self.paint_row(canvas, 1, view);
-        canvas.text(&self.hint(), plan.hint(), parts::small(desk.theme.dark), desk.ink_faint);
+        let hint = plan.hint();
+        let width = hint.w - if self.strip.height() == 0.0 { 32.0 } else { 0.0 };
+        canvas.text(&self.hint(), Rect { w: width, ..hint }, parts::small(desk.theme.dark), desk.ink_faint);
     }
 
     /// What the keys do now.

@@ -49,7 +49,7 @@ impl Tidy {
     pub fn map_area(&self, part: Part, plan: &Plan) -> Rect {
         let row = Rect::new(
             plan.pane.x + PADDING + SMALL.x,
-            plan.pane.y + PADDING,
+            plan.pane.y + PADDING + self.strip.height(),
             plan.pane.w - 2.0 * (PADDING + SMALL.x),
             height(&self.monitors) - 16.0,
         );

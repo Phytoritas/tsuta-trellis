@@ -446,7 +446,7 @@ impl Sheet {
         let before = self.find.showing;
         let result = act(&mut self.find, cx);
         if self.find.showing != before {
-            let ring = self.by_keys && matches!(self.focus, Some(Spot::Rail(_) | Spot::Gear));
+            let ring = self.by_keys && matches!(self.focus, Some(Spot::Rail(_) | Spot::Gear | Spot::Power));
             (self.focus, self.by_keys, self.pressed, self.grab, self.near) = Default::default();
             self.lay(cx.canvas, &cx.view);
             self.show_touch();
@@ -549,6 +549,9 @@ impl Panel for Sheet {
             self.lay(cx.canvas, &cx.view);
         }
         cx.send(Command::AskWeather);
+        if cx.state.session.real {
+            cx.send(Command::System(crate::session::Action::ReadPower));
+        }
         self.wait_for_weather(cx);
         self.keep_time(cx);
         if hidden && !fresh_rail {
@@ -758,6 +761,10 @@ impl Panel for Sheet {
             }
             _ => {}
         }
+    }
+
+    fn confirming(&self) -> bool {
+        self.find.confirming()
     }
 
     fn key(&mut self, key: Key, mods: Mods, cx: &mut Cx) -> bool {

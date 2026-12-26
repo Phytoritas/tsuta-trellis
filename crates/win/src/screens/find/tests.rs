@@ -83,6 +83,72 @@ impl Desk {
 }
 
 #[test]
+fn power_and_recycle_bin_confirm_in_place_and_escape_cancels() {
+    use crate::session::Action;
+    use tsuta_shell::session::Power;
+    let _turn = words::speak(Language::Korean);
+    for line in ["로그아웃", "restart", "시스템 종료", "휴지통 비우기", "empty recycle bin"] {
+        let mut desk = Desk::open();
+        desk.letters(line);
+        desk.settle();
+        desk.key(Key::Enter, false);
+        desk.settle();
+        assert!(!desk.closed && desk.done.is_empty() && desk.shown.panel.confirming(), "{line} {:?}", desk.done);
+        desk.key(Key::Escape, false);
+        assert!(!desk.shown.panel.confirming() && !desk.text().is_empty());
+        desk.key(Key::Enter, false);
+        desk.key(Key::Enter, false);
+        desk.settle();
+        assert!(desk.closed);
+        assert!(matches!(
+            desk.done.as_slice(),
+            [Command::System(Action::Power(Power::SignOut | Power::Restart | Power::ShutDown))] | [Command::EmptyBin(_)]
+        ));
+    }
+    for line in ["잠금", "sleep", "hibernate"] {
+        let mut desk = Desk::open();
+        desk.letters(line);
+        desk.settle();
+        desk.key(Key::Enter, false);
+        desk.settle();
+        assert!(
+            desk.closed
+                && matches!(
+                    desk.done.as_slice(),
+                    [Command::System(Action::Power(Power::Lock | Power::Sleep | Power::Hibernate))]
+                ),
+            "{line} {:?}",
+            desk.done
+        );
+    }
+}
+
+#[test]
+fn end_by_name_only_offers_open_programs_and_first_asks_windows_to_close() {
+    let _turn = words::speak(Language::Korean);
+    for line in ["메모장 끝내기", "kill notepad", "kill Notepad.exe"] {
+        let mut desk = Desk::open();
+        let app = desk.state.apps.iter_mut().find(|app| !app.windows.is_empty()).unwrap();
+        app.name = "메모장".into();
+        app.key = "notepad".into();
+        desk.letters(line);
+        desk.settle();
+        desk.key(Key::Enter, false);
+        desk.settle();
+        assert!(desk.shown.panel.confirming() && desk.done.is_empty() && !desk.closed, "{line}");
+        desk.key(Key::Enter, false);
+        desk.settle();
+        assert!(!desk.shown.panel.confirming() && desk.done.is_empty());
+    }
+    let mut desk = Desk::open();
+    desk.letters("kill excel");
+    desk.settle();
+    desk.key(Key::Enter, false);
+    desk.settle();
+    assert!(!desk.shown.panel.confirming() && !desk.closed && desk.done.is_empty());
+}
+
+#[test]
 fn enter_waits_for_the_answer_to_the_whole_line() {
     let _turn = words::speak(Language::Korean);
     let mut desk = Desk::open();

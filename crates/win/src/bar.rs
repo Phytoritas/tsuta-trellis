@@ -54,6 +54,7 @@ pub enum Piece {
     More,
     /// An icon of a program without a window, by its name in [State::tray].
     Tray(String),
+    Desktop,
     Typing,
     Network,
     Bluetooth,
@@ -290,6 +291,10 @@ impl Bar {
             parts.push((Piece::Typing, around(x, canvas.width(&typing, bold(12.5)).max(SIGN))));
             x -= PITCH;
         }
+        if state.session.desktops.order.len() > 1 {
+            parts.push((Piece::Desktop, around(x, 19.0)));
+            x -= PITCH + 2.0;
+        }
         x -= 4.0;
         for icon in icons.iter().rev() {
             parts.push((Piece::Tray(icon.id.clone()), around(x, TRAY)));
@@ -350,6 +355,7 @@ impl Bar {
             }
             Piece::Processor | Piece::Memory | Piece::Graphics => gauge(&piece, state).map(|gauge| gauge.name).hash(hash),
             Piece::Typing => typing(state).hash(hash),
+            Piece::Desktop => state.session.desktops.current.hash(hash),
             Piece::Network => (network(state) as usize, self.is_lit(&piece, state)).hash(hash),
             Piece::Bluetooth => (state.links.bluetooth, state.links.connected(), self.is_lit(&piece, state)).hash(hash),
             Piece::Battery => {
@@ -595,6 +601,7 @@ impl Bar {
                 }
             }
             (Piece::Alerts, Button::Right) => Command::AlertSettings,
+            (Piece::Desktop, _) => Command::Menu(crate::session::desktop_menu(&cx.state.session.desktops)),
             (Piece::Bluetooth, Button::Right) => Command::BluetoothSettings,
             (Piece::Network, Button::Right) => Command::NetworkSettings,
             (Piece::Sound, Button::Right) => Command::Mute(!cx.state.sounds.muted),
@@ -678,6 +685,10 @@ impl Bar {
             Piece::Theme if state.dark => words::to_light(),
             Piece::Theme => words::to_dark(),
             Piece::Start => words::start(),
+            Piece::Desktop => {
+                let desktops = &state.session.desktops;
+                return crate::session::name(desktops, desktops.current.unwrap_or_default());
+            }
             Piece::Tray(id) => return tray(state, id).map_or(String::new(), |icon| icon.name.clone()),
             Piece::Rest => words::menu(),
             Piece::More => words::hidden_icons(),
@@ -808,6 +819,13 @@ impl Bar {
                 let words = typing(state).unwrap_or_default();
                 canvas.text(&words, body.inset(-3.0, 0.0), bold(12.5).aligned(Align::Center), desk.ink);
             }
+            Piece::Desktop => {
+                let number = (state.session.desktops.current.unwrap_or_default() + 1).to_string();
+                let area = body.centered(19.0, 15.5);
+                canvas.outline(area, 3.5, 1.25, desk.ink_soft);
+                let size = if number.len() > 2 { 8.0 } else { 10.5 };
+                canvas.text(&number, area, bold(size).aligned(Align::Center), desk.ink);
+            }
             Piece::Network => sign(canvas, network(state), first, SIGN, desk.ink),
             Piece::Bluetooth => {
                 let on = state.links.bluetooth == Some(true);
@@ -924,6 +942,7 @@ impl Panel for Bar {
                 cx.orders.repaint();
             }
             What::Clock
+            | What::VirtualDesktops
             | What::Windows
             | What::Icons
             | What::Song
@@ -1011,6 +1030,23 @@ impl Panel for Bar {
                     }
                     cx.send(Command::SceneryVolume(volume));
                     cx.send(Command::Hint(Some(Hint::Words(format!("{} {volume}%", cx.state.scenery.name())))));
+                }
+            }
+            Pointer::Wheel(at, notches) if matches!(self.piece_at(at), Some(Piece::Desktop)) => {
+                let desktops = &cx.state.session.desktops;
+                self.turned -= notches;
+                let steps = self.turned.trunc() as isize;
+                self.turned -= steps as f32;
+                if let Some(here) = desktops.current
+                    && steps != 0
+                {
+                    let to = here.saturating_add_signed(steps).min(desktops.order.len().saturating_sub(1));
+                    if to != here
+                        && let Some(desktop) = desktops.order.get(to)
+                    {
+                        cx.send(Command::Hint(None));
+                        cx.send(Command::System(crate::session::Action::Desktop(tsuta_shell::desktops::Action::Go(desktop.id))));
+                    }
                 }
             }
             Pointer::Wheel(..) => {}

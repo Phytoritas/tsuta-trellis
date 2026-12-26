@@ -1,6 +1,7 @@
 //! 창 정리. A board under the bar with layouts for the open windows. The small pictures show the real windows, pointing
 //! at one shows the places over the screen, and pressing it puts the windows there.
 
+mod desktops;
 mod facts;
 mod hands;
 mod landing;
@@ -60,6 +61,7 @@ thread_local! {
 
 #[derive(Default)]
 pub struct Tidy {
+    strip: desktops::Strip,
     open: bool,
     /// It was seen since its layers were made.
     begun: bool,
@@ -227,7 +229,7 @@ impl Tidy {
 
 impl Panel for Tidy {
     fn place(&mut self, room: &Room, state: &State, _: &mut Canvas) -> Rect {
-        parts::around(plan::pane(room, &state.tidying.monitors))
+        parts::around(plan::pane(room, &state.tidying.monitors, state.session.desktops.order.len()))
     }
 
     fn backdrop(&self, view: &View) -> Backdrop {
@@ -272,6 +274,7 @@ impl Panel for Tidy {
     }
 
     fn opened(&mut self, cx: &mut Cx) {
+        self.read_desktops(cx);
         self.start(&cx.view);
         self.main = (cx.state.tidying.main_right, cx.state.tidying.main_share);
         self.undo = cx.state.tidying.undo;
@@ -338,7 +341,9 @@ impl Panel for Tidy {
 
     fn changed(&mut self, what: What, cx: &mut Cx) {
         match what {
+            What::VirtualDesktops => self.read_desktops(cx),
             What::Windows => {
+                self.read_desktops(cx);
                 if self.read(&cx.view) {
                     self.renew(cx);
                     self.look(cx);
@@ -380,6 +385,9 @@ impl Panel for Tidy {
     }
 
     fn done(&mut self, result: Box<dyn Any + Send>, cx: &mut Cx) {
+        if result.is::<desktops::Counts>() {
+            return self.counted(*result.downcast().unwrap(), cx);
+        }
         let Ok(mut facts) = result.downcast::<Facts>() else { return };
         if facts.request != self.request {
             return;

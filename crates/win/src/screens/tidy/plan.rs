@@ -11,6 +11,9 @@ pub const COUNT: usize = 4;
 /// Something that can be pointed at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
+    Desktop(usize),
+    NewDesktop,
+    MoreDesktops,
     Monitor(usize),
     All,
     /// One of the layouts.
@@ -28,6 +31,10 @@ pub enum Part {
 }
 
 impl Part {
+    pub fn desktop(self) -> bool {
+        matches!(self, Self::Desktop(_) | Self::NewDesktop | Self::MoreDesktops)
+    }
+
     /// The layout this part belongs to.
     pub fn layout(self) -> Option<usize> {
         match self {
@@ -44,8 +51,8 @@ pub struct Plan {
 }
 
 /// The place of the pane on the monitor.
-pub fn pane(room: &Room, monitors: &[tsuta_shell::Monitor]) -> Rect {
-    let height = HEIGHT + super::monitors::height(monitors);
+pub fn pane(room: &Room, monitors: &[tsuta_shell::Monitor], desktops: usize) -> Rect {
+    let height = HEIGHT + super::monitors::height(monitors) + if desktops > 1 { super::desktops::HEIGHT } else { 0.0 };
     let free = room.free();
     let width = WIDTH.min(free.w - BESIDE * 2.0);
     let y = if room.at_bottom { free.bottom() - BAR_SPACE - height } else { free.y + BAR_SPACE };
@@ -138,14 +145,14 @@ mod tests {
     }
 
     fn plan(width: f32) -> Plan {
-        let window = parts::around(pane(&room(width, false), &[]));
+        let window = parts::around(pane(&room(width, false), &[], 1));
         Plan::new(Rect::new(0.0, 0.0, window.w, window.h))
     }
 
     #[test]
     fn everything_has_its_own_place_on_the_board() {
-        assert_eq!(pane(&room(1600.0, false), &[]), Rect::new(370.0, BAR_HEIGHT + BAR_SPACE, WIDTH, HEIGHT));
-        assert_eq!(pane(&room(1600.0, true), &[]).bottom(), 900.0 - BAR_HEIGHT - BAR_SPACE);
+        assert_eq!(pane(&room(1600.0, false), &[], 1), Rect::new(370.0, BAR_HEIGHT + BAR_SPACE, WIDTH, HEIGHT));
+        assert_eq!(pane(&room(1600.0, true), &[], 1).bottom(), 900.0 - BAR_HEIGHT - BAR_SPACE);
         let plan = plan(1600.0);
         assert_eq!(plan.tile(), TILE);
         assert!(plan.small().bottom() <= plan.name().y && plan.name().bottom() <= plan.tile().1);
@@ -157,7 +164,7 @@ mod tests {
     #[test]
     fn everything_stays_on_the_pane_of_a_narrow_screen() {
         for width in [720.0, 864.0, 1024.0, 1280.0, 2560.0] {
-            let (place, plan) = (pane(&room(width, false), &[]), plan(width));
+            let (place, plan) = (pane(&room(width, false), &[], 1), plan(width));
             assert!(place.x >= BESIDE && place.right() <= width - BESIDE, "{width}");
             assert!((1..COUNT).all(|index| plan.entry(index - 1).right() < plan.entry(index).x), "{width}");
             assert!(plan.entry(COUNT - 1).right() < plan.rule().x && plan.rule().right() < plan.touch(1).x, "{width}");

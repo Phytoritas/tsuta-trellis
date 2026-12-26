@@ -81,6 +81,10 @@ const SERVICES: [Service; 11] = [
 
 /// News of everything that is no service of the shell.
 enum News {
+    Desktops(tsuta_shell::desktops::Desktops),
+    SleepChoices(bool, bool),
+    SystemFailed,
+    BinEmptied,
     Calendar(tsuta_agenda::News),
     Index(tsuta_index::Event),
     Scenery(tsuta_audio::Event),
@@ -140,6 +144,7 @@ impl Post {
 type Errand = Box<dyn FnOnce() + Send>;
 
 pub struct Engines {
+    _desktops: Option<tsuta_shell::desktops::Watch>,
     home: PathBuf,
     mail: Mailbox,
     post: Post,
@@ -247,7 +252,13 @@ impl Engines {
                 unsafe { CoUninitialize() }
             }
         })?;
+        let real = personal::allowed(keeps_room && state.starts.is_some());
+        state.session.real = real;
+        let report = post.clone();
         let mut engines = Engines {
+            _desktops: real
+                .then(|| tsuta_shell::desktops::Watch::start(move |desks| report.put(News::Desktops(desks))))
+                .flatten(),
             home: home.to_owned(),
             mail,
             post,
@@ -303,6 +314,9 @@ impl Engines {
             startup,
         };
         state.day.recording = state.settings.record_day;
+        if real {
+            engines.system(crate::session::Action::ReadPower, &state);
+        }
         if home.join("agenda.dat").is_file() {
             engines.start_agenda();
         }
@@ -376,6 +390,7 @@ impl Engines {
             self.recent[..=place].rotate_right(1);
         }
         state.switches.recent.clone_from(&self.recent);
+        state.session.windows = list.entries;
         self.choose_windows(state);
     }
 
@@ -918,6 +933,17 @@ impl Engines {
 
     fn other_news(&mut self, state: &mut State, news: News, reply: &mut Reply) {
         match news {
+            News::Desktops(desktops) => {
+                state.session.desktops = desktops;
+                reply.change(What::VirtualDesktops);
+            }
+            News::SleepChoices(sleep, hibernate) => {
+                state.session.sleep = sleep;
+                state.session.hibernate = hibernate;
+                reply.change(What::Power);
+            }
+            News::SystemFailed => reply.say(crate::words::either("Windows에서 실행하지 못했어요", "Windows could not do that")),
+            News::BinEmptied => reply.say(crate::words::either("휴지통을 비웠어요", "Recycle Bin emptied")),
             News::Calendar(news) => {
                 let had_target = state.settings.calendar.is_some();
                 if state.calendar_news(news, reply) {
@@ -1208,6 +1234,11 @@ impl Engine for Engines {
             }
         };
         match command {
+            Command::System(action) => self.system(action, state),
+            Command::EmptyBin(bin) if personal::allowed(self.keeps_room && state.starts.is_some()) => {
+                let post = self.post.clone();
+                self.run(move || post.put(if bin.empty().is_ok() { News::BinEmptied } else { News::SystemFailed }));
+            }
             Command::Bring(window) => windows.iter().for_each(|windows| windows.bring(window)),
             Command::Minimize(window) => windows.iter().for_each(|windows| windows.minimize(window)),
             Command::CloseWindow(window) => windows.iter().for_each(|windows| windows.close(window)),
@@ -1680,6 +1711,32 @@ impl Engine for Engines {
         if let Some(colours) = colours {
             let _ = colours.recv_timeout(Duration::from_secs(8));
         }
+    }
+}
+
+impl Engines {
+    fn system(&self, action: crate::session::Action, state: &State) {
+        use crate::session::Action;
+        use tsuta_shell::session::Power;
+        if !personal::allowed(self.keeps_room && state.starts.is_some()) {
+            return;
+        }
+        let post = self.post.clone();
+        self.run(move || {
+            let ok = match action {
+                Action::ReadPower => return post.put(News::SleepChoices(Power::Sleep.available(), Power::Hibernate.available())),
+                Action::Power(power) => power.request().is_ok(),
+                Action::Desktop(change) => tsuta_shell::desktops::change(change).is_ok(),
+                Action::Page(name) => shell_open(&HSTRING::from(format!("ms-settings:{name}"))),
+                Action::Tool(tool) => {
+                    crate::session::tool_path(tool).is_some_and(|path| shell_open(&HSTRING::from(path.as_os_str())))
+                }
+                Action::EmptyBin => return,
+            };
+            if !ok {
+                post.put(News::SystemFailed);
+            }
+        });
     }
 }
 

@@ -50,6 +50,7 @@ impl Sheet {
         }
         self.put(Zone::Rail, Spot::Rail(Section::Sky), self.frame.rail_sky());
         self.put(Zone::Rail, Spot::Gear, self.gear());
+        self.put(Zone::Rail, Spot::Power, self.gear().moved(36.0, 0.0));
     }
 
     fn rail_note(&self, section: Section, view: &View) -> String {
@@ -101,6 +102,7 @@ impl Sheet {
             self.paint_short_sky(canvas, view);
         }
         pen::sign(canvas, Icon::Gear, self.gear().center(), 18.0, view.desk.ink);
+        pen::sign(canvas, Icon::Power, self.gear().moved(36.0, 0.0).center(), 17.0, view.desk.ink);
         self.paint_rail_ring(canvas, view);
     }
 

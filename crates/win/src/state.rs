@@ -277,6 +277,7 @@ pub struct State {
     pub melted: Option<isize>,
     /// Pinned programs first, then the others in the order they were opened.
     pub apps: Vec<App>,
+    pub session: crate::session::Session,
     pub(crate) switches: crate::screens::switcher::Switches,
     /// Icons by the key of their program.
     pub icons: HashMap<String, Arc<Picture>>,
@@ -367,6 +368,7 @@ impl State {
             open: Vec::new(),
             melted: None,
             apps: Vec::new(),
+            session: Default::default(),
             switches: Default::default(),
             icons: HashMap::new(),
             tray: Vec::new(),
@@ -448,6 +450,7 @@ pub enum What {
     Screens,
     Switcher,
     Windows,
+    VirtualDesktops,
     /// The icon of a program arrived.
     Icons,
     Tray,
@@ -678,6 +681,8 @@ pub enum Command {
     ForgetDay(Date),
 
     // Windows itself.
+    System(crate::session::Action),
+    EmptyBin(tsuta_shell::session::Bin),
     Tray(TrayWish),
     TrayPlaces(Vec<(String, tsuta_ui::geometry::Rect)>),
     PinTray {
