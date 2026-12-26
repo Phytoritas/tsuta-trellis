@@ -4,9 +4,9 @@ mod layout;
 mod place;
 
 pub use layout::{Layout, Smallest, WIDE_SHARE, frames, frames_with};
-pub use place::is_held;
 pub(crate) use place::put;
 pub(crate) use place::whole as whole_window;
+pub use place::{is_held, smallest};
 
 use crate::errands::Errands;
 use crate::pump::lock;
@@ -96,6 +96,59 @@ impl Tidy {
                 .collect::<Vec<_>>();
             let moved = move_all(&places, &monitor);
             stack(&order.windows);
+            sink(Event::Tidy(moved.remembered(&before)));
+        });
+    }
+
+    /// Applies one layout on each screen. A window that has since moved away stays there.
+    pub fn arrange_each(&self, orders: Vec<(Monitor, Order)>) {
+        let (sink, before) = (self.sink.clone(), self.before.clone());
+        self.errands.run(move || {
+            let mut together = Moved::default();
+            for (saved, mut order) in orders {
+                let Some(monitor) = monitors().into_iter().find(|one| one.name == saved.name)
+                else {
+                    continue;
+                };
+                order.windows.retain(|id| {
+                    crate::monitors::monitor_of(id.handle()) == monitor.handle
+                        && !unsafe { IsIconic(id.handle()) }.as_bool()
+                });
+                let frames = for_monitor(&order, &monitor);
+                let places = order
+                    .windows
+                    .iter()
+                    .copied()
+                    .zip(frames)
+                    .collect::<Vec<_>>();
+                together.include(move_all(&places, &monitor));
+                stack(&order.windows);
+            }
+            sink(Event::Tidy(together.remembered(&before)));
+        });
+    }
+
+    /// Moves a window to the same relative place on another screen.
+    pub fn send_to(&self, window: WindowId, from: Monitor, to: Monitor) {
+        let (sink, before) = (self.sink.clone(), self.before.clone());
+        self.errands.run(move || {
+            let now = monitors();
+            let Some(source) = now.iter().find(|one| one.name == from.name) else {
+                return;
+            };
+            let Some(target) = now.iter().find(|one| one.name == to.name) else {
+                return;
+            };
+            if crate::monitors::monitor_of(window.handle()) != source.handle {
+                return;
+            }
+            let Some(frame) = crate::windows::seen_frame(window.handle()) else {
+                return;
+            };
+            let moved = move_all(
+                &[(window, frame.carried(&source.work, &target.work))],
+                target,
+            );
             sink(Event::Tidy(moved.remembered(&before)));
         });
     }
@@ -194,6 +247,11 @@ fn target(order: &Order) -> Option<(Monitor, Vec<Rect>)> {
     let monitor = monitors()
         .into_iter()
         .find(|monitor| monitor.handle == order.monitor)?;
+    let frames = for_monitor(order, &monitor);
+    Some((monitor, frames))
+}
+
+fn for_monitor(order: &Order, monitor: &Monitor) -> Vec<Rect> {
     let smallest: Vec<Smallest> = order
         .windows
         .iter()
@@ -201,10 +259,10 @@ fn target(order: &Order) -> Option<(Monitor, Vec<Rect>)> {
         .collect();
     let gap = pixels(GAP, monitor.dpi);
     let (side, share) = (order.main_right, order.main_share);
-    let frames = frames_with(order.layout, monitor.work, gap, side, share, &smallest);
-    Some((monitor, frames))
+    frames_with(order.layout, monitor.work, gap, side, share, &smallest)
 }
 
+#[derive(Default)]
 struct Moved {
     /// Where the windows were that moved.
     before: Vec<Before>,
@@ -213,6 +271,12 @@ struct Moved {
 }
 
 impl Moved {
+    fn include(&mut self, other: Moved) {
+        self.before.extend(other.before);
+        self.refused.extend(other.refused);
+        self.gone.extend(other.gone);
+    }
+
     fn remembered(self, steps: &Mutex<Vec<Vec<Before>>>) -> TidyChange {
         let left = remember(steps, self.before);
         TidyChange::Arranged {
@@ -229,8 +293,9 @@ fn move_all(places: &[(WindowId, Rect)], monitor: &Monitor) -> Moved {
         refused: Vec::new(),
         gone: Vec::new(),
     };
+    let all = monitors();
     for &(window, frame) in places {
-        let before = Before::of(window);
+        let before = Before::of(window, &all);
         match (before, put(window, frame, monitor)) {
             (Some(before), Ok(())) => moved.before.push(before),
             _ if exists(window) => moved.refused.push(window),

@@ -61,6 +61,21 @@ pub fn frames_with(
     share: Option<f32>,
     windows: &[Smallest],
 ) -> Vec<Rect> {
+    // On a tall screen divide the long side first. Turn minimum sizes with the screen.
+    if work.height() > work.width() && !matches!(layout, Layout::Middle | Layout::Front) {
+        let turn = |r: Rect| Rect::new(r.top, r.left, r.height(), r.width());
+        let sizes: Vec<_> = windows
+            .iter()
+            .map(|s| Smallest {
+                width: s.height,
+                height: s.width,
+            })
+            .collect();
+        return frames_with(layout, turn(work), gap, main_right, share, &sizes)
+            .into_iter()
+            .map(turn)
+            .collect();
+    }
     let share = f64::from(share.unwrap_or(WIDE_SHARE).clamp(0.1, 0.9));
     let area = work.inset(gap);
     let areas = match layout {
@@ -242,6 +257,25 @@ mod tests {
                 .iter()
                 .all(|other| one.shared(other).is_empty())
         })
+    }
+
+    #[test]
+    fn a_tall_screen_divides_its_height_and_keeps_minimum_sizes() {
+        let work = Rect::new(-1080, -720, 1080, 1920);
+        let mut windows = free(2);
+        windows[1].height = 1100;
+        let top = frames(Layout::Halves, work, 20, false, &windows);
+        assert_eq!(
+            top,
+            [
+                Rect::new(-1060, -700, 1040, 760),
+                Rect::new(-1060, 80, 1040, 1100)
+            ]
+        );
+        let bottom = frames(Layout::Wide, work, 20, true, &windows);
+        assert_eq!(bottom[0].bottom, work.bottom - 20);
+        assert_eq!(bottom[1].height(), 1100);
+        assert_eq!(bottom[1].bottom + 20, bottom[0].top);
     }
 
     #[test]

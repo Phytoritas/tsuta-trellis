@@ -23,6 +23,8 @@ const MOVES: Motion = Motion::new(260, Curve::SETTLE);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Place {
     pub window: WindowId,
+    /// Scale of this monitor, relative to the board.
+    pub zoom: f32,
     pub area: Rect,
     /// So many other windows lie exactly behind it.
     pub behind: usize,
@@ -35,8 +37,8 @@ pub struct Place {
 pub struct Places {
     /// The work area on the monitor of the board, which can also be that of another monitor beside it.
     pub area: Option<Rect>,
-    /// How much larger everything is drawn on a monitor with another scale.
-    pub zoom: f32,
+    /// Leave gaps and reserved edges between monitors clear.
+    pub screens: Vec<Rect>,
     /// Within the area, those in front first.
     pub places: Vec<Place>,
     /// The board, when it covers a part of the area.
@@ -105,9 +107,8 @@ impl Landing {
     /// Brings the plates to the wanted places. New windows get new plates.
     fn follow(&mut self, motion: Motion, cx: &mut Cx) {
         let wanted = PLACES.with(|own| own.borrow().clone());
-        let zoom = if wanted.zoom > 0.0 { wanted.zoom } else { 1.0 };
-        let known = self.plates.iter().map(|plate| (plate.place.window, plate.place.behind, plate.place.held));
-        let same = known.eq(wanted.places.iter().map(|place| (place.window, place.behind, place.held)));
+        let known = self.plates.iter().map(|plate| (plate.place.window, plate.place.behind, plate.place.held, plate.place.zoom));
+        let same = known.eq(wanted.places.iter().map(|place| (place.window, place.behind, place.held, place.zoom)));
         if !same {
             for plate in self.plates.drain(..) {
                 cx.stage.above.remove(&plate.glass);
@@ -116,9 +117,10 @@ impl Landing {
         }
         let motion = if same && !wanted.at_once { motion } else { Motion::AT_ONCE };
         for (index, place) in wanted.places.iter().enumerate().rev() {
+            let zoom = place.zoom;
             let name = free(place.area, &wanted.places[..index], wanted.board);
             let seen = name.unwrap_or(place.area);
-            let width = (seen.w - 16.0).clamp(PLACE_ICON, PLACE_WORDS.0 * zoom);
+            let width = (seen.w - 16.0).clamp(PLACE_ICON * zoom, PLACE_WORDS.0 * zoom);
             if !same {
                 let plate = make(*place, width, zoom, cx);
                 cx.stage.above.add(&plate.glass);
@@ -208,8 +210,15 @@ impl Panel for Landing {
 
     fn layers(&mut self, cx: &mut Cx) {
         self.plates.clear();
-        let veil = cx.stage.plate(cx.area.w, cx.area.h, 0.0, cx.desk.ground.alpha(VEIL));
-        cx.stage.above.add(&veil);
+        let mut screens = PLACES.with(|own| own.borrow().screens.clone());
+        if screens.is_empty() {
+            screens.push(cx.area);
+        }
+        for screen in screens {
+            let veil = cx.stage.plate(screen.w, screen.h, 0.0, cx.desk.ground.alpha(VEIL));
+            veil.move_to(Point { x: screen.x, y: screen.y }, Motion::AT_ONCE);
+            cx.stage.above.add(&veil);
+        }
         self.follow(Motion::AT_ONCE, cx);
         if !self.open {
             cx.stage.all.fade_to(0.0, Motion::AT_ONCE);
@@ -240,7 +249,7 @@ mod tests {
     use super::*;
 
     fn place(area: Rect) -> Place {
-        Place { window: WindowId(1), area, behind: 0, held: false }
+        Place { window: WindowId(1), zoom: 1.0, area, behind: 0, held: false }
     }
 
     #[test]

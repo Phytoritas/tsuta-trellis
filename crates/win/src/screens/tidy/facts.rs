@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::SystemTime;
 use trellis_files::api::Picture;
-use tsuta_shell::{Monitor, Rect as Pixels, WindowId, monitors};
+use tsuta_shell::tidy::{Smallest, smallest};
+use tsuta_shell::{Rect as Pixels, WindowId};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::System::Com::*;
@@ -21,6 +22,7 @@ pub struct Known {
     pub place: Pixels,
     /// Its size cannot be changed.
     pub fixed: bool,
+    pub smallest: Smallest,
 }
 
 /// The wallpaper in the size of the small pictures, and what it was made from.
@@ -32,21 +34,19 @@ pub struct Wall {
 
 #[derive(Default)]
 pub struct Facts {
-    pub monitors: Vec<Monitor>,
+    pub request: u64,
     pub windows: Vec<Known>,
     /// None when it is still the known one, or when there is only a colour.
     pub wall: Option<Wall>,
 }
 
-/// The wallpaper is that of the monitor with this handle, and read only when it is another one than the known.
-pub fn read(windows: &[WindowId], monitor: isize, size: (u32, u32), known: Option<&Wall>) -> Facts {
+/// Only read the wallpaper when it has changed.
+pub fn read(request: u64, windows: &[WindowId], name: Option<String>, size: (u32, u32), known: Option<&Wall>) -> Facts {
     unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    let monitors = monitors();
-    let name = monitors.iter().find(|one| one.handle == monitor).map(|one| one.name.clone());
     Facts {
         windows: windows.iter().filter_map(|window| about(*window)).collect(),
         wall: name.and_then(|name| wall(&name, size, known)),
-        monitors,
+        request,
     }
 }
 
@@ -57,7 +57,7 @@ fn about(window: WindowId) -> Option<Known> {
         let size = size_of::<RECT>() as u32;
         DwmGetWindowAttribute(handle, DWMWA_EXTENDED_FRAME_BOUNDS, (&raw mut seen).cast(), size).ok()?;
         let style = GetWindowLongPtrW(handle, GWL_STYLE) as u32;
-        Some(Known { window, place: seen.into(), fixed: style & WS_THICKFRAME.0 == 0 })
+        Some(Known { window, place: seen.into(), fixed: style & WS_THICKFRAME.0 == 0, smallest: smallest(window) })
     }
 }
 

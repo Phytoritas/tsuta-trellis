@@ -218,6 +218,13 @@ impl<F: Frames> Program<F> {
 
     // Monitors.
 
+    pub fn tidy_monitors(&mut self, monitors: Vec<tsuta_shell::Monitor>) {
+        if self.state.tidying.monitors != monitors {
+            self.state.tidying.monitors = monitors;
+            self.tell(What::Tidying);
+        }
+    }
+
     /// Puts a bar on each of these monitors. Open screens follow theirs, and close when it is gone.
     pub fn set_sites(&mut self, sites: Vec<Site>) {
         let before = std::mem::replace(&mut self.sites, sites);
@@ -339,7 +346,15 @@ impl<F: Frames> Program<F> {
 
     fn open(&mut self, screen: Screen, part: Part, origin: Option<Origin>) {
         let _hold = tsuta_index::hold_first_build();
-        let place = origin.map_or(self.home, |origin| origin.site);
+        let mut place = origin.map_or(self.home, |origin| origin.site);
+        if screen == Screen::Tidy {
+            let start =
+                origin.and_then(|origin| self.sites.get(origin.site).map(|site| site.room.monitor)).or(self.state.tidying.front);
+            self.state.tidying.start = start;
+            if let Some(index) = self.sites.iter().position(|site| Some(site.room.monitor) == start) {
+                place = index;
+            }
+        }
         let Some(site) = self.sites.get(place).or(self.sites.first()).copied() else { return };
         // Nothing comes up over a program that fills the monitor.
         if screen == Screen::Moments && site.covered {
@@ -873,7 +888,11 @@ impl<F: Frames> Program<F> {
             self.leave(index, true);
         }
         let origin = Some(Origin { site, anchor });
-        self.queue.extend(orders.commands.into_iter().map(|command| (command, origin)));
+        let find = self.panes[index].shown.screen == Some(Screen::Find);
+        self.queue.extend(orders.commands.into_iter().map(|command| {
+            let tidy = find && matches!(command, Command::Open(Screen::Tidy, _));
+            (command, if tidy { None } else { origin })
+        }));
     }
 
     /// The next time something has to happen by itself.
@@ -939,6 +958,10 @@ impl<F: Frames> Program<F> {
         self.work.pictures += 1;
         let (shown, state) = (&mut pane.shown, &self.state);
         shown.dark = state.dark;
+        // Landing consists entirely of layers. A blank swap chain could span several 4K monitors.
+        if shown.screen == Some(Screen::Landing) {
+            return;
+        }
         let scale = shown.scale;
         let mut paint = |canvas: &mut Canvas, area: Rect| shown.paint(state, canvas, area);
         let drawn = self.frames.draw(&mut pane.frame, &mut self.canvas, scale, change, &mut paint);

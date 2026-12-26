@@ -26,7 +26,7 @@ use tsuta_shell::system::tray::TrayWish;
 use tsuta_shell::tidy::Layout;
 use tsuta_shell::windows::Start;
 use tsuta_shell::workspace::desks::Desk as PutAway;
-use tsuta_shell::{Rect as Pixels, WindowId};
+use tsuta_shell::{Monitor, Rect as Pixels, WindowId};
 use tsuta_ui::desk::Ground;
 use tsuta_ui::icons::Icon;
 use tsuta_ui::theme::{DESK_DARK, DESK_LIGHT, Desk};
@@ -180,9 +180,17 @@ pub struct Tidying {
     pub main_right: bool,
     /// The part of the width for the main window in the wide layout. None for the usual one.
     pub main_share: Option<f32>,
-    /// Windows that will be laid out on the monitor in use, the main window first.
+    /// The screens in Windows order, including those without a bar.
+    pub monitors: Vec<Monitor>,
+    /// Where the front window was before the bar took the keys.
+    pub front: Option<isize>,
+    /// Where the board starts this time.
+    pub start: Option<isize>,
+    /// Last layout by the lasting name of the monitor.
+    pub layouts: HashMap<String, Layout>,
+    /// Windows in order of use, across all screens.
     pub windows: Vec<WindowId>,
-    /// Windows of stronger programs on the same monitor, which Windows does not let us move.
+    /// Windows of stronger programs, which Windows does not let us move.
     pub held: Vec<WindowId>,
     /// Where they would go, in pixels of the screen. Answers [Command::TryLayout].
     pub frames: Option<(Layout, Vec<Pixels>)>,
@@ -191,6 +199,23 @@ pub struct Tidying {
     pub sharing: bool,
     /// Arrangements that can be taken back.
     pub undo: usize,
+}
+
+impl State {
+    pub fn screen_of(&self, window: WindowId) -> Option<isize> {
+        self.apps.iter().flat_map(|app| &app.windows).find(|open| open.id == window && !open.minimized).map(|open| open.monitor)
+    }
+
+    pub fn order_on(&self, layout: Layout, monitor: isize) -> tsuta_shell::tidy::Order {
+        let tidy = &self.tidying;
+        let windows =
+            tidy.windows.iter().copied().filter(|id| !tidy.on_top.contains(id) && self.screen_of(*id) == Some(monitor)).collect();
+        tsuta_shell::tidy::Order { layout, monitor, main_right: tidy.main_right, main_share: tidy.main_share, windows }
+    }
+
+    pub fn first_screen(&self) -> isize {
+        self.tidying.windows.iter().find_map(|id| self.screen_of(*id)).unwrap_or_default()
+    }
 }
 
 /// A day as pieces of work that go on in lanes.
@@ -606,6 +631,12 @@ pub enum Command {
     /// Fills [Tidying::frames].
     TryLayout(Layout),
     Arrange(Layout),
+    ArrangeOn(Layout, Vec<isize>),
+    SendTo {
+        window: WindowId,
+        from: isize,
+        to: isize,
+    },
     MainRight(bool),
     MainShare(Option<f32>),
     UndoArrange,

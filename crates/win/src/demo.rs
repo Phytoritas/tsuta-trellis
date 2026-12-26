@@ -204,6 +204,39 @@ pub fn state_of(screen: Option<Screen>, part: Part, dark: bool) -> State {
     state
 }
 
+/// Additional screens in the pictures of the tidy board.
+pub fn tidy_monitors(state: &mut State, which: &str, size: (u32, u32), scale: f32) {
+    let (w, h) = (size.0 as i32, size.1 as i32);
+    let dpi = (96.0 * scale).round() as u32;
+    let screen = |handle, area: Pixels, dpi| {
+        let bar = (tsuta_ui::desk::BAR_HEIGHT * dpi as f32 / 96.0).round() as i32;
+        let work = Pixels { top: area.top + bar, ..area };
+        Monitor { handle, name: handle.to_string(), area, work, dpi, primary: handle == 1 }
+    };
+    let mut monitors = vec![screen(1, Pixels::new(0, 0, w, h), dpi)];
+    if which == "mixed" {
+        monitors.push(screen(2, Pixels::new(-h, h - w, h, w), dpi));
+        monitors.push(screen(3, Pixels::new(w, h / 4, w * 3 / 4, h * 3 / 4), 144));
+    } else {
+        monitors.push(screen(2, Pixels::new(w, 0, w, h), dpi));
+        if which == "three" {
+            monitors.push(screen(3, Pixels::new(2 * w, 0, w, h), dpi));
+        }
+    }
+    run(state, &[TRELLIS, "word", "edge", "excel", "ppt", "code"]);
+    in_order(state);
+    for open in state.apps.iter_mut().flat_map(|app| &mut app.windows) {
+        open.monitor = match open.id.0 {
+            5 | 6 => 2,
+            7 => monitors.len() as isize,
+            _ => 1,
+        };
+    }
+    state.tidying.windows.extend([WindowId(5), WindowId(6), WindowId(7)]);
+    state.tidying.layouts.insert("1".into(), Layout::Middle);
+    state.tidying.monitors = monitors;
+}
+
 /// The windows stand around the manuscript, and a photo stays on top of them.
 fn in_order(state: &mut State) {
     (state.tidying.layout, state.tidying.main_right) = (Some(Layout::Middle), true);

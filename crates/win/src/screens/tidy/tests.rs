@@ -160,3 +160,110 @@ fn an_empty_desktop_offers_no_layout() {
     board.key(Key::Tab, PLAIN);
     assert!(matches!(board.key(Key::Enter, PLAIN)[..], [Command::Share(true), ..]));
 }
+
+fn mixed(state: &mut State) {
+    demo::tidy_monitors(state, "mixed", (1600, 900), 1.0);
+    state.tidying.start = Some(1);
+}
+
+impl Board {
+    fn named(&self, label: &str) -> Named {
+        self.names().into_iter().find(|one| one.name == label).unwrap()
+    }
+}
+
+#[test]
+fn the_map_selects_only_its_own_windows_and_the_keys_reach_all() {
+    let _turn = crate::words::speak(trellis_words::Language::Korean);
+    let mut board = Board::new(mixed);
+    assert_eq!(board.named("모니터 1").role, Role::Entry(true));
+    let third = board.named("모니터 3").area;
+    let gap = board.named("모든 모니터").area.x - third.right();
+    assert!((0.0..=12.0).contains(&gap));
+    let two = board.named("모니터 2");
+    assert!(two.area.h > two.area.w && two.area.right() < board.named("모니터 1").area.x);
+    board.click(two.area.center());
+    assert_eq!(board.named("모니터 2").role, Role::Entry(true));
+    assert!(matches!(board.letters("2").as_slice(), [Command::ArrangeOn(Layout::Wide, screens), ..] if screens == &[2]));
+    assert_eq!(board.state.order_on(Layout::Wide, 2).windows, [WindowId(5), WindowId(6)]);
+    assert!(board.names().iter().all(|name| !name.name.contains("사진")));
+    // Begin on Wide, go up to the current monitor, then past the third monitor to All.
+    board.key(Key::Tab, PLAIN);
+    board.key(Key::Up, PLAIN);
+    board.key(Key::Right, PLAIN);
+    board.key(Key::Right, PLAIN);
+    board.key(Key::Enter, PLAIN);
+    assert_eq!(board.named("모든 모니터").role, Role::Entry(true));
+    assert!(matches!(board.letters("1").as_slice(), [Command::ArrangeOn(Layout::Halves, screens), ..] if screens == &[1,2,3]));
+}
+
+#[test]
+fn each_monitor_has_its_own_scale_and_order_and_a_missing_one_is_forgotten() {
+    let _turn = crate::words::speak(trellis_words::Language::Korean);
+    let mut board = Board::new(mixed);
+    let mut tidy = Tidy::default();
+    let view = board.shown.view(&board.state);
+    tidy.start(&view);
+    tidy.all = true;
+    tidy.read(&view);
+    tidy.reckon(&view);
+    assert_eq!(tidy.windows, [1, 2, 3, 5, 6, 7].map(WindowId));
+    assert_eq!(tidy.pinned, [WindowId(4)]);
+    for (monitor, range) in &tidy.groups {
+        for layout in &tidy.frames {
+            let area = monitor.work.inset(tsuta_shell::pixels(GAP, monitor.dpi));
+            assert!(layout[range.clone()].iter().all(|frame| area.contains(frame)));
+        }
+    }
+    assert_eq!(tidy.frames[0][5].left, 1600 + 18);
+    assert!(tidy.frames[0][3].bottom < tidy.frames[0][4].top);
+    board.state.apply(&Command::ArrangeOn(Layout::Wide, vec![2]));
+    assert_eq!(board.state.tidying.layouts.get("2"), Some(&Layout::Wide));
+    assert_eq!(board.state.tidying.layouts.get("1"), Some(&Layout::Middle));
+    board.click(board.named("모니터 2").area.center());
+    board.state.tidying.monitors.remove(1);
+    board.shown.ask(&board.state, &mut board.canvas, |panel, cx| panel.changed(What::Tidying, cx));
+    assert_eq!(board.named("모니터 1").role, Role::Entry(true));
+    assert!(matches!(board.letters("2").as_slice(), [Command::ArrangeOn(Layout::Wide,screens), ..] if screens == &[1]));
+}
+
+#[test]
+fn dragging_a_picture_to_a_screen_moves_just_that_window() {
+    let _turn = crate::words::speak(trellis_words::Language::Korean);
+    let mut board = Board::new(mixed);
+    let from = board.plan().entry(0).center();
+    let from = Point { x: from.x + 34.0, y: from.y - 10.0 };
+    let to = board.named("모니터 2").area.center();
+    for pointer in [Pointer::Down(from, Button::Left, 1), Pointer::Move(to), Pointer::Up(to, Button::Left)] {
+        board.shown.pointer(&board.state, &mut board.canvas, pointer, PLAIN);
+    }
+    assert!(
+        board
+            .shown
+            .orders
+            .commands
+            .iter()
+            .any(|command| matches!(command, Command::SendTo { window: WindowId(1), from: 1, to: 2 }))
+    );
+    assert!(!board.shown.orders.commands.iter().any(|command| matches!(command, Command::ArrangeOn(..))));
+}
+
+#[test]
+fn the_keys_offer_only_windows_of_the_source_monitor() {
+    let _turn = crate::words::speak(trellis_words::Language::Korean);
+    let mut board = Board::new(mixed);
+    board.key(Key::Tab, PLAIN);
+    board.key(Key::Up, PLAIN);
+    board.key(Key::Right, PLAIN);
+    let commands = board.key(Key::Enter, SHIFT);
+    let [Command::Menu(menu)] = commands.as_slice() else { panic!("expected window choices") };
+    let ids: Vec<_> = menu
+        .items
+        .iter()
+        .map(|item| {
+            let Some(Command::SendTo { window, from: 1, to: 2 }) = item.command else { panic!("expected a move") };
+            window
+        })
+        .collect();
+    assert_eq!(ids, [WindowId(1), WindowId(2), WindowId(3)]);
+}

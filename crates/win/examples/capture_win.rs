@@ -1,7 +1,7 @@
 //! Draws the panels of Tsuta Win into picture files, without a window and without touching this PC. All content is
 //! that of the approved pictures. Usage
 //!     capture_win [screen=sheet] [part=notes] [theme=light|dark] [size=1600x900] [scale=2] [lang=ko|en]
-//!                 [wall=summer|file] [art=folder] [edge=top|bottom] [with=drawer] step...
+//!                 [wall=summer|file] [art=folder] [edge=top|bottom] [with=drawer|two|three|mixed] step...
 //! With screen the state is that of the picture of this screen, and the screen is opened first. Steps are
 //!     click:100,20 right:100,20 middle:100,20 double:100,20 move:100,20 down:100,20 up:100,20 wheel:100,20,-1
 //!     key:ctrl+a type:text compose:text commit:text wait:300
@@ -129,6 +129,9 @@ fn main() -> Result<()> {
     let mut state = demo::state_of(screen, part, dark);
     match option("with") {
         Some("drawer") => demo::drawer(&mut state),
+        Some(which @ ("two" | "three" | "mixed")) if screen == Some(Screen::Tidy) => {
+            demo::tidy_monitors(&mut state, which, size, scale);
+        }
         Some("empty") if screen == Some(Screen::Sheet) => {
             state.settings.city = None;
             state.weather = None;
