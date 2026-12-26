@@ -5,7 +5,7 @@ use crate::aloud::{self, Page};
 use crate::engine::Engine;
 use crate::glass::{self, Answers, Clicks, Frame, Glass, Heard, Made, WM_NEWS};
 use crate::panel::*;
-use crate::program::{Program, Site};
+use crate::program::{Frames, Program, Site};
 use crate::screens::Screen;
 use crate::shown::Shown;
 use crate::state::{Command, Part, State};
@@ -272,6 +272,9 @@ impl Host {
     fn end(&mut self) {
         let mut program = self.program.borrow_mut();
         let program = &mut *program;
+        for pane in &mut program.panes {
+            program.frames.hide(&mut pane.frame);
+        }
         program.engine.finish(&program.state);
     }
 
@@ -599,7 +602,7 @@ impl Host {
                         self.program.borrow_mut().cover(place.0.handle, covered);
                     }
                 }
-                BarChange::ExplorerIsBack | BarChange::TaskbarStays => {}
+                BarChange::Ready | BarChange::ExplorerIsBack | BarChange::TaskbarStays => {}
             }
         }
     }

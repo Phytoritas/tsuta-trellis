@@ -279,6 +279,7 @@ pub struct State {
     pub tray: Vec<TrayIcon>,
     /// Windows has more of them behind an arrow.
     pub hides_icons: bool,
+    pub tray_attention: bool,
     pub song: Option<Song>,
     pub sounds: Sounds,
     pub links: tsuta_shell::system::links::Links,
@@ -356,6 +357,7 @@ impl State {
             icons: HashMap::new(),
             tray: Vec::new(),
             hides_icons: false,
+            tray_attention: false,
             song: None,
             sounds: Sounds::default(),
             links: Default::default(),

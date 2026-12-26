@@ -280,6 +280,14 @@ impl Shell {
         self.bars.as_ref()
     }
 
+    /// Restore the desktop before the program waits for colours and other settings.
+    pub fn finish_bars(&mut self) {
+        self.bars = None;
+        if let Some(tray) = self.tray.take() {
+            tray.finish_in_background();
+        }
+    }
+
     pub fn use_start(&mut self, mode: Mode) {
         self.options.bars.mode = mode;
         if let Some(keys) = &self.keys {

@@ -345,6 +345,7 @@ impl Bar {
                 battery.map(|battery| (battery.percent, battery.charging)).hash(hash);
             }
             Piece::Tray(id) => tray(state, id).map(|icon| (address_of(&icon.look), icon.plain, icon.initial())).hash(hash),
+            Piece::More => (state.tray_attention, self.is_lit(&piece, state)).hash(hash),
             Piece::Sound => (state.sounds.muted, self.is_lit(&piece, state)).hash(hash),
             Piece::Clock => {
                 let clock = Clock::of(state);
@@ -763,6 +764,9 @@ impl Bar {
             Piece::More => {
                 let icon = if view.room.at_bottom { Icon::Up } else { Icon::Down };
                 sign(canvas, icon, body.center().x, 13.0, desk.ink_soft);
+                if state.tray_attention {
+                    canvas.circle(Point { x: body.center().x + 5.5, y: MIDDLE - 5.5 }, 2.25, desk.accent);
+                }
             }
             Piece::Tray(id) => {
                 if let Some(icon) = tray(state, id) {
@@ -1439,19 +1443,20 @@ mod tests {
         let middle = |piece: Piece| spots.iter().find(|spot| spot.piece == piece).unwrap().body.center();
         let id = state.tray[0].id.clone();
         let mut shown = shown(&state, 1920.0, false, &mut canvas);
-        let mut press = |at: Point, button| {
-            shown.pointer(&state, &mut canvas, Pointer::Down(at, button, 1), Mods::default());
+        let mut press = |at: Point, button, count| {
+            shown.pointer(&state, &mut canvas, Pointer::Down(at, button, count), Mods::default());
             shown.pointer(&state, &mut canvas, Pointer::Up(at, button), Mods::default());
             let commands = std::mem::take(&mut shown.orders.commands).into_iter();
             commands.filter(|command| !matches!(command, Command::Hint(_) | Command::WatchLoad(_))).collect::<Vec<_>>()
         };
         let at = middle(Piece::Tray(id.clone()));
-        assert!(matches!(&press(at, Button::Left)[..], [Command::Tray(TrayWish::Press(pressed))] if *pressed == id));
-        assert!(matches!(&press(at, Button::Right)[..], [Command::Tray(TrayWish::Menu(pressed))] if *pressed == id));
+        assert!(matches!(&press(at, Button::Left, 1)[..], [Command::Tray(TrayWish::Press(pressed))] if *pressed == id));
+        assert!(matches!(&press(at, Button::Left, 2)[..], [Command::Tray(TrayWish::Double(pressed))] if *pressed == id));
+        assert!(matches!(&press(at, Button::Right, 1)[..], [Command::Tray(TrayWish::Menu(pressed))] if *pressed == id));
         let arrow = middle(Piece::More);
-        assert!(matches!(&press(arrow, Button::Left)[..], [Command::Toggle(Screen::Tray, Part::Usual)]));
-        assert!(matches!(&press(Point { x: 600.0, y: 20.0 }, Button::Right)[..], [Command::Menu(_)]));
-        assert!(press(Point { x: 600.0, y: 20.0 }, Button::Left).is_empty());
+        assert!(matches!(&press(arrow, Button::Left, 1)[..], [Command::Toggle(Screen::Tray, Part::Usual)]));
+        assert!(matches!(&press(Point { x: 600.0, y: 20.0 }, Button::Right, 1)[..], [Command::Menu(_)]));
+        assert!(press(Point { x: 600.0, y: 20.0 }, Button::Left, 1).is_empty());
         state.hides_icons = false;
         state.tray.clear();
         let (spots, _) = laid_out(&state, 1920.0, false, &mut canvas);

@@ -10,13 +10,13 @@ pub use taskbar::{
 };
 
 use crate::monitors::monitor_of;
-use crate::pump::{Ear, Listener, Pump, WM_OWN, WM_SEEN, Watch};
+use crate::pump::{Ear, Listener, Pump, WM_OWN, WM_SEEN, Watch, lock};
 use crate::system::tray::{Host, Link};
 use crate::tidy::whole_window;
 use crate::windows::process_of;
 use crate::{Event, Monitor, Rect, Sink, Trouble, WindowId, monitors};
 use std::path::{Path, PathBuf};
-use std::sync::Once;
+use std::sync::{Arc, Mutex, Once};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::*;
@@ -49,6 +49,8 @@ pub struct BarOptions {
 /// The monitors are named as in Monitor.
 #[derive(Clone, Debug)]
 pub enum BarChange {
+    /// Initial placement is done. It is safe to ask Explorer to change colours.
+    Ready,
     /// The bar belongs here, in pixels of the screen.
     Placed { monitor: Monitor, area: Rect },
     /// The monitor was taken away.
@@ -63,6 +65,7 @@ pub enum BarChange {
 
 pub struct Bars {
     pump: Pump<Keeper>,
+    mode: Arc<Mutex<Option<Mode>>>,
 }
 
 impl Bars {
@@ -74,8 +77,10 @@ impl Bars {
         trouble: Trouble,
     ) -> std::io::Result<Bars> {
         let home = home.to_owned();
-        let make = move |window| Keeper::new(window, options, home, tray, sink);
-        Pump::start("bars", Ear::Broadcasts, make, trouble).map(|pump| Bars { pump })
+        let mode = Arc::new(Mutex::new(Some(Mode::Beside)));
+        let active = mode.clone();
+        let make = move |window| Keeper::new(window, options, home, tray, sink, active);
+        Pump::start("bars", Ear::Broadcasts, make, trouble).map(|pump| Bars { pump, mode })
     }
 
     pub fn set_height(&self, height: i32) {
@@ -91,6 +96,15 @@ impl Bars {
 
     pub fn set_mode(&self, mode: Mode) {
         self.pump.run(move |keeper| keeper.set_mode(mode));
+    }
+}
+
+impl Drop for Bars {
+    fn drop(&mut self) {
+        // The listener may be waiting for Explorer. Reveal its windows now.
+        if lock(&self.mode).take() == Some(Mode::Instead) {
+            taskbar::show(&taskbar::windows_of_taskbar(), true);
+        }
     }
 }
 
@@ -113,6 +127,7 @@ struct Keeper {
     taskbar: Option<Watch>,
     tray: Link,
     host: Option<Host>,
+    mode: Arc<Mutex<Option<Mode>>>,
     _watch: Watch,
 }
 
@@ -123,6 +138,7 @@ impl Keeper {
         home: PathBuf,
         tray: Link,
         sink: Sink,
+        active: Arc<Mutex<Option<Mode>>>,
     ) -> Result<Keeper> {
         make_class()?;
         taskbar::recover(&home);
@@ -141,10 +157,12 @@ impl Keeper {
             taskbar: None,
             tray,
             host: None,
+            mode: active,
             _watch: Watch::new(window, 0, &[front]),
         };
-        keeper.follow_monitors();
         keeper.set_mode(mode);
+        keeper.follow_monitors();
+        keeper.tell(BarChange::Ready);
         Ok(keeper)
     }
 
@@ -179,28 +197,36 @@ impl Keeper {
             }
         }
         self.place_all();
-        if self.options.mode == Mode::Instead {
+        if self.replacing() {
             taskbar::show(&taskbar::windows_of_taskbar(), false);
+            self.start_host();
         }
     }
 
     fn place_all(&mut self) {
+        if self.strips.is_empty() {
+            return;
+        }
+        let hidden = self.kept();
         for index in 0..self.strips.len() {
-            self.place(index);
+            self.place(index, &hidden);
         }
     }
 
-    fn place(&mut self, index: usize) {
-        let height = self.options.height;
-        let hidden = match self.options.mode {
+    fn kept(&self) -> Vec<Rect> {
+        match self.options.mode {
             Mode::Instead => taskbar::kept_places(),
             Mode::Beside => Vec::new(),
-        };
+        }
+    }
+
+    fn place(&mut self, index: usize, hidden: &[Rect]) {
+        let height = self.options.height;
         let Some(strip) = self.strips.get_mut(index) else {
             return;
         };
         let before = strip.area;
-        strip.place(height, &hidden);
+        strip.place(height, hidden);
         if strip.area != before {
             let (monitor, area) = (strip.monitor.clone(), strip.area);
             self.tell(BarChange::Placed { monitor, area });
@@ -232,25 +258,47 @@ impl Keeper {
         changes.into_iter().for_each(|change| self.tell(change));
     }
 
+    fn replacing(&self) -> bool {
+        *lock(&self.mode) == Some(Mode::Instead)
+    }
+
+    fn start_host(&mut self) {
+        // Finish the initial appbar reservations before asking clients to register again.
+        if self.host.is_none() && !self.strips.is_empty() && self.replacing() {
+            self.host = Host::start(self.tray.clone()).ok();
+        }
+    }
+
     fn set_mode(&mut self, mode: Mode) {
         if self.options.mode == mode {
             return;
         }
+        {
+            let mut current = lock(&self.mode);
+            let Some(active) = current.as_mut() else {
+                return;
+            };
+            *active = mode;
+        }
         self.options.mode = mode;
         if mode == Mode::Beside {
-            self.host = None;
             self.taskbar = None;
+            taskbar::show(&taskbar::windows_of_taskbar(), true);
+            self.host = None;
             taskbar::restore(&self.home);
-        } else if taskbar::hide(&self.home).is_ok() {
+        } else if taskbar::hide(&self.home, || self.replacing()).is_ok() {
             self.watch_taskbar();
-            self.host = Host::start(self.tray.clone()).ok();
         } else {
+            if let Some(active) = lock(&self.mode).as_mut() {
+                *active = Mode::Beside;
+            }
             self.options.mode = Mode::Beside;
             taskbar::restore(&self.home);
             self.tell(BarChange::TaskbarStays);
         }
         // Explorer only tells of a new place when the taskbar gives its own free.
         self.place_all();
+        self.start_host();
     }
 
     /// Explorer shows its taskbar again now and then.
@@ -263,11 +311,11 @@ impl Keeper {
     }
 
     fn explorer_is_back(&mut self) {
-        self.tray.check_order();
+        self.tray.refresh();
         if self.options.mode == Mode::Beside {
             taskbar::restore(&self.home);
         }
-        taskbar::replace(self.options.mode);
+        taskbar::replace(self.options.mode, || self.replacing());
         for strip in &mut self.strips {
             strip.announce();
             strip.area = Rect::default();
@@ -285,7 +333,7 @@ impl Keeper {
             ABN_STATECHANGE => self.place_all(),
             ABN_POSCHANGED => {
                 if let Some(index) = self.strips.iter().position(|known| known.window == strip) {
-                    self.place(index);
+                    self.place(index, &self.kept());
                 }
             }
             _ => {}
@@ -305,13 +353,11 @@ impl Listener for Keeper {
             WM_BAR => self.heard_from_explorer(wparam.0 as u32, HWND(lparam.0 as *mut _)),
             WM_SEEN if wparam.0 as u32 == EVENT_OBJECT_SHOW => {
                 let shown = HWND(lparam.0 as *mut _);
-                if self.options.mode == Mode::Instead
-                    && taskbar::windows_of_taskbar().contains(&shown)
-                {
+                if self.replacing() && taskbar::windows_of_taskbar().contains(&shown) {
                     taskbar::show(&[shown], false);
                     self.tray.check_order();
-                    // It can be one that a new monitor brought, and that keeps a place there from now on.
-                    self.place_all();
+                    // Hide all bars before waiting on a new monitor's work area.
+                    unsafe { SetTimer(Some(window), MONITORS, MONITORS_AFTER, None) };
                 }
             }
             WM_SEEN => {
@@ -336,8 +382,13 @@ impl Listener for Keeper {
 
 impl Drop for Keeper {
     fn drop(&mut self) {
+        self.taskbar = None;
+        if self.options.mode == Mode::Instead {
+            taskbar::show(&taskbar::windows_of_taskbar(), true);
+        }
+        self.host = None;
+        taskbar::restore(&self.home);
         self.strips.clear();
-        self.set_mode(Mode::Beside);
     }
 }
 
@@ -374,7 +425,7 @@ impl Strip {
             rc: area.into(),
             ..Default::default()
         };
-        unsafe { SHAppBarMessage(message, &mut about) };
+        crate::system::tray::appbar(message, &mut about);
         about.rc.into()
     }
 

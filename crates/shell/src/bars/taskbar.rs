@@ -20,7 +20,7 @@ use windows::Win32::System::Threading::{
     SetProcessWorkingSetSize, WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{
-    ABM_GETSTATE, ABM_SETSTATE, ABS_ALWAYSONTOP, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage,
+    ABM_GETSTATE, ABM_SETSTATE, ABS_ALWAYSONTOP, ABS_AUTOHIDE, APPBARDATA,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     IsWindowVisible, SW_HIDE, SW_SHOWNA, ShowWindowAsync,
@@ -63,7 +63,7 @@ fn state() -> u32 {
         cbSize: size_of::<APPBARDATA>() as u32,
         ..Default::default()
     };
-    unsafe { SHAppBarMessage(ABM_GETSTATE, &mut about) as u32 }
+    crate::system::tray::appbar(ABM_GETSTATE, &mut about) as u32
 }
 
 /// The places of a taskbar that does not hide itself. They stay reserved even when its windows are hidden.
@@ -85,7 +85,7 @@ fn set_state(state: u32) {
         lParam: LPARAM(state as isize),
         ..Default::default()
     };
-    unsafe { SHAppBarMessage(ABM_SETSTATE, &mut about) };
+    crate::system::tray::appbar(ABM_SETSTATE, &mut about);
 }
 
 // A previous watcher can still be waiting for Explorer when a new run takes over.
@@ -109,7 +109,7 @@ fn watch(home: &Path, process: u32, started: u64) -> io::Result<()> {
 }
 
 /// Writes the note, starts the watcher and only then hides the taskbar.
-pub(super) fn hide(home: &Path) -> io::Result<()> {
+pub(super) fn hide(home: &Path, active: impl Fn() -> bool) -> io::Result<()> {
     std::fs::create_dir_all(home)?;
     let _handover = handover(home)?;
     let own = std::process::id();
@@ -129,17 +129,25 @@ pub(super) fn hide(home: &Path) -> io::Result<()> {
     )?;
     watch(home, own, started)?;
     bring_back_after_panic(home);
-    replace(Mode::Instead);
+    replace(Mode::Instead, active);
     Ok(())
 }
 
 /// A new Explorer has its own work area. Keep the original recovery note and watcher.
-pub(super) fn replace(mode: Mode) {
-    prepare(mode, set_state, || show(&windows_of_taskbar(), false));
+pub(super) fn replace(mode: Mode, active: impl Fn() -> bool) {
+    if active() {
+        prepare(mode, set_state, || {
+            if active() {
+                show(&windows_of_taskbar(), false);
+            }
+        });
+    }
 }
 
-fn prepare(mode: Mode, apply: impl FnOnce(u32), hide: impl FnOnce()) {
+fn prepare(mode: Mode, apply: impl FnOnce(u32), hide: impl Fn()) {
     if mode == Mode::Instead {
+        // Queue the hide before Explorer gets busy. Changing state can show it again.
+        hide();
         apply(ABS_AUTOHIDE | ABS_ALWAYSONTOP);
         hide();
     }
@@ -270,25 +278,23 @@ mod tests {
     use crate::windows::tests::TestWindow;
 
     #[test]
-    fn a_fresh_explorer_releases_the_work_area_before_hiding() {
-        use std::cell::Cell;
-        let state = Cell::new(ABS_ALWAYSONTOP);
-        let hidden = Cell::new(false);
+    fn a_fresh_explorer_is_hidden_before_and_after_asking_for_the_work_area() {
+        use std::cell::RefCell;
+        let steps = RefCell::new(Vec::new());
         let apply = |mode| {
             prepare(
                 mode,
-                |flags| state.set(flags),
-                || {
-                    assert_ne!(state.get() & ABS_AUTOHIDE, 0);
-                    hidden.set(true);
-                },
+                |flags| steps.borrow_mut().push(Some(flags)),
+                || steps.borrow_mut().push(None),
             )
         };
         apply(Mode::Beside);
-        assert_eq!(state.get(), ABS_ALWAYSONTOP);
-        assert!(!hidden.get());
+        assert!(steps.borrow().is_empty());
         apply(Mode::Instead);
-        assert!(hidden.get());
+        assert_eq!(
+            &*steps.borrow(),
+            &[None, Some(ABS_AUTOHIDE | ABS_ALWAYSONTOP), None]
+        );
     }
 
     #[test]

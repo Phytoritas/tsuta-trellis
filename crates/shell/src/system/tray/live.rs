@@ -1,12 +1,13 @@
-//! Only the relay owns the taskbar window. The UIA worker takes a snapshot of
-//! its clients and fills in the buttons of programs that did not register again.
+//! The relay can publish new pictures while UI Automation waits for Explorer.
+//! Only the UIA worker ever touches the underlying automation elements.
 
 use super::wire::{self, Address, Update};
-use super::{TrayIcon, TrayWish, snapshots};
+use super::{TrayIcon, TrayState, TrayWish, snapshots};
 use crate::pump::{WM_OWN, lock};
 use crate::windows::{Process, process_of};
-use crate::{Picture, Rect, WindowId};
+use crate::{Event, Picture, Rect, Sink, WindowId};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -14,6 +15,7 @@ use windows::core::w;
 
 pub(super) const CHANGED: u32 = WM_OWN + 3;
 pub(super) const RAISE: u32 = WM_OWN + 4;
+pub(super) const REREAD: u32 = WM_OWN + 5;
 
 #[derive(Clone, Default)]
 pub(crate) struct Link(Arc<Mutex<Book>>);
@@ -22,23 +24,45 @@ pub(crate) struct Link(Arc<Mutex<Book>>);
 struct Book {
     listener: WindowId,
     host: WindowId,
+    sink: Option<Sink>,
+    fallback: TrayState,
+    told: Option<TrayState>,
     queued: bool,
     structure: bool,
     reading: bool,
     next: u64,
     clients: Vec<Client>,
     places: Vec<(String, Rect)>,
+    viewing: bool,
 }
 
 impl Book {
     fn changed(&mut self, structure: bool) {
-        self.structure |= structure;
-        if !self.queued && self.listener.0 != 0 {
-            self.queued = unsafe {
-                PostMessageW(Some(self.listener.handle()), CHANGED, WPARAM(0), LPARAM(0))
-            }
-            .is_ok();
+        if self.listener.0 == 0 {
+            return;
         }
+        let post = |window: WindowId, message| {
+            unsafe { PostMessageW(Some(window.handle()), message, WPARAM(0), LPARAM(0)) }.is_ok()
+        };
+        if structure && !self.structure {
+            self.structure = post(self.listener, REREAD);
+        }
+        if !self.queued {
+            let window = if self.host.0 == 0 {
+                self.listener
+            } else {
+                self.host
+            };
+            self.queued = post(window, CHANGED);
+        }
+    }
+
+    fn state(&mut self) -> TrayState {
+        self.clients.retain(|c| c.recipient.exists());
+        let mut state = self.fallback.clone();
+        state.attention = self.clients.iter().any(|c| c.activity.marked);
+        merge(&mut state.icons, self.clients.clone());
+        state
     }
 }
 
@@ -51,6 +75,24 @@ struct Client {
     tip: String,
     picture: Option<Picture>,
     plain: bool,
+    activity: Activity,
+}
+
+/// Count different pictures, never the first registration or a repeated MODIFY.
+#[derive(Clone, Default)]
+struct Activity {
+    last: [Option<Instant>; 3],
+    marked: bool,
+}
+
+impl Activity {
+    fn picture(&mut self, now: Instant, behind_arrow: bool) {
+        let animating =
+            self.last[0].is_some_and(|t| now.duration_since(t) <= Duration::from_secs(10));
+        self.last.rotate_left(1);
+        self.last[2] = Some(now);
+        self.marked = behind_arrow && !animating;
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -118,10 +160,16 @@ fn events(wish: &TrayWish, version: u32) -> &'static [u32] {
 }
 
 impl Link {
-    pub(super) fn listen(&self, window: HWND) {
+    pub(super) fn listen(&self, window: HWND, sink: Option<Sink>) {
         let mut book = lock(&self.0);
         book.listener = window.into();
+        book.sink = sink;
+        book.told = None;
         book.queued = false;
+        book.structure = false;
+        if !book.clients.is_empty() {
+            book.changed(false);
+        }
     }
 
     pub(super) fn host(&self, window: HWND) {
@@ -129,6 +177,7 @@ impl Link {
         book.host = window.into();
         if window.is_invalid() {
             book.clients.clear();
+            book.queued = false;
             book.changed(true);
         }
     }
@@ -138,6 +187,13 @@ impl Link {
         if host.0 != 0
             && unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.ok() != Some(host.handle())
         {
+            self.refresh();
+        }
+    }
+
+    pub(crate) fn refresh(&self) {
+        let host = lock(&self.0).host;
+        if host.0 != 0 {
             let _ = unsafe { PostMessageW(Some(host.handle()), RAISE, WPARAM(0), LPARAM(0)) };
         }
     }
@@ -170,8 +226,31 @@ impl Link {
             | TrayWish::Menu(id)
             | TrayWish::Hover(id)
             | TrayWish::Leave(id) => id,
-            TrayWish::Places(areas) => {
-                lock(&self.0).places.clone_from(areas);
+            TrayWish::Places(_) | TrayWish::Viewing(_) => {
+                let mut book = lock(&self.0);
+                if let TrayWish::Places(areas) = wish {
+                    book.places.clone_from(areas);
+                } else if let TrayWish::Viewing(open) = wish {
+                    book.viewing = *open;
+                }
+                let Book {
+                    clients,
+                    places,
+                    viewing,
+                    ..
+                } = &mut *book;
+                let mut changed = false;
+                for client in clients {
+                    if client.activity.marked
+                        && (*viewing || places.iter().any(|(id, _)| *id == client.id))
+                    {
+                        client.activity.marked = false;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    book.changed(false);
+                }
                 return true;
             }
             _ => return false,
@@ -197,12 +276,17 @@ impl Link {
             .position(|c| c.recipient.address.same(&address));
         if update.message == NIM_DELETE {
             if let Some(index) = index {
-                book.clients.remove(index);
+                let gone = book.clients.remove(index);
+                if let Some(key) = gone.key {
+                    book.fallback.icons.retain(|i| i.key.as_ref() != Some(&key));
+                }
                 book.changed(true);
             }
             return;
         }
         let mut structure = index.is_none();
+        let behind_arrow = !book.viewing
+            && index.is_some_and(|i| !book.places.iter().any(|(id, _)| *id == book.clients[i].id));
         let client = if let Some(index) = index {
             &mut book.clients[index]
         } else {
@@ -226,6 +310,7 @@ impl Link {
                 tip: String::new(),
                 picture: None,
                 plain: false,
+                activity: Activity::default(),
             });
             book.clients.last_mut().unwrap()
         };
@@ -234,6 +319,7 @@ impl Link {
             client.recipient.process = process_of(address.window.handle());
             client.recipient.version = 0;
             client.hidden = false;
+            client.activity = Activity::default();
             structure = true;
         }
         if let Some(version) = update.version {
@@ -242,7 +328,7 @@ impl Link {
             }
             return;
         }
-        if update.modern && structure {
+        if update.modern && structure && update.message == NIM_MODIFY {
             client.recipient.version = NOTIFYICON_VERSION_4;
         }
         if let Some(message) = update.callback {
@@ -251,6 +337,9 @@ impl Link {
         if let Some(hidden) = update.hidden {
             structure |= hidden != client.hidden;
             client.hidden = hidden;
+            if hidden {
+                client.activity.marked = false;
+            }
         }
         if let Some(tip) = update.tip {
             client.tip = tip;
@@ -258,25 +347,55 @@ impl Link {
         if let Some(picture) = picture
             && let Some(plain) = snapshots::plain(&picture)
         {
+            if update.message == NIM_MODIFY
+                && client
+                    .picture
+                    .as_ref()
+                    .is_some_and(|before| *before != picture)
+            {
+                client
+                    .activity
+                    .picture(Instant::now(), !client.hidden && behind_arrow);
+            }
             client.plain = plain;
             client.picture = Some(picture);
         }
         book.changed(structure);
     }
 
-    pub(super) fn changed(&self) -> bool {
-        let mut book = lock(&self.0);
-        book.queued = false;
-        std::mem::take(&mut book.structure)
+    pub(super) fn rereading(&self) {
+        lock(&self.0).structure = false;
     }
 
-    pub(super) fn merge(&self, icons: &mut Vec<TrayIcon>) {
-        let clients = {
-            let mut book = lock(&self.0);
-            book.clients.retain(|c| c.recipient.exists());
-            book.clients.clone()
+    pub(super) fn fallback(&self, icons: Vec<TrayIcon>, hidden: bool) -> TrayState {
+        let mut book = lock(&self.0);
+        book.fallback = TrayState {
+            icons,
+            hidden,
+            attention: false,
         };
-        merge(icons, clients);
+        book.changed(false);
+        book.state()
+    }
+
+    pub(super) fn publish(&self) {
+        let mut book = lock(&self.0);
+        book.queued = false;
+        let state = book.state();
+        if book.told.as_ref() != Some(&state)
+            && let Some(sink) = book.sink.clone()
+        {
+            book.told = Some(state.clone());
+            drop(book);
+            sink(Event::Tray(state));
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn merge(&self, icons: &mut Vec<TrayIcon>) -> bool {
+        let state = lock(&self.0).state();
+        *icons = state.icons;
+        state.attention
     }
 }
 
@@ -340,4 +459,110 @@ fn merge(icons: &mut Vec<TrayIcon>, clients: Vec<Client>) {
         }
     }
     icons.extend(additional);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_snapshot_keeps_its_pin_but_yields_to_a_live_picture_and_new_changes() {
+        let window = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                None,
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let address = Address {
+            window: window.into(),
+            uid: 7,
+            guid: Some(windows::core::GUID::from_u128(7)),
+        };
+        let link = Link::default();
+        let key = key(address, std::process::id());
+        let picture = |red| Picture {
+            width: 1,
+            height: 1,
+            pixels: Arc::from([0, 0, red, 255]),
+        };
+        let saved = TrayIcon {
+            id: "fallback".into(),
+            key: key.clone(),
+            promoted: true,
+            name: "Test".into(),
+            picture: Some(picture(10)),
+            plain: false,
+        };
+        link.fallback(vec![saved], false);
+        let mut icons = Vec::new();
+        let tell = |message, red| {
+            link.update(
+                Update {
+                    message,
+                    address,
+                    callback: Some(WM_APP + 10),
+                    ..Default::default()
+                },
+                Some(picture(red)),
+            )
+        };
+        tell(NIM_ADD, 20);
+        assert!(!link.merge(&mut icons));
+        assert_eq!(icons.len(), 1);
+        assert_eq!(icons[0].picture, Some(picture(20)));
+        assert!(icons[0].promoted);
+        assert_eq!(icons[0].key, key);
+        let id = icons[0].id.clone();
+        link.act(&TrayWish::Places(vec![(
+            id.clone(),
+            Rect::new(5, 5, 32, 32),
+        )]));
+        tell(NIM_MODIFY, 30);
+        assert!(!link.merge(&mut icons));
+        assert_eq!(icons[0].picture, Some(picture(30)));
+        link.act(&TrayWish::Places(Vec::new()));
+        tell(NIM_MODIFY, 30);
+        assert!(!link.merge(&mut icons));
+        tell(NIM_MODIFY, 40);
+        assert!(link.merge(&mut icons));
+        link.act(&TrayWish::Viewing(true));
+        assert!(!link.merge(&mut icons));
+        tell(NIM_MODIFY, 50);
+        assert!(!link.merge(&mut icons));
+        link.act(&TrayWish::Viewing(false));
+        tell(NIM_DELETE, 0);
+        assert!(!link.merge(&mut icons));
+        assert!(icons.is_empty());
+        unsafe { DestroyWindow(window) }.unwrap();
+    }
+
+    #[test]
+    fn changes_behind_the_arrow_are_marked_until_they_turn_into_animation() {
+        let start = Instant::now();
+        let mut activity = Activity::default();
+        assert!(!activity.marked);
+        for second in 1..=3 {
+            activity.picture(start + Duration::from_secs(second), true);
+            assert!(activity.marked);
+        }
+        for second in 4..=8 {
+            activity.picture(start + Duration::from_secs(second), true);
+            assert!(!activity.marked);
+        }
+        activity.picture(start + Duration::from_secs(20), true);
+        assert!(activity.marked);
+        activity.picture(start + Duration::from_secs(21), false);
+        assert!(!activity.marked);
+    }
 }

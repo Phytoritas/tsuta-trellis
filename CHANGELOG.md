@@ -9,7 +9,7 @@
 - Click the network or Bluetooth icon on the bar to join Wi-Fi, pair devices and connect headphones.
 - Click the bell to read notifications by app, open the app or clear notifications. Screen sharing hides the messages.
 - While Tsuta Win replaces the taskbar, Win+N opens the notifications and Win+A opens the connections of the bar. The menu of the leaf turns this off.
-- Click the arrow beside the tray icons to see all of them, and pin the ones you want on the bar.
+- Click the arrow beside the tray icons to see all of them, and pin the ones you want on the bar. The arrow carries a dot when a hidden icon changed.
 - Tidy the windows of one monitor or of all monitors in one step. Drag a window to another monitor in the same pane.
 - Turn on **Use as wallpaper** to show the selected scene on every monitor. Turn it off to restore your previous wallpaper.
 - Turn on **Use this theme in Windows** to give Explorer, Settings and title bars the colors of Tsuta Win. Turn it off to restore your previous colors.

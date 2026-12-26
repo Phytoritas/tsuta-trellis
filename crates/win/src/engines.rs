@@ -687,6 +687,7 @@ impl Engines {
             Event::Tray(tray) => {
                 state.tray = tray.icons.iter().map(|icon| self.tray_icon(state, icon)).collect();
                 state.hides_icons = tray.hidden;
+                state.tray_attention = tray.attention;
                 self.tray = tray.icons;
                 reply.change(What::Tray);
             }
@@ -756,6 +757,12 @@ impl Engines {
                 self.shell.use_start(Mode::Beside);
                 reply.say(words::taskbar_stays());
             }
+            Event::Bars(BarChange::Ready) => {
+                if state.settings.instead {
+                    self.shell.start(Service::Tray);
+                }
+                self.start_colours(state);
+            }
             Event::Bars(change) => {
                 if matches!(change, BarChange::Placed { .. } | BarChange::Gone { .. }) {
                     self.desktop_changed(state);
@@ -767,7 +774,10 @@ impl Engines {
                 reply.change(What::Moments);
             }
             Event::Trellis(change) => self.trellis_news(change, state, reply),
-            Event::Refused { service: Service::Bars, .. } => self.shell.use_start(Mode::Beside),
+            Event::Refused { service: Service::Bars, .. } => {
+                self.shell.use_start(Mode::Beside);
+                self.start_colours(state);
+            }
             Event::Refused { .. } => {}
         }
     }
@@ -1064,9 +1074,8 @@ impl Engine for Engines {
         self.desktop_changed(state);
         if self.keeps_room {
             self.shell.start(Service::Bars);
-            if state.settings.instead {
-                self.shell.start(Service::Tray);
-            }
+        } else {
+            self.start_colours(state);
         }
         if let Some(startup) = &self.startup {
             startup.make_known();
@@ -1076,7 +1085,6 @@ impl Engine for Engines {
             self.shell.use_notification_shortcuts(state.settings.notification_shortcuts);
             self.shell.start(Service::Keys);
         }
-        self.start_colours(state);
         if let Some(windows) = self.shell.windows() {
             windows.follow_titles(false);
             if self.no_pins_yet {
@@ -1530,6 +1538,7 @@ impl Engine for Engines {
     }
 
     fn finish(&mut self, _: &State) {
+        self.shell.finish_bars();
         self.kept.finish();
         let colours = self.end_colours();
         if self.wall_busy {

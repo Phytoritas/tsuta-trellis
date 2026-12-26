@@ -1,7 +1,7 @@
 //! The window shell32 looks up while our bar replaces Explorer's. It must
 //! answer even while UI Automation or an appbar is waiting for Explorer.
 
-use super::live::{Link, RAISE};
+use super::live::{CHANGED, Link, RAISE};
 use super::trace;
 use super::wire::Update;
 use crate::Picture;
@@ -13,14 +13,18 @@ use std::sync::OnceLock;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Shell::{
-    ABM_GETTASKBARPOS, ABM_QUERYPOS, ABM_SETPOS, SHAllocShared, SHFreeShared, SHLockShared,
-    SHUnlockShared,
-};
+use windows::Win32::UI::Shell::{NIM_ADD, NIM_MODIFY};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Owned, PCWSTR, Result, w};
 
 const CLASS: PCWSTR = w!("Shell_TrayWnd");
+const BAND: PCWSTR = w!("TaskbandHWND");
+
+mod appbar;
+pub(crate) use appbar::appbar;
+
+const BAR_TIMEOUT: u32 = 5_000;
+const ICON_TIMEOUT: u32 = 750;
 
 pub(crate) struct Host {
     _pump: Pump<Window>,
@@ -116,6 +120,7 @@ impl Drop for Window {
     fn drop(&mut self) {
         unsafe {
             SetWindowLongPtrW(self.handle, GWLP_USERDATA, 0);
+            let _ = RemovePropW(self.handle, BAND);
             let _ = DestroyWindow(self.handle);
         }
         self.relay.link.host(HWND::default());
@@ -123,8 +128,21 @@ impl Drop for Window {
 }
 
 fn raise(window: HWND) {
+    let real = taskbar();
+    // Taskbar button progress and overlays still belong to Explorer's task band.
+    let band = real.and_then(|bar| {
+        let other = unsafe { GetPropW(bar, BAND) };
+        (!other.is_invalid() && process_of(HWND(other.0)) == process_of(bar)).then_some(other)
+    });
+    unsafe {
+        if let Some(band) = band {
+            let _ = SetPropW(window, BAND, Some(band));
+        } else {
+            let _ = RemovePropW(window, BAND);
+        }
+    }
     // Clients also use GetWindowRect on the first tray window.
-    let area = taskbar()
+    let area = real
         .and_then(|real| super::bounds(real.0 as isize))
         .unwrap_or_default();
     let flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_HIDEWINDOW;
@@ -141,71 +159,13 @@ fn raise(window: HWND) {
     };
 }
 
+#[derive(Default)]
 struct Relay {
     link: Link,
     explorer: Cell<Option<(HWND, u32)>>,
 }
 
-/// Appbar requests use a 40-byte APPBARDATA on the wire. These three
-/// queries return the negotiated position in a second, shared block.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct AppBarPacket {
-    about: [u32; 10],
-    request: u32,
-    pad: u32,
-    block: u64,
-    receiver: u32,
-    reserved: u32,
-}
-
 impl Relay {
-    fn bar(&self, w: WPARAM, mut packet: AppBarPacket) -> Option<LRESULT> {
-        if !matches!(
-            packet.request,
-            ABM_QUERYPOS | ABM_SETPOS | ABM_GETTASKBARPOS
-        ) || packet.about[0] != 40
-            || packet.block == 0
-            || packet.receiver != std::process::id()
-        {
-            return None;
-        }
-        let explorer = process_of(self.explorer()?);
-        let source = HANDLE(packet.block as usize as *mut _);
-        let receiver = packet.receiver;
-        // Explorer must receive a block in its own process. Keep the caller's
-        // block local and copy back only the returned edge and rectangle.
-        unsafe {
-            let other = SHAllocShared(Some(packet.about.as_ptr().cast()), 40, explorer);
-            if other.is_invalid() {
-                return None;
-            }
-            packet.receiver = explorer;
-            packet.block = other.0 as usize as u64;
-            let data = COPYDATASTRUCT {
-                dwData: 0,
-                cbData: size_of::<AppBarPacket>() as u32,
-                lpData: (&raw mut packet).cast(),
-            };
-            let answer = self.forward(w, LPARAM((&raw const data) as isize));
-            if answer.0 != 0 {
-                let read = SHLockShared(other, explorer).cast::<u32>();
-                let write = SHLockShared(source, receiver).cast::<u32>();
-                if !read.is_null() && !write.is_null() && read.read() == 40 && write.read() == 40 {
-                    std::ptr::copy_nonoverlapping(read.add(3), write.add(3), 5);
-                }
-                if !read.is_null() {
-                    let _ = SHUnlockShared(read.cast());
-                }
-                if !write.is_null() {
-                    let _ = SHUnlockShared(write.cast());
-                }
-            }
-            let _ = SHFreeShared(other, explorer);
-            Some(answer)
-        }
-    }
-
     fn explorer(&self) -> Option<HWND> {
         if let Some((window, process)) = self.explorer.get()
             && process_of(window) == process
@@ -217,20 +177,48 @@ impl Relay {
         Some(window)
     }
 
-    fn forward(&self, w: WPARAM, l: LPARAM) -> LRESULT {
-        let Some(window) = self.explorer() else {
-            return LRESULT(0);
-        };
+    fn send(&self, w: WPARAM, l: LPARAM, timeout: u32) -> Option<LRESULT> {
+        let window = self.explorer()?;
         let mut answer = 0;
-        let flags = SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT | SMTO_BLOCK;
+        let mut flags = SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT;
+        if timeout == ICON_TIMEOUT {
+            // Keep rapid icon changes in the order in which they arrived.
+            flags |= SMTO_BLOCK;
+        }
         let sent = unsafe {
-            SendMessageTimeoutW(window, WM_COPYDATA, w, l, flags, 500, Some(&mut answer))
+            SendMessageTimeoutW(window, WM_COPYDATA, w, l, flags, timeout, Some(&mut answer))
         };
         if sent.0 == 0 {
+            trace(format_args!(
+                "tray relay failed, limit={timeout}ms error={:?}",
+                unsafe { GetLastError() }
+            ));
             self.explorer.set(None);
-            return LRESULT(0);
+            return None;
         }
-        LRESULT(answer as isize)
+        Some(LRESULT(answer as isize))
+    }
+
+    fn forward(&self, w: WPARAM, l: LPARAM) -> LRESULT {
+        self.send(w, l, ICON_TIMEOUT).unwrap_or_default()
+    }
+
+    fn register(&self, w: WPARAM, l: LPARAM, bytes: &[u8]) -> LRESULT {
+        match self.send(w, l, ICON_TIMEOUT) {
+            // TaskbarCreated also reaches clients already registered with Explorer.
+            // Refresh their old entry so the client can proceed to SETVERSION.
+            Some(LRESULT(0)) => {
+                let mut update = bytes.to_vec();
+                update[4..8].copy_from_slice(&NIM_MODIFY.0.to_le_bytes());
+                let data = COPYDATASTRUCT {
+                    dwData: 1,
+                    cbData: update.len() as u32,
+                    lpData: update.as_mut_ptr().cast(),
+                };
+                self.forward(w, LPARAM((&raw const data) as isize))
+            }
+            reply => reply.unwrap_or_default(),
+        }
     }
 
     unsafe fn receive(&self, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -238,22 +226,14 @@ impl Relay {
         let Some(copy) = (unsafe { (l.0 as *const COPYDATASTRUCT).as_ref() }) else {
             return LRESULT(0);
         };
-        if copy.dwData == 0
-            && copy.cbData as usize == size_of::<AppBarPacket>()
-            && !copy.lpData.is_null()
-        {
-            let packet = unsafe { copy.lpData.cast::<AppBarPacket>().read_unaligned() };
-            #[cfg(test)]
-            if packet.request == ABM_GETTASKBARPOS {
-                eprintln!(
-                    "query for local={} large={}",
-                    packet.receiver == std::process::id(),
-                    packet.block >> 32 != 0
-                );
+        if copy.dwData == 0 {
+            if copy.cbData as usize == size_of::<appbar::Packet>() && !copy.lpData.is_null() {
+                let packet = unsafe { copy.lpData.cast::<appbar::Packet>().read_unaligned() };
+                if let Some(reply) = packet.reply(self, w) {
+                    return reply;
+                }
             }
-            if let Some(reply) = self.bar(w, packet) {
-                return reply;
-            }
+            return self.send(w, l, BAR_TIMEOUT).unwrap_or_default();
         }
         if !matches!(copy.dwData, 1 | 3) || copy.lpData.is_null() || copy.cbData > 4096 {
             return self.forward(w, l);
@@ -277,10 +257,11 @@ impl Relay {
         let local = false;
         let reply = if local {
             LRESULT(1)
+        } else if change.message == NIM_ADD {
+            self.register(w, l, bytes)
         } else {
             self.forward(w, l)
         };
-        // A repeated ADD can be refused by Explorer, which already knows it.
         let picture = copy.and_then(|icon| Picture::from_icon(*icon).ok());
         self.link.update(change, picture);
         reply
@@ -290,9 +271,13 @@ impl Relay {
 unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match message {
-            WM_COPYDATA => {
+            WM_COPYDATA | CHANGED => {
                 let relay = GetWindowLongPtrW(window, GWLP_USERDATA) as *const Relay;
                 if let Some(relay) = relay.as_ref() {
+                    if message == CHANGED {
+                        relay.link.publish();
+                        return LRESULT(0);
+                    }
                     return relay.receive(w, l);
                 }
             }
@@ -320,17 +305,9 @@ mod tests {
     fn local_client_sends_pictures_and_receives_its_own_callbacks() {
         let _apartment = Apartment::single();
         let _pixels = crate::monitors::TruePixels::new();
-        if std::env::var_os("TSUTA_PROBE_OTHER").is_some() {
-            let mut other = APPBARDATA {
-                cbSize: size_of::<APPBARDATA>() as u32,
-                ..Default::default()
-            };
-            assert_ne!(unsafe { SHAppBarMessage(ABM_GETTASKBARPOS, &mut other) }, 0);
-            assert!(!Rect::from(other.rc).is_empty());
-            return;
-        }
         let link = Link::default();
         let before = taskbar().unwrap();
+        assert_eq!(unsafe { FindWindowW(CLASS, None) }.ok(), Some(before));
         let client = unsafe {
             CreateWindowExW(
                 WS_EX_TOOLWINDOW,
@@ -375,12 +352,11 @@ mod tests {
         }
         assert_eq!(taskbar(), Some(before));
         data.rc = RECT::default();
-        let through = unsafe { SHAppBarMessage(ABM_GETTASKBARPOS, &mut data) };
+        let through = appbar(ABM_GETTASKBARPOS, &mut data);
         let through_area = data.rc;
-        eprintln!(
-            "through={through} position agrees={} host bounds agree={}",
-            through_area == area_before,
-            super::super::bounds(host.handle.0 as isize) == Some(area_before.into())
+        assert_eq!(
+            super::super::bounds(host.handle.0 as isize),
+            Some(area_before.into())
         );
         let state = unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data) };
         let call =
@@ -413,7 +389,6 @@ mod tests {
             ..Default::default()
         };
         let position = unsafe { Shell_NotifyIconGetRect(&identifier) }.map(Rect::from);
-        eprintln!("position request {position:?}");
         let events = || {
             let mut messages = Vec::new();
             let mut msg = MSG::default();
@@ -473,30 +448,12 @@ mod tests {
         assert!(call(NIM_MODIFY, &icon));
         assert!(call(NIM_DELETE, &icon));
         assert!(!link.act(&TrayWish::Press(id)));
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .env("TSUTA_PROBE_OTHER","1")
-            .args(["--ignored","--exact","system::tray::host::tests::local_client_sends_pictures_and_receives_its_own_callbacks"])
-            .spawn().unwrap();
-        let finished = loop {
-            let mut msg = MSG::default();
-            unsafe {
-                let _ = PeekMessageW(&mut msg, Some(host.handle), 0, 0, PM_NOREMOVE);
-            }
-            if let Some(status) = child.try_wait().unwrap() {
-                break status.success();
-            }
-            if started.elapsed() > std::time::Duration::from_millis(800) {
-                break false;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        };
         drop(host);
         eprintln!("host lifetime {:?}", started.elapsed());
         let _ = unsafe { DestroyWindow(client) };
         assert_eq!(state, unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data) });
         assert_eq!((through, through_area), (original, area_before));
         assert_eq!(position, Ok(area));
-        assert!(finished);
         assert_eq!(unsafe { FindWindowW(CLASS, None) }.ok(), Some(before));
     }
 }

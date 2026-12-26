@@ -199,6 +199,7 @@ impl Panel for Tray {
         self.scroll = 0.0;
         self.close_at = None;
         self.clicks = 0;
+        cx.send(Command::Tray(TrayWish::Viewing(true)));
         cx.send(Command::Tray(TrayWish::Look));
         cx.stage.all.fade_to(0.0, Motion::AT_ONCE);
         parts::appear(cx.stage);
@@ -207,6 +208,7 @@ impl Panel for Tray {
 
     fn closing(&mut self, cx: &mut Cx) -> Duration {
         self.hover(None, cx);
+        cx.send(Command::Tray(TrayWish::Viewing(false)));
         parts::vanish(cx.stage)
     }
 

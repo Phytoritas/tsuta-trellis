@@ -148,3 +148,62 @@ pub(super) fn callback(uid: u32, version: u32, event: u32, x: i32, y: i32) -> (u
         (uid as usize, event as isize)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_declared_fields_are_read_and_wire_handles_are_32_bits() {
+        let mut packet = [0u8; 964];
+        let put = |packet: &mut [u8], at: usize, word: u32| {
+            packet[at..at + 4].copy_from_slice(&word.to_le_bytes())
+        };
+        put(&mut packet, 0, MAGIC);
+        put(&mut packet, 4, NIM_MODIFY.0);
+        put(&mut packet, 8, 956);
+        put(&mut packet, 12, 0x8000_1234);
+        put(&mut packet, 16, 41);
+        put(
+            &mut packet,
+            20,
+            (NIF_GUID | NIF_MESSAGE | NIF_TIP | NIF_STATE).0,
+        );
+        put(&mut packet, 24, WM_APP + 42);
+        put(&mut packet, 32, 0x6b00_0041);
+        put(&mut packet, 288, NIS_HIDDEN.0);
+        put(&mut packet, 292, NIS_HIDDEN.0);
+        put(&mut packet, 944, 0x2345_6789);
+        let update = Update::read(&packet).unwrap();
+        assert_eq!(update.address.window.0, 0x8000_1234u32 as i32 as isize);
+        assert_eq!(update.address.uid, 41);
+        assert_eq!(update.address.guid.unwrap().data1, 0x2345_6789);
+        assert_eq!(update.callback, Some(WM_APP + 42));
+        assert_eq!(update.tip.as_deref(), Some("A\u{6b00}"));
+        assert_eq!(update.hidden, Some(true));
+        assert!(update.picture.is_none());
+        for len in 0..944 {
+            assert!(Update::read(&packet[..len]).is_none());
+        }
+        put(&mut packet, 8, 20);
+        put(&mut packet, 20, NIF_MESSAGE.0);
+        assert_eq!(Update::read(&packet).unwrap().callback, Some(WM_APP + 42));
+        put(&mut packet, 8, 16);
+        assert!(Update::read(&packet).is_none());
+    }
+
+    #[test]
+    fn legacy_ids_stay_whole_and_modern_points_can_be_negative() {
+        for version in 0..=3 {
+            assert_eq!(
+                callback(0x4321_1234, version, WM_RBUTTONUP, -20, -1),
+                (0x4321_1234, WM_RBUTTONUP as isize)
+            );
+        }
+        assert_eq!(
+            callback(0x4321_1234, 4, WM_RBUTTONUP, -20, -1),
+            (0xffff_ffec, 0x1234_0205)
+        );
+        assert_eq!(position(Rect::new(-20, -1, 32, 24), 2), Some(0x18_0020));
+    }
+}

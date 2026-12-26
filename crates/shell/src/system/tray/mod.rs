@@ -13,13 +13,13 @@ mod snapshots;
 mod trace;
 mod wire;
 
-pub(crate) use host::Host;
+pub(crate) use host::{Host, appbar};
 pub(crate) use live::Link;
 use trace::trace;
 
 use crate::counts::{Woke, woke};
 use crate::pump::{Ear, Listener, Pump, lock};
-use crate::{Event, Picture, Rect, Sink, Trouble};
+use crate::{Picture, Rect, Sink, Trouble};
 use pictures::{Print, cut_out};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -39,6 +39,8 @@ pub struct TrayState {
     pub icons: Vec<TrayIcon>,
     /// Windows hides others behind an arrow.
     pub hidden: bool,
+    /// A live picture behind the arrow changed while the pane was closed.
+    pub attention: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -67,6 +69,8 @@ pub enum TrayWish {
     Leave(String),
     /// The visible pictures on the bar in physical desktop pixels.
     Places(Vec<(String, Rect)>),
+    /// Opening the list acknowledges changes behind the arrow.
+    Viewing(bool),
     /// Its menu.
     Menu(String),
     /// The panel with the icons Windows hides.
@@ -120,6 +124,10 @@ type Check = Arc<Mutex<Next>>;
 pub struct Tray(Pump<Keeper>, Check, Link);
 
 impl Tray {
+    pub(crate) fn finish_in_background(self) {
+        self.0.finish_in_background();
+    }
+
     pub(crate) fn start(link: Link, sink: Sink, trouble: Trouble) -> std::io::Result<Tray> {
         let check = Check::default();
         let shared = check.clone();
@@ -163,7 +171,6 @@ const OLD: Duration = Duration::from_secs(1);
 struct Keeper {
     window: HWND,
     link: Link,
-    sink: Sink,
     explorer_started: u32,
     automation: IUIAutomation,
     request: IUIAutomationCacheRequest,
@@ -174,7 +181,6 @@ struct Keeper {
     home: Option<IUIAutomationElement>,
     known: Vec<Known>,
     arrow: Option<IUIAutomationElement>,
-    told: Option<TrayState>,
     read_at: Option<Instant>,
     between: Duration,
     retries: u8,
@@ -220,11 +226,10 @@ impl Keeper {
             ])?;
             (automation, request, either)
         };
-        link.listen(window);
+        link.listen(window, Some(sink));
         let mut keeper = Keeper {
             window,
             link,
-            sink,
             explorer_started: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
             automation,
             request,
@@ -234,7 +239,6 @@ impl Keeper {
             home: None,
             known: Vec::new(),
             arrow: None,
-            told: None,
             read_at: None,
             between: BETWEEN.0,
             retries: 0,
@@ -289,7 +293,8 @@ impl Keeper {
         *lock(&self.check) = frame
             .filter(|_| found && self.home.is_some())
             .unwrap_or_else(|| Next::Retry(Instant::now() + self.between));
-        let state = self.state();
+        let icons = self.known.iter().map(|known| known.icon.clone()).collect();
+        let state = self.link.fallback(icons, self.arrow.is_some());
         trace(format_args!(
             "visible={} icons={} promoted={} keys={} pictures={} arrow={} retries={}",
             unsafe { IsWindowVisible(self.taskbar) }.as_bool(),
@@ -316,29 +321,12 @@ impl Keeper {
         } else {
             self.retries = 0;
         }
-        self.publish(state);
         if self.retries == 0
             && let Some(wish) = self.pending_arrow.take()
             && self.arrow.is_some()
         {
             // Only retry a stale arrow once, never a program's action.
             self.act(&wish, false);
-        }
-    }
-
-    fn state(&self) -> TrayState {
-        let mut icons = self.known.iter().map(|known| known.icon.clone()).collect();
-        self.link.merge(&mut icons);
-        TrayState {
-            icons,
-            hidden: self.arrow.is_some(),
-        }
-    }
-
-    fn publish(&mut self, state: TrayState) {
-        if self.told.as_ref() != Some(&state) {
-            self.told = Some(state.clone());
-            (self.sink)(Event::Tray(state));
         }
     }
 
@@ -567,6 +555,7 @@ impl Keeper {
             | TrayWish::Check
             | TrayWish::Hover(_)
             | TrayWish::Leave(_)
+            | TrayWish::Viewing(_)
             | TrayWish::Places(_) => unreachable!(),
         };
         trace(format_args!(
@@ -597,7 +586,7 @@ impl Keeper {
 
 impl Drop for Keeper {
     fn drop(&mut self) {
-        self.link.listen(HWND::default());
+        self.link.listen(HWND::default(), None);
     }
 }
 
@@ -610,13 +599,10 @@ impl Listener for Keeper {
         _: LPARAM,
     ) -> Option<LRESULT> {
         match message {
-            live::CHANGED => {
-                if self.link.changed() {
-                    self.read_after(ANSWER);
-                }
-                if self.read_at.is_some() {
-                    self.publish(self.state());
-                }
+            live::CHANGED => self.link.publish(),
+            live::REREAD => {
+                self.link.rereading();
+                self.read_after(ANSWER);
             }
             WM_TIMER => {
                 let _ = unsafe { KillTimer(Some(window), wparam.0) };

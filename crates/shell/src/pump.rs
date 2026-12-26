@@ -93,6 +93,11 @@ impl<L: Listener> Pump<L> {
         lock(&self.shared.jobs).push_back(Box::new(job));
         self.shared.wake();
     }
+
+    /// Ask a read-only listener to finish without joining a blocked COM call at exit.
+    pub(crate) fn finish_in_background(mut self) {
+        self.thread.take();
+    }
 }
 
 impl<L: Listener> Drop for Pump<L> {
