@@ -41,6 +41,7 @@
 - The search finds every program of the Start menu, by its Korean and its English name, also right after an update.
 - Pressing the Windows key several times in a row, or Win+N and Win+A while a pane is open, no longer brings up the panes of Windows.
 - Tsuta Win needs far less of the processor when a program animates its tray icon.
+- Trellis gives memory back a few seconds after its window went to the tray.
 - The bar stands at the upper edge when the taskbar of Windows is there too.
 - Tray icons show the picture the program shows right now, with its dot for unread messages, also on Windows 11 26H2. Clicks and double clicks reach the program directly.
 - Each tray icon appears once, with its own picture and pin, and its menu opens even if Explorer was busy when Tsuta Win started.
