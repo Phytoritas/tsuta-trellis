@@ -231,7 +231,9 @@ pub fn switcher(state: &mut State, programs: usize, windows: usize) {
         for j in 0..count {
             let id = WindowId((i * 100 + j + 1) as isize);
             recent.push(id);
-            let title = if i != 1 {
+            let title = if i == 2 {
+                photos[4].0
+            } else if i != 1 {
                 &app.name
             } else if j == 1 {
                 crate::words::switch_sample()

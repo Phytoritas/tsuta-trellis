@@ -28,7 +28,7 @@ Tsuta Trellis에서는 폴더가 초록 가지로 이어진 컬럼으로 열리�
 
 Direct2D와 Windows Composition으로 직접 그려 메모리를 적게 씁니다. 창은 밀리초 단위로 열리고, 화면이 그대로면 아무것도 다시 그리지 않습니다. [측정 결과 보기](https://phytoritas.github.io/tsuta-win/ko/#speed)
 
-관리자 권한 없이 내 계정에만 설치합니다. Windows 탐색기는 그대로 두고, Windows 동작을 바꾸는 세 가지 스위치는 모두 꺼진 채로 시작합니다. 파일과 설정은 내 PC에 남습니다.
+관리자 권한 없이 내 계정에만 설치합니다. Windows 탐색기는 그대로 두고, Windows 동작을 바꾸는 스위치는 모두 꺼진 채로 시작합니다. 파일과 설정은 내 PC에 남습니다.
 
 ## Tsuta Win으로 보내는 하루
 
@@ -36,7 +36,7 @@ Direct2D와 Windows Composition으로 직접 그려 메모리를 적게 씁니�
   <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="assets/win-sheet-dark-ko.webp">
   <source media="(prefers-reduced-motion: reduce)" srcset="assets/win-sheet-light-ko.webp">
   <source media="(prefers-color-scheme: dark)" srcset="assets/win-tour-dark-ko.webp">
-  <img src="assets/win-tour-light-ko.webp" alt="상단 막대에서 가득 펼침, 풍경 소리, 한 줄 찾기, 작업 이어하기와 모음 서랍을 여는 모습.">
+  <img src="assets/win-tour-light-ko.webp" alt="상단 막대에서 가득 펼침, 한 줄 찾기, 배경 바꾸기, 풍경 소리, 창 전환, 작업 이어하기와 모음 서랍을 여는 모습.">
 </picture>
 
 | 도구 | 이렇게 써 보세요 |
@@ -57,13 +57,27 @@ Direct2D와 Windows Composition으로 직접 그려 메모리를 적게 씁니�
 | Tsuta Trellis | 가지를 따라 폴더를 열고 문서를 읽습니다. 여러 파일의 이름을 바꾸거나 파일을 쓰는 프로그램을 확인합니다. |
 
 <details>
-<summary>다섯 화면 살펴보기</summary>
+<summary>일곱 화면 살펴보기</summary>
 
 **아까 복사한 그 문장**
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/win-sheet-dark-ko.webp">
   <img src="assets/win-sheet-light-ko.webp" alt="가득 펼침에 오늘 할 일과 복사한 내용, 일정이 보이는 모습.">
+</picture>
+
+**파일 이름도 계산도 한 줄에**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/win-find-dark-ko.webp">
+  <img src="assets/win-find-light-ko.webp" alt="한 줄 찾기에 입력한 글 아래로 결과가 나타나는 모습.">
+</picture>
+
+**배경이 바뀌면 소리도 함께**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/win-walls-dark-ko.webp">
+  <img src="assets/win-walls-light-ko.webp" alt="다섯 풍경과 밝고 어두운 테마를 고르는 배경 바꾸기 창.">
 </picture>
 
 **유리 지붕에 떨어지는 빗소리**
@@ -73,11 +87,11 @@ Direct2D와 Windows Composition으로 직접 그려 메모리를 적게 씁니�
   <img src="assets/win-sound-light-ko.webp" alt="풍경 곳곳에서 소리 크기를 따로 조절하는 모습.">
 </picture>
 
-**파일 이름도 계산도 한 줄에**
+**창이 많아도 앱별로 한눈에**
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/win-find-dark-ko.webp">
-  <img src="assets/win-find-light-ko.webp" alt="한 줄 찾기에 입력한 글 아래로 결과가 나타나는 모습.">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/win-switcher-dark-ko.webp">
+  <img src="assets/win-switcher-light-ko.webp" alt="앱 아이콘 줄 아래에 고른 앱의 창 네 개가 미리보기로 놓인 모습.">
 </picture>
 
 **어제 펼쳐 둔 창 그대로**

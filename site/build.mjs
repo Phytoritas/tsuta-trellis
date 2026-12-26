@@ -141,7 +141,9 @@ function desktop(scene, words) {
     weather: ["left", .65], volume: ["bottom"], notes: ["bottom"], plans: ["right", .7],
   };
   const marks = Object.entries(placements).map(([name, [side, level]]) => {
-    const [px, py] = scene.marks[name];
+    const place = scene.marks[name];
+    // The leaf stands elsewhere when the words before it are longer.
+    const [px, py] = place[words.lang] ?? place;
     const badge = [px / scene.width, py / height];
     const [u, v] = badge;
     const label = {

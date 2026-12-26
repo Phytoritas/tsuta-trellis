@@ -9,6 +9,7 @@
 //!     screen=sheet part=calendar [with=busy-day|empty-day]
 //!     open:sheet,notes toggle:sheet close:sheet theme:dark time:864 run:word,excel say:text share:on
 //!     bar:hover:word sheet:step, for steps only this panel knows
+//!     back:file.jpg for another background, names for the areas of everything that has a name
 //!     shot:file.png film:folder,frames,milliseconds
 //! A picture shows the moment, so wait for movements first. Places count from the corner of the screen.
 
@@ -241,6 +242,18 @@ impl Walk {
             }
             "say" => self.program.command(Command::Say(rest.to_owned())),
             "share" => self.program.command(Command::Share(rest == "on")),
+            "back" => {
+                let file = std::fs::read(rest).expect("the background");
+                self.wall = assets::decoded(&file, Some(self.size))?;
+            }
+            "names" => {
+                for shown in self.program.panes.iter().filter(|pane| pane.is_open()).map(|pane| &pane.shown) {
+                    for named in shown.panel.names(&shown.view(&self.program.state)) {
+                        let at = named.area.moved(shown.area.x, shown.area.y).center();
+                        println!("{:.0},{:.0} {} {}", at.x, at.y, shown.screen.map_or("bar", Screen::name), named.name);
+                    }
+                }
+            }
             "shot" => self.shot(Path::new(rest))?,
             "film" => {
                 let mut parts = rest.split(',');

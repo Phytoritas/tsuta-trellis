@@ -28,7 +28,7 @@ Tsuta Trellis opens folders in connected columns and shows PDF, Office and HWP d
 
 Direct2D and Windows Composition keep the interface light. Panels open in milliseconds, and drawing rests between changes. [See the measurements](https://phytoritas.github.io/tsuta-win/#speed)
 
-Install both programs for your account without administrator rights. Windows Explorer stays in place. On a new install, automatic startup, taskbar replacement and opening folders in Trellis are all off. Your files and settings stay on your PC.
+Install both programs for your account without administrator rights. Windows Explorer stays in place. On a new install, every switch that changes Windows is off. Your files and settings stay on your PC.
 
 ## A day with Tsuta Win
 
@@ -36,7 +36,7 @@ Install both programs for your account without administrator rights. Windows Exp
   <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="assets/win-sheet-dark-en.webp">
   <source media="(prefers-reduced-motion: reduce)" srcset="assets/win-sheet-light-en.webp">
   <source media="(prefers-color-scheme: dark)" srcset="assets/win-tour-dark-en.webp">
-  <img src="assets/win-tour-light-en.webp" alt="A tour of the bar, Full sheet, scenery sounds, search, saved desks and Drawer.">
+  <img src="assets/win-tour-light-en.webp" alt="A tour of the bar, Full sheet, search, wallpapers, scenery sounds, Alt+Tab, saved desks and Drawer.">
 </picture>
 
 | Part | What to try |
@@ -57,13 +57,27 @@ Install both programs for your account without administrator rights. Windows Exp
 | Tsuta Trellis | Follow a branch through folders, preview documents, rename a selection and see which app has a file open. |
 
 <details>
-<summary>Look inside five panels</summary>
+<summary>Look inside seven panels</summary>
 
 **Back to the line you copied**
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/win-sheet-dark-en.webp">
   <img src="assets/win-sheet-light-en.webp" alt="Full sheet shows the day’s tasks, clips and appointments.">
+</picture>
+
+**A name, a sum, a date**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/win-find-dark-en.webp">
+  <img src="assets/win-find-light-en.webp" alt="A single search line with results underneath it.">
+</picture>
+
+**A new view, with its sounds**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/win-walls-dark-en.webp">
+  <img src="assets/win-walls-light-en.webp" alt="The wallpaper pane with five places and the choice between light and dark.">
 </picture>
 
 **Rain on a glass roof**
@@ -73,11 +87,11 @@ Install both programs for your account without administrator rights. Windows Exp
   <img src="assets/win-sound-light-en.webp" alt="Scenery sounds with separate volume controls placed in the landscape.">
 </picture>
 
-**A name, a sum, a date**
+**Every window, under its app**
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/win-find-dark-en.webp">
-  <img src="assets/win-find-light-en.webp" alt="A single search line with results underneath it.">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/win-switcher-dark-en.webp">
+  <img src="assets/win-switcher-light-en.webp" alt="A row of app icons with previews of four windows of the chosen app below it.">
 </picture>
 
 **Pick up where you left off**

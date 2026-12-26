@@ -33,7 +33,7 @@
     "second": "View on GitHub",
     "below": "Version {version} · Windows 11, 64-bit · Free and open source",
     "alt": "Full sheet brings clipboard history, notes, the calendar and media controls together.",
-    "bar": "The top bar, with music, app icons, the leaf for search and the clock for Full sheet.",
+    "bar": "The top bar, with music, app icons, the leaf for At a glance and the clock for the calendar.",
     "scroll": "Scroll sideways to explore Full sheet"
   },
   "plate": {
@@ -102,6 +102,22 @@
       {
         "name": "A little more room",
         "text": "Right-click the leaf to hide the CPU, RAM and GPU readings or show them again."
+      },
+      {
+        "name": "Notifications on the bar",
+        "text": "Click the bell to read them by app. Clear one, all of an app or everything, and take back what you just cleared."
+      },
+      {
+        "name": "Wi-Fi and Bluetooth",
+        "text": "Click the network or Bluetooth icon to join Wi-Fi and connect headphones or other devices."
+      },
+      {
+        "name": "Tray icons you choose",
+        "text": "Click the arrow to see the hidden ones, and pin those you use on the bar."
+      },
+      {
+        "name": "One look for Windows",
+        "text": "Turn it on in the leaf menu to give Explorer, Settings and title bars the colors of Tsuta Win. Turn it off to restore yours."
       },
       {
         "name": "Undo",
@@ -183,14 +199,14 @@
     },
     "requirements": "Windows 11, 64-bit (x64). Windows 10 and ARM are untested.",
     "warning": "Windows may warn you because these files have no code signature. Compare the SHA-256 result with the entry for your file in the checksum list.",
-    "choices": "On a fresh install, starting with Windows, replacing the taskbar and opening folders in Trellis are all off. Windows Explorer still runs the desktop.",
+    "choices": "On a fresh install, starting with Windows, replacing the taskbar, the wallpaper, the colors of Windows and opening folders in Trellis are all off. Windows Explorer still runs the desktop.",
     "verify": "With the GitHub CLI you can also check which repository built the installer.",
     "help": "Setup, shortcuts and restoring Windows defaults"
   },
   "privacy": {
     "title": "What stays on your PC",
     "text": "No account or tracking. Files, settings and clipboard history stay on your PC. The optional activity record in Pick up work starts off and keeps 30 days locally. Trellis makes no network requests.",
-    "weather": "Choose a city for weather and Tsuta Win sends its coordinates to Open-Meteo. If you choose to search the web, your browser opens the search."
+    "weather": "Choose a city for weather and Tsuta Win sends its coordinates to Open-Meteo. If you connect a calendar, Tsuta Win talks directly to Google or Kakao and keeps the app key and the sign-in on this PC, encrypted for your Windows account. If you choose to search the web, your browser opens the search."
   },
   "footer": {
     "name": "Tsuta is the Japanese word for ivy. The columns are its trellis.",
@@ -211,10 +227,10 @@
   },
   "winPlate": {
     "title": "Plate I. The bar and Full sheet",
-    "lead": "Click the clock to see what’s next, paste a clip or change the music. The leaf opens a single line for finding files and apps. The speaker opens five places to listen to.",
+    "lead": "Click the leaf to see your music, earlier clips, notes and what’s next on one sheet. Start typing and the same place finds files and apps. The clock opens the calendar, and the speaker opens five places to listen to.",
     "labels": {
-      "leaf": "Find in one line",
-      "clock": "Full sheet",
+      "leaf": "At a glance and search",
+      "clock": "Calendar and plans",
       "music": "Now playing",
       "clipboard": "Clipboard",
       "weather": "Weather",
@@ -227,8 +243,20 @@
     {
       "clip": "win-sheet",
       "title": "Back to the line you copied",
-      "text": "In Full sheet, choose an earlier clip and press [[Enter]] to paste it. Jot down a memo, give a task a time or add a note to an appointment.",
-      "alt": "Full sheet opens from the clock and shows the day’s tasks, clips and appointments."
+      "text": "Click the leaf, choose an earlier clip and press [[Enter]] to paste it. Jot down a memo, give a task a time or add a note to an appointment. Connect Google Calendar or KakaoTalk’s Talk Calendar with an app key of your own to see those appointments too.",
+      "alt": "Full sheet opens from the leaf and shows clips, tasks and appointments one after another."
+    },
+    {
+      "clip": "win-find",
+      "title": "A name, a sum, a date",
+      "text": "Press [[Alt+Space]] and start typing. Part of a file name finds the file, the name of an app opens it, and a sum shows its answer. Write a time and a few words to add an appointment.",
+      "alt": "A single search line with results underneath it."
+    },
+    {
+      "clip": "win-walls",
+      "title": "A new view, with its sounds",
+      "text": "Click the picture icon on the bar to put one of five places on every monitor, and its sounds begin to play. Turn the wheel over the icon to go to the next place. The same pane switches between light and dark, and Windows can wear the same colors.",
+      "alt": "Choosing a place and a theme in the wallpaper pane changes the desktop and the bar together."
     },
     {
       "clip": "win-sound",
@@ -237,15 +265,15 @@
       "alt": "Scenery sounds with separate volume controls placed in the landscape."
     },
     {
-      "clip": "win-find",
-      "title": "A name, a sum, a date",
-      "text": "Press [[Alt+Space]] for Find in one line. Type part of a file name, open an app or work out a sum. Write a time and a few words to add an appointment.",
-      "alt": "A single search line with results underneath it."
+      "clip": "win-switcher",
+      "title": "Every window, under its app",
+      "text": "While Tsuta Win replaces the taskbar, hold [[Alt]] and press [[Tab]] to see your windows grouped by app. Each one has a live preview and shows the monitor it is on. Choose with the arrow keys or a number, and bring a window over from another monitor with [[Shift+Enter]]. A quick tap goes back to the app before.",
+      "alt": "A row of app icons with previews of the windows of the chosen app below it."
     },
     {
       "clip": "win-resume",
       "title": "Pick up where you left off",
-      "text": "Save a desk in Pick up work. Bring its folders and windows back together, then use Tidy windows to place them side by side or in three columns. You can undo the layout.",
+      "text": "Save a desk in Pick up work. Bring its folders and windows back together, then use Tidy windows to place them side by side or in three columns, on one monitor or on all of them. You can undo the layout.",
       "alt": "Pick up work shows saved desks with miniature windows."
     },
     {
@@ -295,7 +323,7 @@
     },
     {
       "name": "Your choice of folders",
-      "text": "Choose folders and [[Win+E]] separately in Trellis settings. This PC, Recycle Bin, Network and Desktop stay with Windows Explorer. Some versions of Windows 11 open Explorer for [[Win+E]] regardless."
+      "text": "Choose folders and [[Win+E]] separately in Trellis settings. This PC, Recycle Bin, Network and Desktop stay with Windows Explorer. Some versions of Windows 11 open folders and [[Win+E]] in Explorer. While Tsuta Win is running, it passes them on to Trellis."
     }
   ]
 }

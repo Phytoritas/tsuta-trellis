@@ -139,9 +139,14 @@ impl Switcher {
         let picture = card.picture;
         canvas.round(picture, 5.0, desk.fill_strong);
         let app = visit.and_then(Visit::group).and_then(|g| view.state.app(&g.key));
-        let sample = (view.window.0 == 0 && !open.minimized && app.is_some_and(|a| a.key == "edge"))
-            .then(|| view.state.switches.samples.get(card.index % 11))
-            .flatten();
+        let first = app.and_then(|app| match app.key.as_str() {
+            "edge" => Some(0),
+            "chrome" => Some(4),
+            _ => None,
+        });
+        let sample = first
+            .filter(|_| view.window.0 == 0 && !open.minimized)
+            .and_then(|first| view.state.switches.samples.get((first + card.index) % 11));
         if let Some(photo) = sample {
             canvas.picture(photo, picture, 5.0, 1.0);
         } else if !self.pictures.iter().any(|live| live.window == open.id)
