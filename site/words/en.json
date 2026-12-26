@@ -104,20 +104,44 @@
         "text": "Right-click the leaf to hide the CPU, RAM and GPU readings or show them again."
       },
       {
-        "name": "Notifications on the bar",
-        "text": "Click the bell to read them by app. Clear one, all of an app or everything, and take back what you just cleared."
+        "name": "Notifications and the month",
+        "text": "Click the bell to read them by app, with a calendar below. Clear one, all of an app or everything, and take back what you just cleared."
       },
       {
-        "name": "Wi-Fi and Bluetooth",
-        "text": "Click the network or Bluetooth icon to join Wi-Fi and connect headphones or other devices."
+        "name": "Quick settings",
+        "text": "Click the network or Bluetooth icon to join Wi-Fi and connect headphones, a VPN or a hotspot. Set the brightness of each monitor and the volume."
       },
       {
         "name": "Tray icons you choose",
-        "text": "Click the arrow to see the hidden ones, and pin those you use on the bar."
+        "text": "Click the arrow to see the hidden ones, and pin those you use on the bar. Click the USB icon to open a drive or eject it."
       },
       {
         "name": "One look for Windows",
         "text": "Turn it on in the leaf menu to give Explorer, Settings and title bars the colors of Tsuta Win. Turn it off to restore yours."
+      },
+      {
+        "name": "Folders that match",
+        "text": "Choose one of eight colors in the wallpaper pane, and the folders in Explorer and on the desktop look like those in Trellis. Windows asks an administrator once."
+      },
+      {
+        "name": "Volume under the wheel",
+        "text": "Turn the mouse wheel over the bar to make the whole PC louder or quieter."
+      },
+      {
+        "name": "What keeps the PC busy",
+        "text": "Click the CPU, RAM and GPU rings to see which programs use them. End one that hangs, and turn startup programs on and off."
+      },
+      {
+        "name": "Recent files of an app",
+        "text": "Right-click an app on the bar for its recent files and its tasks. Drop a file on the icon to open it in that app."
+      },
+      {
+        "name": "Settings by name",
+        "text": "Find in one line opens pages of Windows Settings and Windows tools. Type “brightness 40” to dim the screen."
+      },
+      {
+        "name": "The keys you know",
+        "text": "While Tsuta Win replaces the taskbar, [[Win+R]], [[Win+S]], [[Win+V]], [[Win+N]] and [[Win+A]] open its own panes."
       },
       {
         "name": "Undo",
@@ -146,6 +170,14 @@
       {
         "name": "Calm with broken files",
         "text": "Documents are read in a separate process, so the window keeps running when one of them fails."
+      },
+      {
+        "name": "WSL and the cloud in the sidebar",
+        "text": "Browse WSL distributions and cloud folders right in Trellis."
+      },
+      {
+        "name": "A color for every folder",
+        "text": "Give a local folder one of eight colors in Trellis and restore its original icon at any time."
       },
       {
         "name": "Opens for other programs",
@@ -199,7 +231,7 @@
     },
     "requirements": "Windows 11, 64-bit (x64). Windows 10 and ARM are untested.",
     "warning": "Windows may warn you because these files have no code signature. Compare the SHA-256 result with the entry for your file in the checksum list.",
-    "choices": "On a fresh install, starting with Windows, replacing the taskbar, the wallpaper, the colors of Windows and opening folders in Trellis are all off. Windows Explorer still runs the desktop.",
+    "choices": "On a fresh install, starting with Windows, replacing the taskbar, the wallpaper, the colors of Windows, the folder icons and opening folders in Trellis are all off. Windows Explorer still runs the desktop.",
     "verify": "With the GitHub CLI you can also check which repository built the installer.",
     "help": "Setup, shortcuts and restoring Windows defaults"
   },
